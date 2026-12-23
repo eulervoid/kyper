@@ -542,9 +542,9 @@ pub(crate) fn spawn_asteroid_field(
         kinds[index] = Some(kind);
     }
     for ((shape, pos, velocity, spin), kind) in rocks.into_iter().zip(kinds) {
-        let deposit = kind.map(|kind| {
-            let reserve = rng.random_range(crystal_config.reserve(kind));
-            CrystalDeposit::generate(&mut rng, &shape.vertices, kind, reserve, &crystal_config)
+        let deposit = kind.map(|kind| CrystalDeposit {
+            kind,
+            reserve: rng.random_range(crystal_config.reserve(kind)),
         });
         let mut rock = commands.spawn((
             asteroid_bundle(shape, &field, pos, 0.0),
@@ -563,9 +563,9 @@ const CHIP_SHOT_SHARE: f32 = 0.5;
 
 /// Every hit on an asteroid that survives it cuts a chip off at the impact point (see
 /// [`AsteroidFieldConfig::chip_line`]). The rock keeps its frame and its health per
-/// area. Of a deposit the chip takes its share of the reserve and the vein on it. A chip
-/// big enough to be a fragment flies off as a small asteroid, with the deposit if the vein
-/// runs on it; anything smaller is dust, and of its crystals only a little spills
+/// area. Of a deposit the chip takes its share of the reserve by area. A chip big enough to be
+/// a fragment flies off with it as a small asteroid; anything smaller is dust, and of its
+/// crystals only a little spills
 /// ([`CrystalConfig::blasting_efficiency`]), the rest is lost.
 ///
 /// Hits that would leave too little of the rock don't chip; it breaks once its health is
@@ -619,12 +619,8 @@ pub(crate) fn chip_asteroids(
         }
 
         let area = shape.area().max(1e-6);
-        // The chip takes its share of the deposit, and the vein on it, if any.
-        let chip_deposit = deposit.map(|mut deposit| {
-            let parent = deposit.clone();
-            let reserve = deposit.take_chip(&mut rng, cut_point, cut_normal, chip.area() / area);
-            (parent, reserve)
-        });
+        let chip_deposit =
+            deposit.map(|mut deposit| deposit.take_chip(&mut rng, chip.area() / area));
         health.max = (rest.area() * config.health_per_area).max(1.0);
         health.current *= rest.area() / area;
 
@@ -638,9 +634,6 @@ pub(crate) fn chip_asteroids(
 
         // A chip too small to be a fragment is dust.
         if config.is_fragment(&chip) {
-            let chip_deposit = chip_deposit.and_then(|(parent, reserve)| {
-                parent.of_fragment(&chip.vertices, chip_centroid, reserve)
-            });
             let mut fragment = commands.spawn((
                 asteroid_bundle(
                     chip,
@@ -654,10 +647,10 @@ pub(crate) fn chip_asteroids(
             if let Some(chip_deposit) = chip_deposit {
                 fragment.insert(chip_deposit);
             }
-        } else if let Some((parent, reserve)) = chip_deposit {
+        } else if let Some(chip_deposit) = chip_deposit {
             let spilled = whole_units(
                 &mut rng,
-                reserve as f32 * crystal_config.blasting_efficiency,
+                chip_deposit.reserve as f32 * crystal_config.blasting_efficiency,
             );
             spawn_crystal_pickups(
                 &mut commands,
@@ -665,7 +658,7 @@ pub(crate) fn chip_asteroids(
                 &pickup_config,
                 &crystal_config,
                 Spill {
-                    crystals: Crystals::of(parent.kind, spilled),
+                    crystals: Crystals::of(chip_deposit.kind, spilled),
                     origin: hit.point + normal * (pickup_config.radius + 0.3),
                     velocity: surface_velocity,
                     direction: normal,
@@ -685,8 +678,8 @@ pub(crate) fn chip_asteroids(
 /// little. A smaller rock crumbles: it is cut into quarters along and across the shot,
 /// which fly off as chips or turn to dust. Every piece keeps the parent's motion
 /// (including the velocity from its spin). Of a deposit, the reserve that wasn't
-/// blasted out is shared between the pieces by area; a piece the vein runs on keeps its
-/// share and the vein on it, the others' shares are lost.
+/// blasted out is shared between the pieces by area; the shares of those that turn to dust
+/// are lost.
 pub(crate) fn split_asteroids(
     mut commands: Commands,
     mut destroyed: MessageReader<Destroyed>,
@@ -755,9 +748,9 @@ pub(crate) fn split_asteroids(
             if !config.is_fragment(&piece) {
                 continue; // dust
             }
-            let piece_deposit = deposit.and_then(|deposit| {
-                let reserve = whole_units(&mut rng, kept_reserve * piece.area() / parent_area);
-                deposit.of_fragment(&piece.vertices, piece_centroid, reserve)
+            let piece_deposit = deposit.map(|deposit| CrystalDeposit {
+                kind: deposit.kind,
+                reserve: whole_units(&mut rng, kept_reserve * piece.area() / parent_area),
             });
             let spin_velocity = ang_vel.0 * (*rotation * (piece_centroid - centroid)).perp();
             let mut fragment = commands.spawn((

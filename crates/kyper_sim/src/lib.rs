@@ -123,7 +123,7 @@ pub mod prelude {
     pub use crate::noise::{Noise, NoiseKind, Noises};
     pub use crate::pickup::{Pickup, PickupConfig};
     pub use crate::probe::{Probe, ProbeConfig, ProbeKind};
-    pub use crate::rig::{MiningRig, RigConfig, RigRefusal, RigState, rig_spot};
+    pub use crate::rig::{MiningRig, RigConfig, RigRefusal, RigRocks, RigSpot, RigState, rig_spot};
     pub use crate::rng::SimRng;
     pub use crate::rock_mesh::RockMesh;
     pub use crate::rocket::RocketConfig;

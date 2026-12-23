@@ -1777,28 +1777,11 @@ fn common(units: u32) -> Crystals {
     Crystals::of(CrystalKind::Common, units)
 }
 
-/// A vein of `kind` on `rock`, along its outline where it faces -Y (towards a ship below
-/// it), holding `reserve`.
-fn set_vein(app: &mut App, rock: Entity, kind: CrystalKind, reserve: u32) {
-    let shape = app.world().get::<AsteroidShape>(rock).unwrap().clone();
-    let outline = &shape.vertices;
-    let mut vein = Vec::new();
-    for (index, &start) in outline.iter().enumerate() {
-        let end = outline[(index + 1) % outline.len()];
-        let steps = (start.distance(end) / 0.25).ceil() as usize;
-        for step in 0..steps {
-            let point = start.lerp(end, step as f32 / steps as f32);
-            if point.y < 0.0 && point.x.abs() < 1.5 {
-                vein.push(point);
-            }
-        }
-    }
-    assert!(!vein.is_empty(), "the rock faces the ship");
-    app.world_mut().entity_mut(rock).insert(CrystalDeposit {
-        kind,
-        vein,
-        reserve,
-    });
+/// Puts `reserve` units of `kind` into `rock`.
+fn set_deposit(app: &mut App, rock: Entity, kind: CrystalKind, reserve: u32) {
+    app.world_mut()
+        .entity_mut(rock)
+        .insert(CrystalDeposit { kind, reserve });
 }
 
 fn reserve(app: &App, rock: Entity) -> u32 {
@@ -1819,13 +1802,13 @@ fn drill(app: &App, ship: Entity) -> Drill {
     *app.world().get::<Drill>(ship).unwrap()
 }
 
-/// A ship below a rock whose vein faces it, close enough to drill, its turret on the vein.
+/// A ship below a rock with crystals, close enough to drill, its turret on it.
 fn drilling_setup(kind: CrystalKind, reserve: u32) -> (App, Entity, Entity) {
     let mut app = empty_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 6.5), 4.0);
     app.update();
-    set_vein(&mut app, rock, kind, reserve);
+    set_deposit(&mut app, rock, kind, reserve);
     app.world_mut().entity_mut(ship).insert(ShipInput {
         aim: Vec2::Y,
         ..default()
@@ -1884,11 +1867,11 @@ fn approach_until_clamped(app: &mut App, ship: Entity) {
     );
 }
 
-/// With the beam on a vein, a press of drill flies the ship in, nose to the rock, whatever
+/// With the beam on a rock with crystals, a press of drill flies the ship in, nose to the rock, whatever
 /// its pilot thrusts; there it clamps on, can't fly, and once the bit bit in, units of the
-/// vein's kind go into the hold.
+/// rock's kind go into the hold.
 #[test]
-fn drilling_approaches_the_vein_clamps_on_and_fills_the_hold() {
+fn drilling_approaches_the_rock_clamps_on_and_fills_the_hold() {
     let (mut app, ship, rock) = drilling_setup(CrystalKind::Rare, 100);
     let config = app.world().resource::<DrillConfig>().clone();
     // Off to the side and turned away, so it has to fly and turn.
@@ -2024,9 +2007,9 @@ fn a_press_while_clamped_releases_the_ship_after_a_moment() {
     assert_eq!(weld_joints(&mut app), 0, "a free ship has no joint");
 }
 
-/// The drill needs the beam on a rock by its vein, and room in the hold.
+/// The drill needs the beam on a rock with crystals left, and room in the hold.
 #[test]
-fn the_drill_needs_the_beam_on_a_vein_and_room_in_the_hold() {
+fn the_drill_needs_the_beam_on_crystals_and_room_in_the_hold() {
     let (mut app, ship, _) = drilling_setup(CrystalKind::Common, 100);
     press_drill(&mut app, ship);
     assert_eq!(drill(&app, ship), Drill::Idle, "without the beam");
@@ -2035,6 +2018,10 @@ fn the_drill_needs_the_beam_on_a_vein_and_room_in_the_hold() {
     bare.world_mut().entity_mut(rock).remove::<CrystalDeposit>();
     beam_and_press_drill(&mut bare, ship, Steering::default());
     assert_eq!(drill(&bare, ship), Drill::Idle, "on bare rock");
+
+    let (mut dry, ship, _) = drilling_setup(CrystalKind::Common, 0);
+    beam_and_press_drill(&mut dry, ship, Steering::default());
+    assert_eq!(drill(&dry, ship), Drill::Idle, "on a rock mined dry");
 
     let (mut full, ship, _) = drilling_setup(CrystalKind::Common, 100);
     let capacity = crystal_capacity(&full, ship);
@@ -2046,9 +2033,9 @@ fn the_drill_needs_the_beam_on_a_vein_and_room_in_the_hold() {
     assert_eq!(drill(&full, ship), Drill::Idle, "with a full hold");
 }
 
-/// The drill stops when the vein runs dry, and pulls out.
+/// The drill stops when the rock runs dry, and pulls out.
 #[test]
-fn the_drill_stops_when_the_vein_runs_dry() {
+fn the_drill_stops_when_the_rock_runs_dry() {
     let (mut app, ship, rock) = drilling_setup(CrystalKind::Exotic, 4);
     let config = app.world().resource::<DrillConfig>().clone();
     beam_and_press_drill(&mut app, ship, Steering::default());
@@ -2064,7 +2051,7 @@ fn the_drill_stops_when_the_vein_runs_dry() {
     assert!(!matches!(drill(&app, ship), Drill::Drilling { .. }));
 }
 
-/// A rig set on a vein drills on its own and pushes out a canister each time it holds a
+/// A rig set on a rock with crystals drills on its own and pushes out a canister each time it holds a
 /// canister's worth, while the ship that set it flies off.
 #[test]
 fn a_rig_drills_and_pushes_out_full_canisters() {
@@ -2113,9 +2100,9 @@ fn a_rig_drills_and_pushes_out_full_canisters() {
     assert!(!drill(&app, ship).is_anchored(), "the ship stays free");
 }
 
-/// A rig needs a vein where the turret points; refused, it stays in the hold.
+/// A rig needs a rock with crystals where the turret points; refused, it stays in the hold.
 #[test]
-fn a_rig_needs_a_vein() {
+fn a_rig_needs_crystals() {
     let (mut app, ship, rock) = drilling_setup(CrystalKind::Common, 100);
     app.world_mut().entity_mut(rock).remove::<CrystalDeposit>();
     give_items(&mut app, ship, ItemKind::MiningRig, 1);
@@ -2234,14 +2221,15 @@ fn a_chip_under_a_rig_knocks_it_loose() {
 }
 
 /// A broken rock spills what blasting gets out of a share of its reserve; its fragments keep
-/// the rest where the vein runs on them.
+/// the rest, each its share by area.
 #[test]
 fn breaking_an_asteroid_spills_a_share_of_its_reserve() {
     use kyper_sim::health::Damage;
     let mut app = empty_app();
     let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 10.0), 2.0);
     app.update();
-    set_vein(&mut app, rock, CrystalKind::Common, 200);
+    set_deposit(&mut app, rock, CrystalKind::Common, 200);
+    let area = app.world().get::<AsteroidShape>(rock).unwrap().area();
     app.update();
     app.world_mut().write_message(Damage {
         target: rock,
@@ -2260,22 +2248,26 @@ fn breaking_an_asteroid_spills_a_share_of_its_reserve() {
         (spilled as f32 - blasted_out * config.blasting_efficiency).abs() <= 1.0,
         "{spilled} spilled"
     );
-    let mut q = app.world_mut().query::<&CrystalDeposit>();
-    let kept: u32 = q.iter(app.world()).map(|deposit| deposit.reserve).sum();
-    assert!(
-        kept as f32 <= 200.0 - blasted_out + 1.0,
-        "the rest of what was blasted out is lost: {kept} kept"
-    );
+    let mut q = app.world_mut().query::<(&AsteroidShape, &CrystalDeposit)>();
+    let fragments: Vec<(f32, u32)> = q
+        .iter(app.world())
+        .map(|(shape, deposit)| (shape.area(), deposit.reserve))
+        .collect();
+    assert!(fragments.len() > 1, "{fragments:?}");
+    for (fragment_area, kept) in fragments {
+        let share = (200.0 - blasted_out) * fragment_area / area;
+        assert!((kept as f32 - share).abs() <= 1.0, "{kept} kept of {share}");
+    }
 }
 
-/// Shooting at a vein knocks a few crystals out, far fewer than the reserve it costs.
+/// Shooting at a rock with crystals knocks a few crystals out, far fewer than the reserve it costs.
 #[test]
-fn shooting_a_vein_gets_little_out_of_it() {
+fn shooting_a_rock_gets_little_out_of_it() {
     use kyper_sim::health::Damage;
     let mut app = empty_app();
     let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 10.0), 4.0);
     app.update();
-    set_vein(&mut app, rock, CrystalKind::Common, 10_000);
+    set_deposit(&mut app, rock, CrystalKind::Common, 10_000);
     app.update();
     for _ in 0..5 {
         app.world_mut().write_message(Damage {
@@ -4543,14 +4535,14 @@ fn spawn_test_ai(app: &mut App, position: Vec2) -> Entity {
     ship
 }
 
-/// An AI flies to a vein, beams it, presses drill and drills it.
+/// An AI flies to a rock with crystals, beams it, presses drill and drills it.
 #[test]
-fn ai_drills_a_vein() {
+fn ai_drills_a_rock() {
     let mut app = empty_app();
     let ai = spawn_test_ai(&mut app, Vec2::ZERO);
     let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 3.0);
     app.update();
-    set_vein(&mut app, rock, CrystalKind::Common, 40);
+    set_deposit(&mut app, rock, CrystalKind::Common, 40);
     run_until(&mut app, 64 * 20, |app| {
         app.world().get::<Hold>(ai).unwrap().crystals().units() >= 3
     });
@@ -4911,7 +4903,7 @@ fn ai_closes_in_on_a_rival_through_the_dark() {
     assert!(distance < 20.0, "from close by: {distance} m");
 }
 
-/// Of two veins as good as each other, a pilot drills the one away from where it heard
+/// Of two rocks as good as each other, a pilot drills the one away from where it heard
 /// somebody.
 #[test]
 fn ai_drills_away_from_an_enemy_it_heard() {
@@ -4923,7 +4915,7 @@ fn ai_drills_away_from_an_enemy_it_heard() {
         let rocks = [25.0, -25.0].map(|y| spawn_test_asteroid(&mut app, Vec2::new(0.0, y), 3.0));
         settle(&mut app);
         for rock in rocks {
-            set_vein(&mut app, rock, CrystalKind::Common, 40);
+            set_deposit(&mut app, rock, CrystalKind::Common, 40);
         }
         let pilot = spawn_waiting_ai(&mut app, Vec2::ZERO);
         let stranger = app.world_mut().spawn_empty().id();
@@ -5837,7 +5829,7 @@ fn ai_leaves_with_a_half_full_hold_before_time_out() {
     let ai = spawn_test_ai(&mut app, Vec2::ZERO);
     let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 3.0);
     app.update();
-    set_vein(&mut app, rock, CrystalKind::Common, 40);
+    set_deposit(&mut app, rock, CrystalKind::Common, 40);
     let half = crystal_capacity(&app, ai) / 2;
     load_crystals(&mut app, ai, half);
     end_match_in(&mut app, 65);
@@ -5864,7 +5856,7 @@ fn ai_leaves_before_the_lockdown_unless_its_hold_is_nearly_empty() {
         let ai = spawn_test_ai(&mut app, Vec2::ZERO);
         let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 3.0);
         app.update();
-        set_vein(&mut app, rock, CrystalKind::Common, 40);
+        set_deposit(&mut app, rock, CrystalKind::Common, 40);
         load_crystals(&mut app, ai, units);
         // 20 s before the Lockdown, with minutes left after it.
         let now = tick(&app);
@@ -5884,9 +5876,9 @@ fn ai_leaves_before_the_lockdown_unless_its_hold_is_nearly_empty() {
     }
 }
 
-/// The goal of a pilot at the origin between a wreck to one side and a vein of `kind` to
+/// The goal of a pilot at the origin between a wreck to one side and a rock with `kind` to
 /// the other, so far away.
-fn wreck_or_vein(wreck: f32, kind: CrystalKind, vein: f32) -> (AiGoal, Entity, Entity) {
+fn wreck_or_rock(wreck: f32, kind: CrystalKind, rock: f32) -> (AiGoal, Entity, Entity) {
     let mut app = empty_app();
     let wreck = spawn_test_derelict(
         &mut app,
@@ -5894,10 +5886,10 @@ fn wreck_or_vein(wreck: f32, kind: CrystalKind, vein: f32) -> (AiGoal, Entity, E
         Vec2::new(-wreck, 0.0),
         kyper_sim::salvage::Loot::Nothing,
     );
-    let rock = spawn_test_asteroid(&mut app, Vec2::new(vein, 0.0), 3.0);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(rock, 0.0), 3.0);
     let ai = spawn_test_ai(&mut app, Vec2::ZERO);
     app.update();
-    set_vein(&mut app, rock, kind, 40);
+    set_deposit(&mut app, rock, kind, 40);
     run_until(&mut app, 32, |_| false);
     (ai_goal(&app, ai), wreck, rock)
 }
@@ -5905,13 +5897,13 @@ fn wreck_or_vein(wreck: f32, kind: CrystalKind, vein: f32) -> (AiGoal, Entity, E
 /// A pilot goes for what pays best for the time it takes. It doesn't know the wreck is
 /// empty.
 #[test]
-fn ai_weighs_a_wreck_against_a_vein() {
-    let (goal, wreck, _) = wreck_or_vein(20.0, CrystalKind::Common, 80.0);
-    assert_eq!(goal, AiGoal::Salvage { body: wreck }, "a far, poor vein");
-    // Already poor in credits per second, a common vein loses to a wreck even close by; an
+fn ai_weighs_a_wreck_against_a_rock() {
+    let (goal, wreck, _) = wreck_or_rock(20.0, CrystalKind::Common, 80.0);
+    assert_eq!(goal, AiGoal::Salvage { body: wreck }, "a far, poor rock");
+    // Already poor in credits per second, a rock with common crystals loses to a wreck even close by; an
     // exotic one doesn't.
-    let (goal, _, rock) = wreck_or_vein(39.0, CrystalKind::Exotic, 12.0);
-    assert_eq!(goal, AiGoal::Mine { asteroid: rock }, "a close, rich vein");
+    let (goal, _, rock) = wreck_or_rock(39.0, CrystalKind::Exotic, 12.0);
+    assert_eq!(goal, AiGoal::Mine { asteroid: rock }, "a close, rich rock");
 }
 
 /// A pilot leaves loot next to an enemy it remembers, and takes the same loot otherwise.
@@ -5950,7 +5942,7 @@ fn ai_skips_loot_next_to_a_known_enemy() {
     }
 }
 
-/// Between two equally good veins, a pilot picks one and stays with it.
+/// Between two equally good rocks, a pilot picks one and stays with it.
 #[test]
 fn ai_does_not_dither_between_equal_goals() {
     let mut app = empty_app();
@@ -5958,7 +5950,7 @@ fn ai_does_not_dither_between_equal_goals() {
     let rocks = [-25.0, 25.0].map(|x| spawn_test_asteroid(&mut app, Vec2::new(x, 0.0), 3.0));
     app.update();
     for rock in rocks {
-        set_vein(&mut app, rock, CrystalKind::Common, 40);
+        set_deposit(&mut app, rock, CrystalKind::Common, 40);
     }
     run_until(&mut app, 32, |_| false);
     let chosen = ai_goal(&app, ai);
@@ -9710,7 +9702,7 @@ fn world_spawn_puts_sentries_on_rich_rocks() {
     for rock in mounts {
         assert!(
             app.world().get::<CrystalDeposit>(rock).is_some(),
-            "a sentry guards a vein"
+            "a sentry guards a rock with crystals"
         );
     }
 }
@@ -10982,8 +10974,8 @@ fn ai_probes_an_unseen_zone_before_it_brings_its_load_there() {
     }
 }
 
-/// A pilot between two rocks with common veins, a rig aboard, and a rig that drills fast. The
-/// nearer vein, below it, pays best to drill itself, which leaves the other to the rig.
+/// A pilot between two rocks with common crystals, a rig aboard, and a rig that drills fast. The
+/// nearer one, below it, pays best to drill itself, which leaves the other to the rig.
 fn rig_scene() -> (App, Entity, RigSceneRocks) {
     let mut app = empty_app();
     app.world_mut().resource_mut::<RigConfig>().unit_ticks = 8;
@@ -10991,9 +10983,8 @@ fn rig_scene() -> (App, Entity, RigSceneRocks) {
     let for_rig = spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 3.0);
     let for_drill = spawn_test_asteroid(&mut app, Vec2::new(0.0, -14.0), 3.0);
     app.update();
-    set_vein(&mut app, for_rig, CrystalKind::Common, 100);
-    set_vein(&mut app, for_drill, CrystalKind::Common, 100);
-    turn_round(&mut app, for_drill);
+    set_deposit(&mut app, for_rig, CrystalKind::Common, 100);
+    set_deposit(&mut app, for_drill, CrystalKind::Common, 100);
     give_items(&mut app, ai, ItemKind::MiningRig, 1);
     (app, ai, RigSceneRocks { for_rig, for_drill })
 }
@@ -11001,15 +10992,6 @@ fn rig_scene() -> (App, Entity, RigSceneRocks) {
 struct RigSceneRocks {
     for_rig: Entity,
     for_drill: Entity,
-}
-
-/// Turns `rock` by half a turn, so its vein faces the other way.
-fn turn_round(app: &mut App, rock: Entity) {
-    let mut rotation = app
-        .world_mut()
-        .get_mut::<avian2d::prelude::Rotation>(rock)
-        .unwrap();
-    *rotation *= avian2d::prelude::Rotation::PI;
 }
 
 fn own_rig_rock(app: &App, ai: Entity) -> Option<Entity> {
@@ -11021,7 +11003,7 @@ fn own_rig_rock(app: &App, ai: Entity) -> Option<Entity> {
 }
 
 #[test]
-fn ai_sets_its_rig_on_a_rich_vein_and_fetches_the_canisters() {
+fn ai_sets_its_rig_on_a_rich_rock_and_fetches_the_canisters() {
     let (mut app, ai, RigSceneRocks { for_rig, .. }) = rig_scene();
     assert!(uses_item(&mut app, ai, ItemKind::MiningRig, 64 * 10));
     let mut rigs = app.world_mut().query::<&MiningRig>();
@@ -11046,75 +11028,49 @@ fn ai_sets_its_rig_on_a_rich_vein_and_fetches_the_canisters() {
     );
 }
 
-/// Of the veins it doesn't drill itself, a rarer one is worth the longer way for the rig.
+/// Of the rocks it doesn't drill itself, one with rarer crystals is worth the longer way for the rig.
 #[test]
-fn ai_sets_its_rig_on_the_vein_that_pays_best() {
+fn ai_sets_its_rig_on_the_rock_that_pays_best() {
     let (mut app, ai, RigSceneRocks { for_drill, .. }) = rig_scene();
     let rare = spawn_test_asteroid(&mut app, Vec2::new(30.0, 25.0), 3.0);
     app.update();
-    set_vein(&mut app, for_drill, CrystalKind::Rare, 40);
-    set_vein(&mut app, rare, CrystalKind::Rare, 40);
+    set_deposit(&mut app, for_drill, CrystalKind::Rare, 40);
+    set_deposit(&mut app, rare, CrystalKind::Rare, 40);
     assert!(uses_item(&mut app, ai, ItemKind::MiningRig, 64 * 15));
     assert_eq!(own_rig_rock(&app, ai), Some(rare));
 }
 
-/// A pilot doesn't give the only vein in reach to its rig: that would leave it idle.
+/// A pilot doesn't give the only rock in reach to its rig: that would leave it idle.
 #[test]
-fn ai_keeps_the_only_vein_for_its_own_drill() {
+fn ai_keeps_the_only_rock_for_its_own_drill() {
     let (mut app, ai, RigSceneRocks { for_rig, for_drill }) = rig_scene();
     app.world_mut().despawn(for_drill);
     assert!(!uses_item(&mut app, ai, ItemKind::MiningRig, 64 * 6));
     assert_eq!(ai_goal(&app, ai), AiGoal::Mine { asteroid: for_rig });
 }
 
-/// With the vein on the far side of its rock, a pilot flies round the rock to set its rig.
+/// With a sentry on the near side of a rock, a pilot that knows of it flies round the rock to
+/// mine it from the far side, out of the sentry's reach.
 #[test]
-fn ai_flies_round_the_rock_to_set_its_rig() {
-    let (mut app, ai, RigSceneRocks { for_rig, .. }) = rig_scene();
-    turn_round(&mut app, for_rig);
-    assert!(uses_item(&mut app, ai, ItemKind::MiningRig, 64 * 15));
-    assert_eq!(own_rig_rock(&app, ai), Some(for_rig));
-}
-
-/// A pilot whose beam only ever catches the rock off the vein gives it up instead of firing
-/// at it for the rest of the match.
-#[test]
-fn ai_gives_up_a_vein_its_beam_cannot_get_onto() {
+fn ai_mines_a_rock_from_the_side_no_sentry_covers() {
     let mut app = empty_app();
     let rock = spawn_test_asteroid(&mut app, Vec2::ZERO, 8.0);
-    let ai = spawn_test_ai(&mut app, Vec2::new(0.0, -25.0));
+    let sentry = spawn_test_sentry(&mut app, rock, Vec2::Y);
+    // In front of the gun, in sight of it but out of its reach.
+    let ai = spawn_test_ai(&mut app, Vec2::new(-5.0, 45.0));
     app.update();
-    // Too deep inside for the beam.
-    app.world_mut().entity_mut(rock).insert(CrystalDeposit {
-        kind: CrystalKind::Common,
-        vein: vec![Vec2::new(0.0, -2.0)],
-        reserve: 40,
+    set_deposit(&mut app, rock, CrystalKind::Common, 100);
+    run_until(&mut app, 64 * 30, |app| {
+        assert_eq!(sentry_target(app, sentry), None, "at {}", pos(app, ai));
+        drill(app, ai).is_anchored()
     });
-    let mut caught = false;
-    run_until(&mut app, 64 * 40, |app| {
-        caught |= app.world().get::<TractorBeam>(ai).unwrap().target() == Some(rock);
-        caught && ai_goal(app, ai) != AiGoal::Mine { asteroid: rock }
-    });
-    assert!(caught, "the beam catches the rock");
-    assert_ne!(ai_goal(&app, ai), AiGoal::Mine { asteroid: rock });
-}
-
-/// The same to mine it: it doesn't push against the near side of a big rock.
-#[test]
-fn ai_flies_round_the_rock_to_mine_it() {
-    let mut app = empty_app();
-    let ai = spawn_test_ai(&mut app, Vec2::ZERO);
-    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 23.0), 8.0);
-    app.update();
-    set_vein(&mut app, rock, CrystalKind::Common, 40);
-    turn_round(&mut app, rock);
-    run_until(&mut app, 64 * 10, |app| drill(app, ai).rock() == Some(rock));
     assert_eq!(
         drill(&app, ai).rock(),
         Some(rock),
         "{:?}",
         ai_goal(&app, ai)
     );
+    assert!(drill(&app, ai).is_anchored(), "at {}", pos(&app, ai));
 }
 
 #[test]

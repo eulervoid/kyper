@@ -43,7 +43,7 @@ pub enum ItemKind {
     /// Flies on along the aim, as loud as a ship: listeners hear its engine and probes
     /// ping it.
     Decoy,
-    /// Set on the vein the turret points at: drills on its own and pushes out full
+    /// Set on the rock with crystals the turret points at: drills on its own and pushes out full
     /// canisters ([`crate::rig`]).
     MiningRig,
 }

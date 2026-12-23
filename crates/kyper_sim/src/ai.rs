@@ -14,11 +14,11 @@
 //!
 //! With nothing urgent it does the job that pays best for the time it takes, the risk from
 //! enemies it knows of counted in: raid a rival's transport, tow canisters near its transport
-//! to it, collect pickups, salvage a derelict or mine a vein. Otherwise it wanders. It takes
+//! to it, collect pickups, salvage a derelict or mine a rock. Otherwise it wanders. It takes
 //! only what it can use, by value, and throws out common crystals or lesser gear to make room
 //! for something better ([`loot`]).
 //!
-//! With a mining rig aboard, they set it on a rich vein and come back for its canisters
+//! With a mining rig aboard, they set it on a rich rock and come back for its canisters
 //! before they evacuate.
 //!
 //! On the way they keep to the dark where it costs little, and with an enemy about they fly
@@ -124,8 +124,9 @@ pub struct AiPilot {
 /// What a pilot remembers of a mining rig it set.
 #[derive(Reflect, Debug, Clone, Copy, PartialEq)]
 pub struct OwnRig {
-    /// The rock it stands on.
+    /// The rock it stands on, and where on its surface (in the rock's frame).
     pub rock: Entity,
+    pub surface: Vec2,
     /// From when on a visit pays: enough canisters are out by then.
     pub visit_from_tick: u64,
 }
@@ -227,7 +228,7 @@ pub enum AiGoal {
     Stash {
         canister: CarriedCanister,
     },
-    /// Get within reach of the rich vein of `rock` and set the mining rig it carries there.
+    /// Get within reach of the rich `rock` and set the mining rig it carries there.
     SetRig {
         rock: Entity,
     },

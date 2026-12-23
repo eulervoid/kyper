@@ -59,10 +59,11 @@
 //! that velocity (m/s) for the whole match, to watch a ship cross shadows, fog and the
 //! glimpse band in a screenshot sequence (local matches only); `<x>,<y>,<vx>,<vy>,<aim x>,<aim y>`
 //! has its lights on, the headlight pointing that way.
-//! `KYPER_ROCKS=<x>,<y>,<radius>[;...]` adds small rocks at rest there, to shoot at (local
-//! matches only). Screenshot runs log where the
-//! biggest rocks, the derelicts, the mines, the veins and the extraction zones lie, to put the ship next to one. `KYPER_RIG=1` then sets a
-//! drilling mining rig on the vein nearest the first local ship, once, to look at one (local
+//! `KYPER_ROCKS=<x>,<y>,<radius>[,<crystals>][;...]` adds small rocks at rest there, to shoot
+//! at or to compare (local matches only), with `common`, `rare` or `exotic` crystals in them
+//! or mined `dry`. Screenshot runs log where the
+//! biggest rocks, the derelicts, the mines, the rocks with crystals and the extraction zones lie, to put the ship next to one. `KYPER_RIG=1` then sets a
+//! drilling mining rig on the rock with crystals nearest the first local ship, once, to look at one (local
 //! matches only; screenshot runs can't aim one). `KYPER_CAMERA_HEIGHT=<m>` sets the
 //! follow camera's height (70 m with one view), to look at things closer up.
 //! `KYPER_GRAPPLERS=<count>` keeps that many grapplers within 30 m of the first local ship,
@@ -134,7 +135,7 @@ use bevy_inspector_egui::quick::WorldInspectorPlugin;
 use kyper_sim::asteroid::{AsteroidFieldConfig, asteroid_bundle};
 use kyper_sim::breakup::BREAKUP_TICKS;
 use kyper_sim::canister::canister_bundle;
-use kyper_sim::crystal::VeinSpot;
+use kyper_sim::geometry::nearest_surface;
 use kyper_sim::grappler::grappler_bundle;
 use kyper_sim::rig::spawn_rig;
 use kyper_sim::{pickup::pickup_physics, prelude::*};
@@ -394,16 +395,36 @@ fn spawn_drifter(mut commands: Commands, config: Res<ShipConfig>) {
 fn spawn_rocks(mut commands: Commands, config: Res<AsteroidFieldConfig>) {
     let value = std::env::var("KYPER_ROCKS").unwrap_or_default();
     for (index, rock) in value.split(';').enumerate() {
-        let numbers: Vec<f32> = rock
-            .split(',')
-            .filter_map(|number| number.trim().parse().ok())
+        let fields: Vec<&str> = rock.split(',').map(str::trim).collect();
+        let numbers: Vec<f32> = fields
+            .iter()
+            .take(3)
+            .filter_map(|number| number.parse().ok())
             .collect();
+        let crystals = |kind| Some(CrystalDeposit { kind, reserve: 100 });
+        let deposit = match fields.get(3).copied() {
+            None => None,
+            Some("common") => crystals(CrystalKind::Common),
+            Some("rare") => crystals(CrystalKind::Rare),
+            Some("exotic") => crystals(CrystalKind::Exotic),
+            Some("dry") => Some(CrystalDeposit {
+                kind: CrystalKind::Common,
+                reserve: 0,
+            }),
+            Some(other) => {
+                warn!("KYPER_ROCKS: {other:?} is no kind of crystal");
+                None
+            }
+        };
         let [x, y, radius] = numbers[..] else {
             warn!("KYPER_ROCKS: {rock:?} is no x,y,radius");
             continue;
         };
         let shape = AsteroidShape::procedural(index as u64, radius);
-        commands.spawn(asteroid_bundle(shape, &config, Vec2::new(x, y), 0.0));
+        let mut rock = commands.spawn(asteroid_bundle(shape, &config, Vec2::new(x, y), 0.0));
+        if let Some(deposit) = deposit {
+            rock.insert(deposit);
+        }
     }
 }
 
@@ -875,11 +896,11 @@ pub fn screenshot_frame_interval() -> std::time::Duration {
     }
 }
 
-/// Where the biggest rocks, the derelicts, the mines and the veins lie, for `KYPER_SHIP_AT` (see the module docs).
+/// Where the biggest rocks, the derelicts, the mines and the rocks with crystals lie, for `KYPER_SHIP_AT` (see the module docs).
 fn log_big_rocks(
     mut logged: Local<bool>,
     rocks: Query<(&AsteroidShape, &Position)>,
-    veins: Query<(&CrystalDeposit, &Position, &Rotation)>,
+    deposits: Query<(&CrystalDeposit, &AsteroidShape, &Position)>,
     derelicts: Query<(&Derelict, &Position)>,
     mines: Query<&Position, With<Mine>>,
 ) {
@@ -904,15 +925,13 @@ fn log_big_rocks(
     for position in &mines {
         info!("mine at {}", position.0);
     }
-    for (deposit, position, rotation) in &veins {
-        let Some(&middle) = deposit.vein.get(deposit.vein.len() / 2) else {
-            continue;
-        };
-        let surface = position.0 + *rotation * middle;
-        let outward = (surface - position.0).normalize_or(Vec2::Y);
+    for (deposit, shape, position) in &deposits {
         info!(
-            "{:?} vein at {} (outward {}, {} units)",
-            deposit.kind, surface, outward, deposit.reserve
+            "{:?} crystals in the rock at {} ({:.0} m², {} units)",
+            deposit.kind,
+            position.0,
+            shape.area(),
+            deposit.reserve
         );
     }
 }
@@ -934,7 +953,7 @@ fn post_longest_notices(
         for text in [
             "PROBE FOUND 12 SHIPS / NEAREST 1234 M",
             "CANISTER NOT READY YET",
-            "AIM AT A VEIN WITHIN 12 M OF THE HULL TO DRILL",
+            "NO CRYSTALS LEFT IN THIS ROCK: FIND ONE THAT GLOWS",
         ] {
             notices.write(HudNotice {
                 ship: view.ship,
@@ -1114,13 +1133,7 @@ fn set_rig_once(
     config: Res<RigConfig>,
     local_ships: Res<LocalShips>,
     ships: Query<&Position, With<Ship>>,
-    rocks: Query<(
-        Entity,
-        &AsteroidShape,
-        &CrystalDeposit,
-        &Position,
-        &Rotation,
-    )>,
+    rocks: Query<(Entity, &AsteroidShape, &Position, &Rotation), With<CrystalDeposit>>,
 ) {
     let Some(ship) = local_ships.0.first().and_then(|&ship| ships.get(ship).ok()) else {
         return;
@@ -1128,36 +1141,29 @@ fn set_rig_once(
     if *set {
         return;
     }
-    // The vein point nearest the ship, in its rock's frame.
+    // The spot nearest the ship on any rock with crystals.
     let nearest = rocks
         .iter()
-        .flat_map(|(rock, shape, deposit, position, rotation)| {
+        .filter_map(|(rock, shape, position, rotation)| {
             let pose = Isometry2d::new(position.0, Rot2::from(*rotation));
-            deposit
-                .vein
-                .iter()
-                .map(move |&point| (rock, shape, pose, point))
-        })
-        .min_by(|a, b| {
-            let distance = |(_, _, pose, point): &(Entity, &AsteroidShape, Isometry2d, Vec2)| {
-                pose.transform_point(*point).distance(ship.0)
+            let local_ship = pose.inverse() * ship.0;
+            let (surface, normal) = nearest_surface(&shape.vertices, local_ship)?;
+            let spot = RigSpot {
+                rock,
+                surface: pose * surface,
+                normal: pose.rotation * normal,
             };
+            Some((spot, pose))
+        })
+        .min_by(|(a, _), (b, _)| {
+            let distance = |spot: &RigSpot| spot.surface.distance(ship.0);
             distance(a).total_cmp(&distance(b))
         });
     // The rocks may come a frame after the ships.
-    let Some((rock, shape, pose, point)) = nearest else {
+    let Some((spot, pose)) = nearest else {
         return;
     };
     *set = true;
-    let Some((surface, outward)) = kyper_sim::geometry::nearest_surface(&shape.vertices, point)
-    else {
-        return;
-    };
-    let spot = VeinSpot {
-        rock,
-        surface: pose.transform_point(surface),
-        normal: pose.rotation * outward,
-    };
     spawn_rig(&mut commands, &config, spot, pose);
     info!("KYPER_RIG: rig set at {}", spot.surface);
 }

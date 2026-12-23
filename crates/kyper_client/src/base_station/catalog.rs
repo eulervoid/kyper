@@ -22,7 +22,7 @@ pub(super) fn description(thing: Thing) -> &'static str {
             "SPEEDS UP AND EXPLODES WHERE IT HITS: A DIRECT HIT TAKES A FULL SHIELD AND PART OF THE HULL. IT DOESN'T HOME."
         }
         Thing::Item(ItemKind::MiningRig) => {
-            "DRILLS A VEIN ON ITS OWN, FASTER THAN A SHIP AND WITH LESS LOST, INTO CANISTERS OF 40. LOUD, AND ANYONE CAN TAKE THEM: GUARD IT."
+            "DRILLS A ROCK ON ITS OWN, FASTER THAN A SHIP AND WITH LESS LOST, INTO CANISTERS OF 40. LOUD, AND ANYONE CAN TAKE THEM: GUARD IT."
         }
         Thing::Item(ItemKind::Mine) => {
             "BLOWS UP ON ANY SHIP THAT COMES CLOSE, YOURS TOO. HARMLESS FOR 2 S AFTER IT IS DROPPED."
@@ -124,7 +124,7 @@ pub(super) fn usage(thing: Thing, buttons: &UseButtons) -> String {
         Thing::Item(ItemKind::Mine | ItemKind::EmpMine) => item_use("DROPPED BEHIND YOU"),
         Thing::Item(ItemKind::Smoke) => item_use("DROPPED WHERE YOU ARE"),
         Thing::Item(ItemKind::MiningRig) => {
-            item_use("SET ON THE VEIN YOUR AIM POINTS AT, UP TO 12 M OFF")
+            item_use("SET ON THE ROCK YOUR AIM POINTS AT, UP TO 12 M OFF")
         }
         Thing::Weapon(_) => format!(
             "FIT IT, OR CARRY IT AS A SPARE. {} FIRES THE FITTED WEAPON, {} SWAPS IN THE NEXT SPARE.",

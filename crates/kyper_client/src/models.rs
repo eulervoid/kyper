@@ -11,7 +11,7 @@
 //! window), and the torn-open roof of each transport container, shown once it is shot
 //! open. They are told apart by their material name, a contract with
 //! `tools/cad/kyper_cad/style.py`. Navigation lamps blink; a canister's signal lamps blink
-//! by its state; a mining rig's hopper rim glows in its vein's colour and its running lamps
+//! by its state; a mining rig's hopper rim glows in its crystals' colour and its running lamps
 //! chase.
 //!
 //! A model that fails to load is logged and left undrawn.
@@ -415,7 +415,7 @@ enum Lamp {
     Signal,
     /// A mining rig's turning beacon.
     Beacon,
-    /// The rim of a mining rig's hopper, glowing in its vein's colour.
+    /// The rim of a mining rig's hopper, glowing in its crystals' colour.
     Hopper,
     /// A mining rig's running lamps, the `n`th of each row; they light in turn.
     Chase(usize),
@@ -692,7 +692,7 @@ impl Models {
         self.lamp_look(Model::Canister, Lamp::Signal, look)
     }
 
-    /// The material of a rig's hopper rim on a vein of `kind`, if the rig loaded.
+    /// The material of a rig's hopper rim on crystals of `kind`, if the rig loaded.
     pub fn rig_hopper(&self, kind: CrystalKind) -> Option<&Handle<SceneMaterial>> {
         let look = CrystalKind::BY_WORTH
             .iter()

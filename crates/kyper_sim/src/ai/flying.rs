@@ -16,15 +16,16 @@ use super::loot::{LootSense, Room};
 use super::progress::{GivenUp, Outcome, Progress};
 use super::sentries::KnownSentry;
 use super::steering::{Airspace, Craft, FlightCourse};
-use super::{AiConfig, AiGoal, AiPilot, AmbushApproach};
+use super::{AiConfig, AiGoal, AiPilot, AmbushApproach, OwnRig};
 use crate::arena::ArenaConfig;
-use crate::asteroid::Asteroid;
+use crate::asteroid::{Asteroid, AsteroidShape};
 use crate::beam::{BeamConfig, TractorBeam};
 use crate::canister::Canister;
 use crate::canister_mount::CanisterMounts;
 use crate::crystal::CrystalDeposit;
-use crate::drill::{Drill, DrillConfig};
+use crate::drill::Drill;
 use crate::extraction_zone::ExtractionZone;
+use crate::geometry::nearest_surface;
 use crate::grappler::Grappler;
 use crate::health::{Health, Shield};
 use crate::hold::{Hold, HoldConfig};
@@ -52,7 +53,6 @@ pub(super) struct FlightWorld<'w, 's> {
     rocket_config: Res<'w, RocketConfig>,
     sentry_config: Res<'w, SentryConfig>,
     beam_config: Res<'w, BeamConfig>,
-    drill_config: Res<'w, DrillConfig>,
     hold_config: Res<'w, HoldConfig>,
     inventory_config: Res<'w, InventoryConfig>,
     modules: Res<'w, ModuleConfig>,
@@ -78,11 +78,8 @@ pub(super) struct FlightWorld<'w, 's> {
     asteroids: Query<
         'w,
         's,
-        (
-            &'static Position,
-            &'static Rotation,
-            &'static CrystalDeposit,
-        ),
+        (&'static Position, &'static Rotation, &'static AsteroidShape),
+        With<CrystalDeposit>,
     >,
     derelicts: Query<
         'w,
@@ -199,6 +196,8 @@ struct Cockpit<'a> {
     drill: &'a Drill,
     /// Whether it held Drill last tick: the drill acts on a fresh press.
     drill_held: bool,
+    /// The mining rig it set.
+    rig: Option<OwnRig>,
     sense: LootSense<'a>,
     /// The active weapon.
     weapon: WeaponKind,
@@ -340,6 +339,7 @@ pub(super) fn fly_to_goals(
             beam,
             drill,
             drill_held: input.drill,
+            rig: pilot.rig,
             sense: LootSense {
                 hold,
                 weapons,
@@ -431,8 +431,8 @@ pub(super) fn fly_to_goals(
             next.drill = !input.drill;
         }
 
-        // Weaving in a fight, it may well stay around one spot. At a vein only a clamped drill
-        // is work: the beam may catch the rock beside a vein it can't reach again and again.
+        // Weaving in a fight, it may well stay around one spot. To mine, only a clamped drill
+        // is work: the beam may catch the rock where a sentry covers it again and again.
         let at_work = drill.is_anchored()
             || next.beacon
             || matches!(goal, AiGoal::Engage { .. })
@@ -1031,7 +1031,7 @@ fn stash(
     }
 }
 
-/// To within the rig's reach of the vein, turret on it, the beam off: it would tear the rig
+/// To within the rig's reach of the rock, turret on it, the beam off: it would tear the rig
 /// off. `items` sets the rig.
 fn set_rig(
     cockpit: &Cockpit,
@@ -1041,11 +1041,11 @@ fn set_rig(
     sentries: &[KnownSentry],
 ) -> FlightCourse {
     let config = &world.config;
-    let Some((vein, outward)) = nearest_vein(cockpit.here, world, rock, sentries) else {
+    let Some(surface) = nearest_safe_surface(cockpit.here, world, rock, sentries) else {
         return FlightCourse::STOP;
     };
-    next.aim = vein - cockpit.here;
-    let station = vein + outward * config.mining_standoff;
+    next.aim = surface.point - cockpit.here;
+    let station = surface.off(config.mining_standoff);
     let speed = config.cruise_speed * 0.6;
     cockpit.steer(world, cockpit.velocity, station, speed, 6.0)
 }
@@ -1064,12 +1064,16 @@ fn tend_rig(
     let Some((canister, target)) =
         canister.and_then(|canister| Some((canister, world.bodies.get(canister).ok()?.0.0)))
     else {
-        let Some((vein, outward)) = nearest_vein(cockpit.here, world, rock, &[]) else {
+        let Some(rig) = cockpit
+            .rig
+            .filter(|rig| rig.rock == rock)
+            .and_then(|rig| surface_near(world, rock, rig.surface))
+        else {
             return FlightCourse::STOP;
         };
-        let station = vein + outward * config.mining_standoff * 2.0;
+        let station = rig.off(config.mining_standoff * 2.0);
         let course = cockpit.steer(world, cockpit.velocity, station, config.cruise_speed, 6.0);
-        next.aim = vein - cockpit.here;
+        next.aim = rig.point - cockpit.here;
         return course;
     };
     next.aim = target - cockpit.here;
@@ -1279,7 +1283,7 @@ fn salvage(
     course
 }
 
-/// Head for the vein, beam it and press Drill; once the drill is on its way or clamped on,
+/// Head for the rock, beam it and press Drill; once the drill is on its way or clamped on,
 /// it flies the ship.
 fn mine(
     cockpit: &Cockpit,
@@ -1290,19 +1294,16 @@ fn mine(
 ) -> FlightCourse {
     let config = &world.config;
     let here = cockpit.here;
-    let (Ok((.., deposit)), Some((vein, outward))) = (
-        world.asteroids.get(asteroid),
-        nearest_vein(here, world, asteroid, sentries),
-    ) else {
+    let Some(surface) = nearest_safe_surface(here, world, asteroid, sentries) else {
         return FlightCourse::STOP;
     };
-    next.aim = vein - here;
+    next.aim = surface.point - here;
     match *cockpit.drill {
         Drill::Approaching { .. } | Drill::Drilling { .. } | Drill::Releasing { .. } => {
             FlightCourse::STOP
         }
         Drill::Idle => {
-            let station = vein + outward * config.mining_standoff;
+            let station = surface.off(config.mining_standoff);
             let course = cockpit.steer(
                 world,
                 cockpit.velocity,
@@ -1310,22 +1311,22 @@ fn mine(
                 config.cruise_speed * 0.6,
                 6.0,
             );
-            let held_by_vein = match *cockpit.beam {
+            // The drill bites where the beam holds the rock, so that has to be safe too.
+            let holds_safely = match *cockpit.beam {
                 TractorBeam::Attached {
                     target,
                     local_anchor,
                     ..
                 } => {
                     target == asteroid
-                        && deposit
-                            .nearest_vein_point(local_anchor)
-                            .is_some_and(|(_, distance)| distance <= world.drill_config.vein_reach)
+                        && surface_near(world, asteroid, local_anchor)
+                            .is_some_and(|held| is_safe(&held, world, sentries))
                 }
                 TractorBeam::Idle | TractorBeam::Searching { .. } | TractorBeam::Broken => false,
             };
-            // Let go of the rock if the beam caught it off the vein.
+            // Let go of the rock if the beam caught it where a sentry covers it.
             next.beam = if cockpit.beam.target() == Some(asteroid) {
-                held_by_vein
+                holds_safely
             } else {
                 beam_onto(
                     cockpit.beam,
@@ -1337,31 +1338,40 @@ fn mine(
                 )
             };
             // A fresh press: the drill starts on a press.
-            next.drill = held_by_vein && !cockpit.drill_held;
+            next.drill = holds_safely && !cockpit.drill_held;
             course
         }
     }
 }
 
-/// The point of `rock`'s vein nearest to `here` that none of `sentries` covers, and the way
-/// out from the rock there.
-fn nearest_vein(
+/// The surface of `rock` nearest to `here` that none of `sentries` covers.
+fn nearest_safe_surface(
     here: Vec2,
     world: &FlightWorld,
     rock: Entity,
     sentries: &[KnownSentry],
-) -> Option<(Vec2, Vec2)> {
-    let (position, rotation, deposit) = world.asteroids.get(rock).ok()?;
-    let vein = safe_vein_point(
-        deposit,
+) -> Option<RockSurface> {
+    let (position, rotation, shape) = world.asteroids.get(rock).ok()?;
+    safe_surface(
+        shape,
         Isometry2d::new(position.0, Rot2::from(*rotation)),
         here,
         sentries,
         &world.config,
         &world.sentry_config,
         *world.tick,
-    )?;
-    Some((vein, (vein - position.0).normalize_or(Vec2::X)))
+    )
+}
+
+/// The surface of `rock` nearest to `local_point` (in its frame).
+fn surface_near(world: &FlightWorld, rock: Entity, local_point: Vec2) -> Option<RockSurface> {
+    let (position, rotation, shape) = world.asteroids.get(rock).ok()?;
+    let pose = Isometry2d::new(position.0, Rot2::from(*rotation));
+    RockSurface::nearest(shape, pose, local_point)
+}
+
+fn is_safe(surface: &RockSurface, world: &FlightWorld, sentries: &[KnownSentry]) -> bool {
+    surface.is_safe(sentries, &world.config, &world.sentry_config, *world.tick)
 }
 
 fn wander(
@@ -1381,33 +1391,71 @@ fn wander(
     course
 }
 
-/// Off the vein, on its side of the rock.
-fn mining_station(rock: Vec2, vein: Vec2, config: &AiConfig) -> Vec2 {
-    vein + (vein - rock).normalize_or(Vec2::X) * config.mining_standoff
+/// A point on a rock's surface and the outward normal there, both in world space.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct RockSurface {
+    point: Vec2,
+    normal: Vec2,
 }
 
-/// The point of a rock's vein nearest to `here` that no sentry the pilot knows of covers
-/// while it drills there.
-pub(super) fn safe_vein_point(
-    deposit: &CrystalDeposit,
+impl RockSurface {
+    /// The surface of the rock at `rock` nearest to `local_point` (in its frame).
+    fn nearest(shape: &AsteroidShape, rock: Isometry2d, local_point: Vec2) -> Option<Self> {
+        let (point, normal) = nearest_surface(&shape.vertices, local_point)?;
+        Some(Self {
+            point: rock * point,
+            normal: rock.rotation * normal,
+        })
+    }
+
+    /// `distance` (m) off the rock here.
+    fn off(&self, distance: f32) -> Vec2 {
+        self.point + self.normal * distance
+    }
+
+    /// Whether no sentry the pilot knows of covers it while it mines here.
+    fn is_safe(
+        &self,
+        sentries: &[KnownSentry],
+        config: &AiConfig,
+        sentry_config: &SentryConfig,
+        tick: SimTick,
+    ) -> bool {
+        let station = self.off(config.mining_standoff);
+        !sentries
+            .iter()
+            .any(|sentry| sentry.reaches(sentry_config, tick, station, config.errand_secs))
+    }
+}
+
+/// The surface of a rock nearest to `here` where no sentry the pilot knows of covers it
+/// while it mines there.
+pub(super) fn safe_surface(
+    shape: &AsteroidShape,
     rock: Isometry2d,
     here: Vec2,
     sentries: &[KnownSentry],
     config: &AiConfig,
     sentry_config: &SentryConfig,
     tick: SimTick,
-) -> Option<Vec2> {
-    deposit
-        .vein
-        .iter()
-        .map(|&point| rock * point)
-        .filter(|&vein| {
-            let station = mining_station(rock.translation, vein, config);
-            !sentries
-                .iter()
-                .any(|sentry| sentry.reaches(sentry_config, tick, station, config.errand_secs))
+) -> Option<RockSurface> {
+    /// How far apart (m) the points round the rock are that it tries, if the nearest won't do.
+    const SPACING: f32 = 2.0;
+    let is_safe = |surface: &RockSurface| surface.is_safe(sentries, config, sentry_config, tick);
+    let nearest = RockSurface::nearest(shape, rock, rock.inverse() * here)?;
+    if is_safe(&nearest) {
+        return Some(nearest);
+    }
+    let outline = &shape.vertices;
+    (0..outline.len())
+        .flat_map(|index| {
+            let (start, end) = (outline[index], outline[(index + 1) % outline.len()]);
+            let steps = (start.distance(end) / SPACING).ceil().max(1.0) as u32;
+            (0..steps).map(move |step| start.lerp(end, (step as f32 + 0.5) / steps as f32))
         })
-        .min_by(|a, b| a.distance(here).total_cmp(&b.distance(here)))
+        .filter_map(|point| RockSurface::nearest(shape, rock, point))
+        .filter(is_safe)
+        .min_by(|a, b| a.point.distance(here).total_cmp(&b.point.distance(here)))
 }
 
 /// Whether to hold the beam to get it onto `target`, `aim` away: keep it while it holds the

@@ -31,7 +31,7 @@ pub const RARE_CRYSTAL_COLOR: Color = Color::srgb(1.0, 0.72, 0.28);
 pub const EXOTIC_CRYSTAL_COLOR: Color = Color::srgb(0.85, 0.4, 1.0);
 pub const MINING_RIG_COLOR: Color = CRYSTAL_COLOR;
 
-/// The colour a kind of crystal glows in: its veins, pickups and canisters.
+/// The colour a kind of crystal glows in: in rocks, pickups and canisters.
 pub fn crystal_color(kind: CrystalKind) -> Color {
     match kind {
         CrystalKind::Common => CRYSTAL_COLOR,
@@ -96,8 +96,8 @@ use crate::{
     icons::accent_color,
     input::{BeamLock, ControlledShip},
     lighting::{
-        Finish, GlowMaterial, LightPool, MediaGrid, NebulaMaterial, OcclusionLooks, RockTexture,
-        SceneBuffers, SceneMaterial, SightFog, additive_glow, rock_scene_material, scene_material,
+        Finish, GlowMaterial, LightPool, MediaGrid, NebulaMaterial, OcclusionLooks, SceneBuffers,
+        SceneMaterial, SightFog, additive_glow, scene_material,
     },
     models::{Model, ModelLamp, Models, SENTRY_HEAD_SEAT, SHIP_TURRET_SEAT},
     ship_model::{
@@ -107,6 +107,7 @@ use crate::{
 };
 
 use crate::asteroid_mesh;
+use crate::crystals::RockMaterials;
 
 pub fn plugin(app: &mut App) {
     app.insert_resource(ClearColor(Color::srgb(0.0, 0.0, 0.0)))
@@ -219,7 +220,6 @@ pub fn plugin(app: &mut App) {
 /// Shared materials of the solid meshes.
 #[derive(Resource)]
 struct SolidMaterials {
-    asteroid: Handle<SceneMaterial>,
     field_mine: MineMaterials,
     dropped_mine: MineMaterials,
     emp_mine: MineMaterials,
@@ -321,18 +321,7 @@ impl FromWorld for SolidMaterials {
                 SightFog::Fogged,
             ),
         };
-        let rock_texture = world.resource::<RockTexture>().clone();
         Self {
-            asteroid: world
-                .resource_mut::<Assets<SceneMaterial>>()
-                .add(rock_scene_material(
-                    &scene_buffers,
-                    Finish::STONE.apply(StandardMaterial {
-                        base_color: asteroid_mesh::SURFACE_COLOR,
-                        ..default()
-                    }),
-                    &rock_texture,
-                )),
             field_mine: mine(world, FIELD_MINE_COLOR),
             dropped_mine: mine(world, DROPPED_MINE_COLOR),
             emp_mine: mine(world, EMP_COLOR),
@@ -2989,12 +2978,12 @@ fn orient_turrets(
 /// of is drawn as one.
 fn add_asteroid_visuals(
     insert: On<Insert<ShadowCaster>>,
-    rocks: Query<(&AsteroidShape, Option<&RockMesh>)>,
-    materials: Res<SolidMaterials>,
+    rocks: Query<(&AsteroidShape, Option<&RockMesh>, Option<&CrystalDeposit>)>,
+    materials: Res<RockMaterials>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
-    let Ok((shape, rock)) = rocks.get(insert.entity) else {
+    let Ok((shape, rock, deposit)) = rocks.get(insert.entity) else {
         return;
     };
     let mesh = match rock {
@@ -3003,7 +2992,7 @@ fn add_asteroid_visuals(
     };
     commands.entity(insert.entity).insert((
         Mesh3d(meshes.add(mesh)),
-        MeshMaterial3d(materials.asteroid.clone()),
+        MeshMaterial3d(materials.of(deposit).clone()),
     ));
 }
 

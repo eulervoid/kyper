@@ -16,7 +16,7 @@ use bevy::{
 };
 
 use super::materials::shader;
-use super::{RockTexture, SceneBuffers};
+use super::{RockTextures, SceneBuffers};
 use crate::glimpse::GlimpseLooks;
 
 /// Everything drawn in the world: ships, hazards, pickups, projectiles, rocks, derelicts
@@ -46,8 +46,10 @@ pub fn scene_material(
                 sight_fog: sight_fog.shader_value(),
                 surface: SceneSurface::Plain.shader_value(),
                 cutaway: Cutaway::Never.shader_value(),
+                crystals: RockCrystals::None.shader_params(),
             },
             rock_texture: None,
+            crystal_texture: None,
             slice_lamps: scene_buffers.slice_lamps.clone(),
             slice_rows: scene_buffers.slice_rows.clone(),
             fog_clouds: scene_buffers.fog_clouds.clone(),
@@ -56,15 +58,39 @@ pub fn scene_material(
     }
 }
 
+/// The crystals that show all over a rock's surface.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RockCrystals {
+    None,
+    /// Glowing in this colour.
+    Glowing(LinearRgba),
+    /// Mined dry: dark glass where they glowed.
+    Dry,
+}
+
+impl RockCrystals {
+    /// Their glow, and whether there are any (`SceneParams::crystals`).
+    fn shader_params(self) -> Vec4 {
+        match self {
+            RockCrystals::None => Vec4::ZERO,
+            RockCrystals::Glowing(color) => color.to_vec3().extend(1.0),
+            RockCrystals::Dry => Vec4::W,
+        }
+    }
+}
+
 /// `base` with a rock's surface (`SceneSurface::Rock`), never fogged: for asteroids.
 pub fn rock_scene_material(
     scene_buffers: &SceneBuffers,
     base: StandardMaterial,
-    rock_texture: &RockTexture,
+    rock_textures: &RockTextures,
+    crystals: RockCrystals,
 ) -> SceneMaterial {
     let mut material = scene_material(scene_buffers, base, SightFog::Unfogged);
     material.extension.params.surface = SceneSurface::Rock.shader_value();
-    material.extension.rock_texture = Some(rock_texture.0.clone());
+    material.extension.params.crystals = crystals.shader_params();
+    material.extension.rock_texture = Some(rock_textures.detail.clone());
+    material.extension.crystal_texture = Some(rock_textures.crystals.clone());
     material
 }
 
@@ -143,7 +169,7 @@ impl Cutaway {
 enum SceneSurface {
     /// Plain colour.
     Plain,
-    /// Rock (`RockTexture`): detail normals, pits and cracks, a slight colour variation,
+    /// Rock (`RockTextures`): detail normals, pits and cracks, a slight colour variation,
     /// read at the mesh's source-space position (UV 0 = x, y; UV 1 = z, see
     /// `asteroid_mesh`), and a faint sky light from above, so tops turned away from the
     /// low star still show their shape. Meshes without both UVs are drawn plain.
@@ -168,10 +194,13 @@ impl SceneSurface {
 pub struct SceneExtension {
     #[uniform(100)]
     params: SceneParams,
-    /// `RockTexture`, for `SceneSurface::Rock`.
+    /// `RockTextures::detail`, for `SceneSurface::Rock`.
     #[texture(104, dimension = "3d")]
     #[sampler(105)]
     rock_texture: Option<Handle<Image>>,
+    /// `RockTextures::crystals`, read with the same sampler.
+    #[texture(106, dimension = "3d")]
+    crystal_texture: Option<Handle<Image>>,
     /// `SceneBuffers`: where each lamp's and each view's row lies, the rows, and the fog
     /// clouds.
     #[storage(120, read_only)]
@@ -196,6 +225,9 @@ struct SceneParams {
     surface: u32,
     /// `Cutaway` as the shader reads it. `scene_prepass.wesl` reads it too.
     cutaway: u32,
+    /// `RockCrystals::shader_params`: rgb = the glow of the crystals in a rock, a = 1 if it
+    /// has any.
+    crystals: Vec4,
 }
 
 impl MaterialExtension for SceneExtension {

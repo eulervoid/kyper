@@ -322,7 +322,7 @@ impl Plugin for ProtocolPlugin {
         app.local_rollback::<Sight>();
         // The server's contacts of a player's ships, to that player only (`contacts`).
         app.component::<ServerContacts>().replicate();
-        // The vein and its reserve, which drills and rigs draw down unit by unit.
+        // A rock's crystals, whose reserve drills and rigs draw down unit by unit.
         app.component::<CrystalDeposit>().replicate().predict();
         app.component::<Hold>().replicate().predict();
         app.component::<CanisterMounts>().replicate().predict();

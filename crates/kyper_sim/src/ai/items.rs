@@ -12,7 +12,7 @@ use super::goals::tops_up;
 use super::hiding::{HidingPlaces, Suspicion};
 use super::{AiConfig, AiGoal, AiPilot, OwnRig};
 use crate::concealment::{Optics, Surroundings};
-use crate::crystal::{CrystalConfig, CrystalDeposit, VeinRocks};
+use crate::crystal::CrystalConfig;
 use crate::decoy::{Decoy, DecoyConfig};
 use crate::extraction_zone::ExtractionZone;
 use crate::flare::{Flare, FlareConfig};
@@ -23,7 +23,7 @@ use crate::item::{ItemConfig, ItemKind, ItemUse};
 use crate::light::{ContactKind, LightConfig, Sight};
 use crate::mine::{Mine, MineConfig, Prey};
 use crate::probe::{Probe, ProbeConfig};
-use crate::rig::{RigConfig, rig_spot, standing_pose};
+use crate::rig::{RigConfig, RigRocks, RigSpot, rig_spot, standing_pose};
 use crate::rocket::RocketConfig;
 use crate::ship::{ShipControls, ShipInactive, Turret};
 use crate::slice::CrossSection;
@@ -78,8 +78,7 @@ pub(crate) struct ItemWorld<'w, 's> {
     flares: Query<'w, 's, &'static Position, With<Flare>>,
     probes: Query<'w, 's, &'static Probe>,
     zones: Query<'w, 's, &'static ExtractionZone>,
-    rocks: VeinRocks<'w, 's>,
-    deposits: Query<'w, 's, &'static CrystalDeposit>,
+    rocks: RigRocks<'w, 's>,
 }
 
 impl ItemWorld<'_, '_> {
@@ -224,26 +223,17 @@ pub(crate) fn use_items(
         let Some(launch) = carrier.launch(&world, pilot.goal) else {
             continue;
         };
+        let own_rig = match (launch.kind, pilot.goal) {
+            (ItemKind::MiningRig, AiGoal::SetRig { rock }) => carrier.set_rig(&world, rock),
+            _ => None,
+        };
         input.use_item = Some(launch.kind);
         // The turret snaps to the aim, so aiming for this one tick is enough.
         if let Some(aim) = launch.aim {
             input.aim = aim;
         }
         pilot.next_launch_tick = tick + world.config.launch_pause_ticks as u64;
-        if let (ItemKind::MiningRig, AiGoal::SetRig { rock }) = (launch.kind, pilot.goal)
-            && let Ok(deposit) = world.deposits.get(rock)
-        {
-            let drilling_ticks = ticks_to_first_visit(
-                &world.config,
-                &world.rig_config,
-                &world.crystal_config,
-                deposit.kind,
-            );
-            pilot.rig = Some(OwnRig {
-                rock,
-                visit_from_tick: tick + drilling_ticks,
-            });
-        }
+        pilot.rig = own_rig.or(pilot.rig);
     }
 }
 
@@ -616,13 +606,27 @@ impl Carrier<'_> {
             .then(|| Launch::along(ItemKind::DroneProbe, offset))
     }
 
-    /// Its mining rig on the vein of `rock` it aims at, once there is room for it: a body the
-    /// rig is set into or that flies into it, the pilot's own ship first of all, tears it off
-    /// at once.
-    fn rig(&self, world: &ItemWorld, rock: Entity) -> Option<Launch> {
-        let config = &world.rig_config;
-        let spot = rig_spot(
-            config,
+    /// What it remembers of the mining rig it sets on `rock` now.
+    fn set_rig(&self, world: &ItemWorld, rock: Entity) -> Option<OwnRig> {
+        let spot = self.rig_spot(world, rock)?;
+        let (position, rotation, deposit) = world.rocks.get(rock).ok()?;
+        let drilling_ticks = ticks_to_first_visit(
+            &world.config,
+            &world.rig_config,
+            &world.crystal_config,
+            deposit?.kind,
+        );
+        Some(OwnRig {
+            rock,
+            surface: rotation.inverse() * (spot.surface - position.0),
+            visit_from_tick: world.tick.0 + drilling_ticks,
+        })
+    }
+
+    /// Where its mining rig would stand on `rock`, if it set it now.
+    fn rig_spot(&self, world: &ItemWorld, rock: Entity) -> Option<RigSpot> {
+        rig_spot(
+            &world.rig_config,
             &world.spatial,
             &world.rocks,
             self.ship,
@@ -631,7 +635,15 @@ impl Carrier<'_> {
             self.hold,
         )
         .ok()
-        .filter(|spot| spot.rock == rock)?;
+        .filter(|spot| spot.rock == rock)
+    }
+
+    /// Its mining rig on `rock`, where it aims at it, once there is room for it: a body the
+    /// rig is set into or that flies into it, the pilot's own ship first of all, tears it off
+    /// at once.
+    fn rig(&self, world: &ItemWorld, rock: Entity) -> Option<Launch> {
+        let config = &world.rig_config;
+        let spot = self.rig_spot(world, rock)?;
         let pose = standing_pose(config, &spot);
         let in_the_way = world.spatial.shape_intersections(
             &Collider::rectangle(config.half_size.x * 2.0, config.half_size.y * 2.0),

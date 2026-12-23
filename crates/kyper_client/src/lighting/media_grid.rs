@@ -619,6 +619,7 @@ mod tests {
             cone: None,
             faintness: 0,
             shows: LampShows::WithOwner,
+            within: 0,
             layers,
         };
         let everywhere = lamp(RenderLayers::default());

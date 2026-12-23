@@ -92,17 +92,17 @@ fn occluded_ground(view: u32, point: vec2<f32>, fog: f32, step_x: vec2<f32>, ste
     }
 }
 
-/// The share of the star's light that reaches `mesh`'s point: Bevy's star shadow map (soft,
-/// PCSS), and the fog its ray crosses.
-fn star_reach(mesh: VertexOutput) -> f32 {
+/// The share of the star's light that reaches `point`: Bevy's star shadow map (soft, PCSS),
+/// and the fog its ray crosses.
+fn star_reach(point: vec3<f32>, frag_coord: vec2<f32>) -> f32 {
     if lights.n_directional_lights == 0u {
         return 0.0;
     }
     let star = lights.directional_lights[0];
-    var reach = star_through_fog(mesh.world_position.xyz, star.direction_to_light);
+    var reach = star_through_fog(point, star.direction_to_light);
     if (star.flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
-        let view_z = (view.view_from_world * mesh.world_position).z;
-        reach *= fetch_directional_shadow(0u, mesh.world_position, star.direction_to_light, view_z, mesh.position.xy);
+        let view_z = (view.view_from_world * vec4(point, 1.0)).z;
+        reach *= fetch_directional_shadow(0u, vec4(point, 1.0), star.direction_to_light, view_z, frag_coord);
     }
     return reach;
 }
@@ -113,11 +113,13 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     let point = mesh.world_position.xyz;
     // Below the plane (the dust sheet, the grid, the lowest motes), the plane's light, which
     // the sim lights things by: the lamps' cones, 1 m up, would reach under it only further
-    // out, so the dust would show less of what is lit.
-    let lamps = media_grid_light(media_grid, media_grid_sampler, view, vec3(point.xy, max(point.z, 0.0))).rgb;
+    // out, so the dust would show less of what is lit; and the low star would shift a rock's
+    // shadow by 8 times the depth, off a small rock and past the sim's footprint.
+    let lit_point = vec3(point.xy, max(point.z, 0.0));
+    let lamps = media_grid_light(media_grid, media_grid_sampler, view, lit_point).rgb;
     var color = params.unlit_color.rgb + params.lamp_color.rgb * media_lamp_light(lamps);
     if any(params.star_color.rgb > vec3(0.0)) {
-        color += params.star_color.rgb * star_reach(mesh);
+        color += params.star_color.rgb * star_reach(lit_point, mesh.position.xy);
     }
     let fog = 1.0 - in_sight(view, point.xy);
     color = mix(color, out_of_sight(color), fog);

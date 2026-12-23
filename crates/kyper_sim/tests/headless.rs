@@ -515,6 +515,8 @@ fn empty_app() -> App {
     for e in field {
         app.world_mut().despawn(e);
     }
+    // So a change to how the field is made doesn't change the rolls in every scenario.
+    app.insert_resource(SimRng::from_seed(1));
     app
 }
 

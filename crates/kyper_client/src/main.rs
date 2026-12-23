@@ -50,6 +50,7 @@ mod shield;
 mod ship_model;
 mod shot;
 mod smoke;
+mod starfield;
 mod thruster;
 mod tracking;
 mod ui;
@@ -109,7 +110,7 @@ fn main() {
                 headline::plugin,
             ),
             lighting::plugin,
-            (render::plugin, dust_motes::plugin),
+            (render::plugin, starfield::plugin, dust_motes::plugin),
             thruster::plugin,
             (
                 emp::plugin,

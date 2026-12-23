@@ -18,9 +18,9 @@ const CREASE_COSINE: f32 = 0.92;
 /// breaks. Vertex colours tint the material: a little different from source to source, lighter
 /// on cut faces so they read as interior rock. UV 0 and UV 1's x hold each vertex's
 /// source-space position (x, y and z), moved by an offset of its own per source, for the rock
-/// surface's solid texture (`SceneSurface::Rock`): it sticks to the spinning rock, runs on
+/// surface's solid textures (`SceneSurface::Rock`): it sticks to the spinning rock, runs on
 /// across cut faces and from one fragment to the next, and differs from rock to rock. UV 1's
-/// y holds the source's [`Stone`] and whether the face is cut (`rock_surface.wesl`).
+/// y holds the source's [`Stone`], how it lies and whether the face is cut ([`pack_stone`]).
 pub fn render_mesh(rock: &RockMesh, source: &AsteroidSource) -> Mesh {
     let vertices = rock.vertices();
     let source_vertices = rock.source_vertices();
@@ -28,6 +28,7 @@ pub fn render_mesh(rock: &RockMesh, source: &AsteroidSource) -> Mesh {
     let offset = Vec3::new(random(), random(), random()) * 100.0;
     let stone = Stone::ALL[(random() * Stone::ALL.len() as f32) as usize % Stone::ALL.len()];
     let surface_tint = rock_tint(&mut random);
+    let lie = (random() * STONE_LIES as f32) as u32 % STONE_LIES;
     // The cross product's length is twice the area, so sums of these are area-weighted.
     let face_normal =
         |corners: &[Vec3; 3]| (corners[1] - corners[0]).cross(corners[2] - corners[0]);
@@ -67,7 +68,7 @@ pub fn render_mesh(rock: &RockMesh, source: &AsteroidSource) -> Mesh {
         let flat_normal = unit_normals[face];
         let tint = if *is_cut { interior_tint } else { surface_tint };
         let color = tint.extend(1.0).to_array();
-        let packed_stone = (stone.shader_value() * 2 + u32::from(*is_cut)) as f32;
+        let packed_stone = pack_stone(stone, lie, *is_cut);
         for (corner, index) in corners.iter().zip(indices) {
             let normal = if *is_cut {
                 flat_normal
@@ -101,29 +102,45 @@ pub fn render_mesh(rock: &RockMesh, source: &AsteroidSource) -> Mesh {
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, texture_z)
 }
 
-/// The kind of stone a rock is of. Only a look, so it depends on nothing but the source: it
-/// must not hint at what is in the rock.
+/// The directions a rock's stone may lie in (its beds, the bands of its metal), as
+/// `stone_lie` in `rock_surface.wesl` spreads them.
+const STONE_LIES: u32 = 256;
+
+/// UV 1's y, as `rock_surface.wesl` unpacks it. Small enough that a float still holds it exactly
+/// after it is interpolated between equal values.
+fn pack_stone(stone: Stone, lie: u32, is_cut: bool) -> f32 {
+    ((lie * 8 + stone.shader_value()) * 2 + u32::from(is_cut)) as f32
+}
+
+/// The kind of stone a rock is of, each with a structure of its own. Only a look, so it depends
+/// on nothing but the source: it must not hint at what is in the rock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stone {
-    /// Grey, with pale grains.
+    /// Grey, full of round, pale nodules.
     Chondrite,
-    /// Dark, with grey dust in its hollows.
+    /// Dark and fine-grained, with round pits and glinting grains.
     Carbon,
-    /// Brown, with patches of rust.
-    Rust,
-    /// Bands of tan and brown.
+    /// A dark, smooth crust in broken plates over rusty stone.
+    Crust,
+    /// Beds of tan and brown through the whole rock, the hard ones standing out.
     Layered,
-    /// Blue-grey, with pale shards set in it.
+    /// Angular shards of all sizes and shades, baked together.
     Breccia,
+    /// Banded metal with dull stone set in it.
+    Iron,
+    /// Dark slate with frost in its hollows.
+    Frosted,
 }
 
 impl Stone {
-    const ALL: [Stone; 5] = [
+    const ALL: [Stone; 7] = [
         Stone::Chondrite,
         Stone::Carbon,
-        Stone::Rust,
+        Stone::Crust,
         Stone::Layered,
         Stone::Breccia,
+        Stone::Iron,
+        Stone::Frosted,
     ];
 
     /// Must match the constants in `rock_surface.wesl`.
@@ -131,9 +148,11 @@ impl Stone {
         match self {
             Stone::Chondrite => 0,
             Stone::Carbon => 1,
-            Stone::Rust => 2,
+            Stone::Crust => 2,
             Stone::Layered => 3,
             Stone::Breccia => 4,
+            Stone::Iron => 5,
+            Stone::Frosted => 6,
         }
     }
 }
@@ -191,7 +210,7 @@ mod tests {
         );
     }
 
-    /// The stone (without the cut flag) and the tints of a rock's mesh.
+    /// The stone and how it lies (without the cut flag), and the tint of a rock's surface.
     fn look(shape: &AsteroidShape) -> (u32, [f32; 4]) {
         let rock = RockMesh::new(shape, &AsteroidModels::default(), None).unwrap();
         let mesh = render_mesh(&rock, &shape.source);
@@ -218,7 +237,7 @@ mod tests {
             assert_eq!(look(&fragment), look(&shape));
         }
         let stones: std::collections::HashSet<u32> = (0..40)
-            .map(|seed| look(&AsteroidShape::procedural(seed, 3.0)).0)
+            .map(|seed| look(&AsteroidShape::procedural(seed, 3.0)).0 % 8)
             .collect();
         assert_eq!(stones.len(), Stone::ALL.len(), "every kind turns up");
     }

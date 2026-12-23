@@ -37,12 +37,12 @@ struct SceneParams {
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> params: SceneParams;
-// `RockTextures::detail`: rgb = the gradient of the rock's detail height, a = the height.
-@group(constants::MATERIAL_BIND_GROUP) @binding(104) var rock_texture: texture_3d<f32>;
+// `RockTextures`, which says what each channel holds.
+@group(constants::MATERIAL_BIND_GROUP) @binding(104) var rock_grain: texture_3d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(105) var rock_sampler: sampler;
-// `RockTextures::crystals`: r = distance to the edge of a cell, g = how thickly crystals grow,
-// b = a random value per cell.
-@group(constants::MATERIAL_BIND_GROUP) @binding(106) var crystal_texture: texture_3d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(106) var rock_cells: texture_3d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(109) var rock_cell_slopes: texture_3d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(110) var rock_nodules: texture_3d<f32>;
 // `ModelTexture`.
 @group(constants::MATERIAL_BIND_GROUP) @binding(107) var model_texture: texture_3d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(108) var model_sampler: sampler;
@@ -63,6 +63,8 @@ const ROCK_SKY_LIGHT: vec3<f32> = vec3(0.055, 0.062, 0.08);
 /// face gets depends on where it faces, unlike the sky light, which is nearly the same all
 /// over a rock's top.
 const ROCK_FILL_LIGHT: vec3<f32> = vec3(0.07, 0.075, 0.095);
+/// The share of the sky and fill light that wholly metallic stone takes, against dull stone.
+const METAL_SKY_LIGHT: f32 = 0.8;
 /// How high (z of the unit direction) the fill light comes from.
 const ROCK_FILL_HEIGHT: f32 = 0.35;
 
@@ -111,10 +113,10 @@ struct CrystalSurface {
 }
 
 fn crystal_surface(source: vec3<f32>, looks: CrystalParams) -> CrystalSurface {
-    let wander = textureSample(rock_texture, rock_sampler, source / ROCK_PERIOD * 0.7 + 0.21);
+    let wander = textureSample(rock_grain, rock_sampler, source / ROCK_PERIOD * 0.7 + 0.21);
     let at = (source + (wander.rgb - 0.5) * CRYSTAL_WARP) / ROCK_PERIOD;
-    let cells = textureSample(crystal_texture, rock_sampler, at);
-    let flecks = textureSample(crystal_texture, rock_sampler, at * CRYSTAL_FLECK_SCALE + 0.43);
+    let cells = textureSample(rock_cells, rock_sampler, at);
+    let flecks = textureSample(rock_cells, rock_sampler, at * CRYSTAL_FLECK_SCALE + 0.43);
     // Half a pixel, as a distance to a cell's edge. From the position, not from the distance
     // itself, whose slope turns around in the middle of a crack.
     let half_pixel = 0.5 * length(fwidth(source)) * CRYSTAL_CELLS / ROCK_PERIOD * CRYSTAL_EDGE_SLOPE;
@@ -175,8 +177,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
                 vec3(in.uv, in.uv_b.x),
                 u32(round(in.uv_b.y)),
                 in.instance_index,
-                rock_texture,
-                crystal_texture,
+                rock_grain,
+                rock_cells,
+                rock_cell_slopes,
+                rock_nodules,
                 rock_sampler,
             );
             sky = rock_sky_light(pbr_input.N);
@@ -204,8 +208,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
         out.color = apply_scene_lighting(pbr_input, view, own_occluder(in.instance_index));
         // Rocks add their sky light and the glow of their crystals.
-        let diffuse = pbr_input.material.base_color.rgb * (1.0 - pbr_input.material.metallic);
-        out.color += vec4(diffuse * sky + crystal_glow, 0.0);
+        // Metal takes most of the sky light too, as if it mirrored it: there is no environment
+        // map, so away from the lights it would turn black.
+        let sky_albedo = pbr_input.material.base_color.rgb
+            * (1.0 - (1.0 - METAL_SKY_LIGHT) * pbr_input.material.metallic);
+        out.color += vec4(sky_albedo * sky + crystal_glow, 0.0);
     } else {
         out.color = pbr_input.material.base_color;
     }

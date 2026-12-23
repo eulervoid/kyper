@@ -106,6 +106,7 @@
 use avian2d::prelude::*;
 use bevy::{
     camera::{ImageRenderTarget, RenderTarget},
+    diagnostic::FrameCount,
     input::{
         ButtonState,
         common_conditions::input_toggle_active,
@@ -399,7 +400,7 @@ fn trace_triggers(
     controllers: Query<(&InputDevice, &ControlledShip)>,
     ships: Query<&ShipInput>,
     gamepads: Query<&Gamepad>,
-    frames: Res<bevy::diagnostic::FrameCount>,
+    frames: Res<FrameCount>,
     mut held: Local<bevy::platform::collections::HashMap<Entity, bool>>,
 ) {
     for (device, ship) in &controllers {
@@ -493,14 +494,23 @@ fn ready_once_seated(
 }
 
 /// `KYPER_PRESS`, see the module docs: a key every half second, once the screen is up.
+///
+/// After slow frames several keys are due at once. They still go out a few frames apart: a key
+/// pressed in two consecutive frames counts as held, so the menu would take it as one press.
 fn press_menu_keys(
     time: Res<Time<Real>>,
+    frames: Res<FrameCount>,
     window: Single<Entity, With<PrimaryWindow>>,
     mut keyboard: MessageWriter<KeyboardInput>,
     mut pressed: Local<usize>,
+    mut last_press_frame: Local<u32>,
 ) {
     const FIRST_SECS: f32 = 2.0;
     const EACH_SECS: f32 = 0.5;
+    const FRAMES_BETWEEN: u32 = 4;
+    if frames.0.wrapping_sub(*last_press_frame) < FRAMES_BETWEEN {
+        return;
+    }
     let due = ((time.elapsed_secs() - FIRST_SECS) / EACH_SECS).max(0.0) as usize;
     let value = std::env::var("KYPER_PRESS").unwrap_or_default();
     // A wait takes the place of two keys.
@@ -509,6 +519,7 @@ fn press_menu_keys(
         return;
     };
     *pressed += 1;
+    *last_press_frame = frames.0;
     let (key_code, logical_key) = match name {
         "" => return,
         "up" => (KeyCode::ArrowUp, Key::ArrowUp),

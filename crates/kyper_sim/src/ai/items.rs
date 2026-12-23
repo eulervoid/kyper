@@ -23,7 +23,7 @@ use crate::item::{ItemConfig, ItemKind, ItemUse};
 use crate::light::{ContactKind, LightConfig, Sight};
 use crate::mine::{Mine, MineConfig, Prey};
 use crate::probe::{Probe, ProbeConfig};
-use crate::rig::{RigConfig, rig_spot};
+use crate::rig::{RigConfig, rig_spot, standing_pose};
 use crate::rocket::RocketConfig;
 use crate::ship::{ShipControls, ShipInactive, Turret};
 use crate::slice::CrossSection;
@@ -32,6 +32,9 @@ use crate::{SimTick, TICK_HZ};
 
 /// Room (m) either side of a rocket's or decoy's course that must be clear of solid bodies.
 const COURSE_CLEARANCE: f32 = 0.5;
+
+/// How far (m) from a rig's centre a pilot must be to set it: clear of both hulls.
+const RIG_CLEARANCE: f32 = 3.5;
 
 /// What using items takes from the world, besides the pilots' own ships.
 #[derive(SystemParam)]
@@ -613,10 +616,13 @@ impl Carrier<'_> {
             .then(|| Launch::along(ItemKind::DroneProbe, offset))
     }
 
-    /// The mining rig, once the turret points at the vein of `rock` within its reach.
+    /// Its mining rig on the vein of `rock` it aims at, once there is room for it: a body the
+    /// rig is set into or that flies into it, the pilot's own ship first of all, tears it off
+    /// at once.
     fn rig(&self, world: &ItemWorld, rock: Entity) -> Option<Launch> {
-        rig_spot(
-            &world.rig_config,
+        let config = &world.rig_config;
+        let spot = rig_spot(
+            config,
             &world.spatial,
             &world.rocks,
             self.ship,
@@ -624,8 +630,19 @@ impl Carrier<'_> {
             self.turret,
             self.hold,
         )
-        .is_ok_and(|spot| spot.rock == rock)
-        .then(|| Launch::along(ItemKind::MiningRig, self.turret.direction()))
+        .ok()
+        .filter(|spot| spot.rock == rock)?;
+        let pose = standing_pose(config, &spot);
+        let in_the_way = world.spatial.shape_intersections(
+            &Collider::rectangle(config.half_size.x * 2.0, config.half_size.y * 2.0),
+            pose.translation,
+            pose.rotation.as_radians(),
+            &SpatialQueryFilter::from_excluded_entities([rock]),
+        );
+        // Where it drifts to in the next second, before it has turned away.
+        let drifts_into_it = (self.here + self.velocity).distance(pose.translation) < RIG_CLEARANCE;
+        (in_the_way.is_empty() && !drifts_into_it)
+            .then(|| Launch::along(ItemKind::MiningRig, self.turret.direction()))
     }
 }
 

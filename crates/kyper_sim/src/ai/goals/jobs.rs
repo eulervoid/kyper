@@ -90,10 +90,10 @@ pub(super) fn best_job(
         .chain(bank(situation, world))
         .chain(collections(situation, world))
         .chain(salvages(situation, world))
-        .chain(rigs::visit(situation, world))
+        .chain(rigs::visit(situation, world, world.tick.0))
         .filter(|job| job.secs <= spare_secs)
         .chain(rigs::settings(situation, world, spare_secs))
-        .chain(veins(situation, world, spare_secs))
+        .chain(veins(situation, world, spare_secs).map(|(_, job)| job))
         .filter(|job| is_open(job, situation, world))
         .map(|job| {
             let stickiness = if job.goal == situation.goal {
@@ -377,10 +377,28 @@ fn hatches(
     (sealed * expected + wanted, secs)
 }
 
+/// The vein that pays the pilot best to drill itself, leaving out `except`.
+pub(super) fn best_vein(
+    situation: &Situation,
+    world: &GoalWorld,
+    spare_secs: f32,
+    except: Option<Entity>,
+) -> Option<Entity> {
+    veins(situation, world, spare_secs)
+        .filter(|(rock, job)| Some(*rock) != except && is_open(job, situation, world))
+        .map(|(rock, job)| (rock, job.pay(situation, world)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(rock, _)| rock)
+}
+
 /// Veins to drill until the hold is full, the vein dry (as much as one of its kind holds on
-/// average) or the pilot has to leave, in `spare_secs`. The one its own rig drills it leaves to
-/// the rig.
-fn veins(situation: &Situation, world: &GoalWorld, spare_secs: f32) -> impl Iterator<Item = Job> {
+/// average) or the pilot has to leave, in `spare_secs`, each with its rock. The one its own
+/// rig drills it leaves to the rig.
+fn veins(
+    situation: &Situation,
+    world: &GoalWorld,
+    spare_secs: f32,
+) -> impl Iterator<Item = (Entity, Job)> {
     let (config, drill_config) = (&world.config, &world.drill_config);
     let clamped = match *situation.drill {
         Drill::Drilling { .. } => situation.drill.rock(),
@@ -405,11 +423,12 @@ fn veins(situation: &Situation, world: &GoalWorld, spare_secs: f32) -> impl Iter
             let units = (rigs::expected_reserve(&world.crystal_config, deposit.kind) as f32)
                 .min(situation.crystal_room as f32)
                 .min((spare_secs - setup) / unit_secs);
-            (units >= 1.0).then(|| Job {
+            let job = Job {
                 goal: AiGoal::Mine { asteroid: rock },
                 site: position.0,
                 credits: units * deposit.kind.credits() as f32,
                 secs: setup + units * unit_secs,
-            })
+            };
+            (units >= 1.0).then_some((rock, job))
         })
 }

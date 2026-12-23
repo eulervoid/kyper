@@ -1,9 +1,10 @@
-// Bevy's `apply_pbr_lighting` (bevy_pbr 0.20.1, `render/pbr_functions.wesl`) with two
+// Bevy's `apply_pbr_lighting` (bevy_pbr 0.20.1, `render/pbr_functions.wesl`) with three
 // changes: each point and spot light is multiplied by how much of it reaches the pixel past
 // the plane's cross-sections (`slice_visibility::lamp_clear`), unless Bevy gave it a shadow
 // map, by how much of it the view draws (`lamp_shown`) and by its softening near
 // its source (`lamp_softening`, the sim's falloff); and every light by the
-// share of it the fog clouds let through (`fog_shade`). The features no `SceneMaterial` uses
+// share of it the fog clouds let through (`fog_shade`). A third: the lamps' light drowns out
+// the star's where it is the brighter (`media::starlight_beside_lamps`). The features no `SceneMaterial` uses
 // (clearcoat, anisotropy, transmission, lightmaps, irradiance volumes, environment maps,
 // rect lights, contact shadows, cluster debugging) are left out. On a Bevy upgrade, diff
 // the light loop against Bevy's.
@@ -20,7 +21,24 @@ import bevy_pbr::render::{
     mesh_types::MESH_FLAGS_SHADOW_RECEIVER_BIT,
 };
 import super::slice_visibility::{lamp_shown, lamp_clear, lamp_softening};
+import super::media::starlight_beside_lamps;
 import super::fog_shade::{fog_transmittance, star_through_fog};
+
+/// How far a surface's normal leans towards a lamp far from it. The lamps shine from the
+/// plane, so they'd only graze the tops of rocks and ships, which are what the views see,
+/// and the star would outshine them there even in the middle of a headlight's beam.
+const LAMP_WRAP: f32 = 0.3;
+/// How far (m) from a lamp the normal leans half of that. Closer by, where a lamp is bright
+/// enough to burn out what faces it, it leans less, so tops keep their colour and shape, and
+/// a ship's own lamps don't light up its bow.
+const LAMP_WRAP_DISTANCE: f32 = 8.0;
+
+/// `normal` leaning towards the lamp that lies at `to_light` from the surface.
+fn leaning_to_lamp(normal: vec3<f32>, to_light: vec3<f32>) -> vec3<f32> {
+    let distance_squared = dot(to_light, to_light);
+    let lean = LAMP_WRAP * distance_squared / (distance_squared + LAMP_WRAP_DISTANCE * LAMP_WRAP_DISTANCE);
+    return normalize(normal + lean * to_light * inverseSqrt(max(distance_squared, 1e-8)));
+}
 
 /// `pbr_input` lit by the star, the lamps (each blocked by the cross-sections, as the sim
 /// blocks it), both dimmed by the fog they cross, and the ambient light. `view_index` is the view drawing it (`view_index`),
@@ -55,7 +73,8 @@ fn apply_scene_lighting(in: pbr_types::PbrInput, view_index: u32, own_occluder: 
     lighting_input.F0_metallic = output_color.rgb;
     lighting_input.F_ab = F_ab;
 
-    var direct_light = vec3(0.0);
+    var lamp_light = vec3(0.0);
+    var star_light = vec3(0.0);
     let receives_shadows = (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u;
     let point = in.world_position.xy;
 
@@ -86,7 +105,8 @@ fn apply_scene_lighting(in: pbr_types::PbrInput, view_index: u32, own_occluder: 
         }
         let to_light = (*light).position_radius.xyz - in.world_position.xyz;
         reach *= lamp_softening(light_id, dot(to_light, to_light));
-        direct_light += lighting::point_light(light_id, &lighting_input, true, true) * reach;
+        lighting_input.layers[LAYER_BASE].N = leaning_to_lamp(in.N, to_light);
+        lamp_light += lighting::point_light(light_id, &lighting_input, true, true) * reach;
     }
 
     // Spot lights: a shadow map for the few Bevy gives one (`LampLooks`), the
@@ -119,10 +139,12 @@ fn apply_scene_lighting(in: pbr_types::PbrInput, view_index: u32, own_occluder: 
         reach *= fog_transmittance((*light).position_radius.xy, point);
         let to_light = (*light).position_radius.xyz - in.world_position.xyz;
         reach *= lamp_softening(light_id, dot(to_light, to_light));
-        direct_light += lighting::spot_light(light_id, &lighting_input, true) * reach;
+        lighting_input.layers[LAYER_BASE].N = leaning_to_lamp(in.N, to_light);
+        lamp_light += lighting::spot_light(light_id, &lighting_input, true) * reach;
     }
 
     // Directional lights (the star).
+    lighting_input.layers[LAYER_BASE].N = in.N;
     let n_directional_lights = view_bindings::lights.n_directional_lights;
     for (var i: u32 = 0u; i < n_directional_lights; i = i + 1u) {
         var shadow: f32 = 1.0;
@@ -132,8 +154,10 @@ fn apply_scene_lighting(in: pbr_types::PbrInput, view_index: u32, own_occluder: 
             shadow *= in.directional_shadow_factor;
         }
         shadow *= star_through_fog(in.world_position.xyz, view_bindings::lights.directional_lights[i].direction_to_light);
-        direct_light += lighting::directional_light(i, &lighting_input, true) * shadow;
+        star_light += lighting::directional_light(i, &lighting_input, true) * shadow;
     }
+
+    let direct_light = lamp_light + starlight_beside_lamps(star_light, lamp_light);
 
     let indirect_light = ambient::ambient_light(in.world_position, in.N, in.V, NdotV, diffuse_color, F0, perceptual_roughness, diffuse_occlusion);
 

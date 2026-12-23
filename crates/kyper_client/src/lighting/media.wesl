@@ -29,10 +29,24 @@ fn media_lamp_light(color: vec3<f32>) -> vec3<f32> {
     return max(mix(grey, eased, MEDIA_LAMP_SATURATION), vec3(0.0));
 }
 
+/// What is left to see of the star's light (`star`) on something the lamps light too
+/// (`lamps`), both as bright as they'd be drawn alone: a lamp much brighter than the star
+/// drowns it out, so the edge of a star shadow nearly vanishes there, and one much dimmer
+/// leaves it as it is. Surfaces and media alike add their light up this way. More of either
+/// light never makes the sum darker.
+fn starlight_beside_lamps(star: vec3<f32>, lamps: vec3<f32>) -> vec3<f32> {
+    let luminance = vec3(0.2126, 0.7152, 0.0722);
+    let star_brightness = dot(star, luminance);
+    let lamp_brightness = dot(lamps, luminance);
+    let star_squared = star_brightness * star_brightness;
+    return star * (star_squared / max(star_squared + lamp_brightness * lamp_brightness, 1e-12));
+}
+
 /// The light a medium scatters (before its albedo): the star's light where it reaches
 /// (`star_reach`, 0..1, past the rocks and the fog), the lamps' light (`lamps`, in their
 /// colours, past the cross-sections and the fog), scattered `lamp_gain` times as strongly as
-/// a surface takes it, and the ambient light. Out of the view's sight, fog the result
+/// a surface takes it, which drowns out the star's where it is the brighter
+/// (`starlight_beside_lamps`), and the ambient light. Out of the view's sight, fog the result
 /// (`fogged`).
 fn media_light(
     star_color: vec3<f32>,
@@ -41,7 +55,8 @@ fn media_light(
     lamp_gain: f32,
     ambient: vec3<f32>,
 ) -> vec3<f32> {
-    return star_color * star_reach + media_lamp_light(lamp_gain * lamps) + ambient;
+    let lamp_light = media_lamp_light(lamp_gain * lamps);
+    return starlight_beside_lamps(star_color * star_reach, lamp_light) + lamp_light + ambient;
 }
 
 /// The share of the light that reaches a point inside a medium past an optical depth

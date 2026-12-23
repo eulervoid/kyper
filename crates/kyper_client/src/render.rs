@@ -431,6 +431,11 @@ impl FromWorld for SolidMaterials {
 /// apart from the star's shadows, which stay black.
 const DUST_STARLIT: Color = Color::srgb(0.055, 0.05, 0.044);
 
+/// How many times as strongly the dust sheet takes the lamps' light as a surface: at the end
+/// of a headlight's range it shows about as bright as starlit dust, and closer to the ship
+/// it drowns out the edges of the star's shadows.
+const DUST_LAMP_GAIN: f32 = 3.0;
+
 /// Faint, additive dust sheet just below the plane. It glows softly where light sources
 /// (ship lights, searchlights, flashes) reach it, and faintly in the star's light, so the
 /// star's shadows show in open space; out of the view's sight it shows the fog of war
@@ -455,6 +460,7 @@ fn spawn_dust(
                     DUST_STARLIT,
                     Color::srgb(0.057, 0.063, 0.074),
                 )
+                .with_lamp_gain(DUST_LAMP_GAIN)
                 .into_ground(),
             ),
         ),

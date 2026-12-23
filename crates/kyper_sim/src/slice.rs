@@ -50,10 +50,13 @@ impl CrossSection {
         }
     }
 
-    /// A section made of convex parts, such as a body of several prisms.
+    /// A section made of convex parts, such as a body of several prisms. Where two parts
+    /// touch, the seam between them counts as surface too.
     pub fn of_convex_parts<'a>(outlines: impl IntoIterator<Item = &'a [Vec2]>) -> Self {
+        let parts: Vec<Vec<Vec2>> = outlines.into_iter().map(convex_hull).collect();
         Self {
-            parts: outlines.into_iter().map(convex_hull).collect(),
+            surface: parts.iter().flat_map(|part| closed_edges(part)).collect(),
+            parts,
         }
     }
 

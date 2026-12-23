@@ -90,18 +90,23 @@ fn explain_refused_clamps(
     mut notices: MessageWriter<HudNotice>,
     config: Res<ClampConfig>,
     rocks: ClampRocks,
-    ships: Query<(&TractorBeam, &Clamp, &ShipStats), Without<ShipInactive>>,
+    ships: Query<(&TractorBeam, &Clamp, &ShipStats, &ShipOutput), Without<ShipInactive>>,
 ) {
     for press in presses.read() {
-        let Ok((beam, clamp, stats)) = ships.get(press.ship) else {
+        let Ok((beam, clamp, stats, output)) = ships.get(press.ship) else {
             continue;
         };
-        if *clamp != Clamp::Open || clamp_spot(&config, &rocks, beam, stats).is_some() {
+        if *clamp != Clamp::Open {
             continue;
         }
+        let text = match clamp_spot(&config, &rocks, beam, stats, output) {
+            Ok(_) => continue,
+            Err(ClampRefusal::JetsBroken) => "JETS BROKEN: CAN'T CLAMP ONTO ROCKS",
+            Err(ClampRefusal::NoRockOnBeam) => "BEAM A ROCK, THEN DRILL",
+        };
         notices.write(HudNotice {
             ship: press.ship,
-            text: "BEAM A ROCK, THEN DRILL".to_string(),
+            text: text.to_string(),
             color: colors::REFUSAL,
         });
     }

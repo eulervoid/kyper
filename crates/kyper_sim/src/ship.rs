@@ -636,19 +636,10 @@ pub(crate) fn fly_ships(
                     mass.0,
                     output.forward.force,
                 );
-                let facing = approach_facing(
-                    &clamp_config,
-                    output,
-                    &stats.whole,
-                    pose,
-                    forces.position(),
-                    forces.linear_velocity() - pose_velocity,
-                    thrust,
-                );
                 ShipInput {
                     steering: Steering::Relative {
                         thrust: forces.rotation().inverse() * thrust,
-                        turn: turn_towards(facing) / max_turn_rate.max(1e-6),
+                        turn: turn_towards(pose.facing) / max_turn_rate.max(1e-6),
                     },
                     brake: false,
                     ..*input
@@ -915,30 +906,6 @@ fn any_way_force(local: Vec2, output: &ShipOutput, whole: &ShipOutput) -> Vec2 {
         output.forward.force
     };
     Vec2::new(force(output.strafe, whole.strafe), along)
-}
-
-/// Where a ship approaching the rock it clamps onto points its nose: at the rock, but without jets to
-/// push it sideways, along the `thrust` it needs while it is still off the `pose` or moving
-/// against it.
-fn approach_facing(
-    config: &ClampConfig,
-    output: &ShipOutput,
-    whole: &ShipOutput,
-    pose: ClampPose,
-    position: Vec2,
-    relative_velocity: Vec2,
-    thrust: Vec2,
-) -> Vec2 {
-    /// Below this share of its sideways thrust, turning the nose gets a ship there sooner.
-    const TOO_WEAK: f32 = 0.15;
-    let strafes = output.strafe.force > TOO_WEAK * whole.strafe.force;
-    let settled = position.distance(pose.position) < 0.6 * config.grip_distance
-        && relative_velocity.length() < 0.6 * config.grip_speed;
-    if strafes || settled {
-        pose.facing
-    } else {
-        thrust
-    }
 }
 
 /// Point turrets along the aim. Without aim they keep their angle.

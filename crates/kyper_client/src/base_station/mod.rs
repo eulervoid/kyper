@@ -351,7 +351,7 @@ enum LaunchText {
 #[derive(Component)]
 struct LaunchButton;
 
-const PANEL_WIDTH: f32 = 1100.0;
+const PANEL_WIDTH: f32 = 1122.0;
 const PANEL_HEIGHT: f32 = 600.0;
 const FOOTER_HEIGHT: f32 = 93.0;
 const LAUNCH_WIDTH: f32 = 352.0;

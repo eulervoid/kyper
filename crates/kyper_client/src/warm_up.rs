@@ -52,8 +52,8 @@ const QUIET_FRAMES: u32 = 10;
 const FRAMES_PER_COLD_SHAPE: u32 = 2;
 /// About how many pipelines each shape needs, for the progress before it shows.
 const PIPELINES_PER_SHAPE: u32 = 2;
-/// Width (px) of the progress bar, as wide as the cycloid.
-const BAR_WIDTH: f32 = cycloid::SIZE.x;
+/// Width (px) of the progress bar.
+const BAR_WIDTH: f32 = 440.0;
 
 pub fn plugin(app: &mut App) {
     app.add_plugins(shader_gate::plugin)
@@ -117,8 +117,8 @@ fn spawn_loading_screen(font: Res<UiFont>, mut commands: Commands) {
                 (
                     Cycloid::default(),
                     Node {
-                        width: px(cycloid::SIZE.x),
-                        height: px(cycloid::SIZE.y),
+                        width: px(cycloid::SIZE),
+                        height: px(cycloid::SIZE),
                         margin: UiRect::bottom(px(ui::GAP * 2.0)),
                         ..default()
                     },

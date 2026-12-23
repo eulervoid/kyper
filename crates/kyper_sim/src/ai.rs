@@ -4,7 +4,8 @@
 //! Each pilot re-evaluates its goal every few ticks. Emergencies come first, by priority:
 //! shoot down a seeker hunting it, then a Guard scout signalling about it (PLAN §9.4), then a
 //! grappler that holds it or comes for it, flee a visible enemy it expects to lose against and
-//! hide behind a rock, fight a visible enemy, taking cover to restore a broken shield.
+//! hide behind a rock (or hold still in the dark where it can't see them), ambush a rival that
+//! can't see them, fight a visible enemy, taking cover to restore a broken shield.
 //! Then it gets out in time: with a full-ish hold, or while an extraction still fits before
 //! the match ends (with precious cargo, before the Lockdown), it flies to an extraction zone,
 //! calls a transport and docks with it, or in respawn matches tethers it and loads it. Then it
@@ -19,6 +20,10 @@
 //!
 //! With a mining rig aboard, they set it on a rich vein and come back for its canisters
 //! before they evacuate.
+//!
+//! On the way they keep to the dark where it costs little, and with an enemy about they fly
+//! quietly and think twice about work that makes noise. Who can see them they judge by what a
+//! player could know (`hiding`).
 //!
 //! Whatever the goal, pilots steer around rocks, through the megastructure's openings
 //! (PLAN §6.8), clear of the mines they see and out of the reach of the sentries they know

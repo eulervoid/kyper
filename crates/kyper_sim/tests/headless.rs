@@ -3,8 +3,10 @@
 use std::time::Duration;
 
 use bevy::{prelude::*, time::TimeUpdateStrategy};
+use kyper_sim::ai::AmbushApproach;
 use kyper_sim::arena::GridCell;
 use kyper_sim::fitting::{Bow, Core, Engine, Jets, Segment, Spine, Stern};
+use kyper_sim::noise::{NoiseKind, Noises};
 use kyper_sim::prelude::*;
 
 /// App whose match starts with the next update: no AI, a fixed seed. Ships respawn, so a
@@ -4837,6 +4839,79 @@ fn ai_ambushes_a_rival_that_cannot_see_it() {
         goal(&app),
         pos(&app, rival)
     );
+}
+
+/// A pilot in a long shadow closes in on a rival that has its lights on at the other end, and
+/// fires before the rival sees it.
+#[test]
+fn ai_closes_in_on_a_rival_through_the_dark() {
+    let mut app = empty_app();
+    app.world_mut().resource_mut::<LightConfig>().star_azimuth = 0.0;
+    app.world_mut().resource_mut::<LightConfig>().star_elevation = 0.04;
+    app.world_mut().resource_mut::<AiConfig>().aim_error = 0.0;
+    spawn_test_asteroid(&mut app, Vec2::new(0.0, 6.0), 8.0);
+    settle(&mut app);
+    let rival = spawn_test_ship(&mut app, Vec2::new(-12.0, 7.0));
+    app.world_mut().entity_mut(rival).insert(ShipInput {
+        aim: Vec2::X,
+        lights: true,
+        ..default()
+    });
+    let pilot = spawn_waiting_ai(&mut app, Vec2::new(-46.0, 7.0));
+    let mut closed_in = false;
+    let mut seen_before_firing = false;
+    run_until(&mut app, 64 * 10, |app| {
+        closed_in |= matches!(
+            app.world().get::<AiPilot>(pilot).unwrap().goal,
+            AiGoal::Ambush {
+                approach: AmbushApproach::CloseIn,
+                ..
+            }
+        );
+        let fires = app.world().get::<ShipInput>(pilot).unwrap().fire;
+        seen_before_firing |= !fires && sees(app, rival, pilot);
+        fires
+    });
+    assert!(closed_in && !seen_before_firing);
+    assert!(app.world().get::<ShipInput>(pilot).unwrap().fire, "fires");
+    let distance = pos(&app, pilot).distance(pos(&app, rival));
+    assert!(distance < 20.0, "from close by: {distance} m");
+}
+
+/// Of two veins as good as each other, a pilot drills the one away from where it heard
+/// somebody.
+#[test]
+fn ai_drills_away_from_an_enemy_it_heard() {
+    for side in [1.0, -1.0] {
+        let mut app = empty_app();
+        app.world_mut()
+            .resource_mut::<AiConfig>()
+            .noise_search_ticks = 0;
+        let rocks = [25.0, -25.0].map(|y| spawn_test_asteroid(&mut app, Vec2::new(0.0, y), 3.0));
+        settle(&mut app);
+        for rock in rocks {
+            set_vein(&mut app, rock, CrystalKind::Common, 40);
+        }
+        let pilot = spawn_waiting_ai(&mut app, Vec2::ZERO);
+        let stranger = app.world_mut().spawn_empty().id();
+        let tick = *app.world().resource::<SimTick>();
+        app.world_mut().resource_mut::<Noises>().make(
+            NoiseKind::Shot,
+            stranger,
+            Vec2::new(0.0, side * 40.0),
+            tick,
+        );
+        for _ in 0..64 {
+            app.update();
+        }
+        let goal = app.world().get::<AiPilot>(pilot).unwrap().goal;
+        let away = if side > 0.0 { rocks[1] } else { rocks[0] };
+        assert!(
+            matches!(goal, AiGoal::Mine { asteroid } if asteroid == away),
+            "{goal:?}, rocks {rocks:?}, noise at y {}",
+            side * 40.0
+        );
+    }
 }
 
 /// A ship that can't be perceived makes no difference to what a pilot does.

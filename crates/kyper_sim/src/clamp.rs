@@ -72,7 +72,7 @@ impl Default for ClampConfig {
             // More than a drone's beam can pull (37.5 kN), less than a ship's does while it reels
             // in and thrusts away (up to 100 kN as the rope tightens, then about 45 kN).
             strength: WeldStrength {
-                break_force: 40000.0,
+                break_force: 40_000.0,
                 break_ticks: 24,
             },
         }

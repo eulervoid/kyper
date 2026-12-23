@@ -89,7 +89,7 @@ impl Default for GrapplerConfig {
             stop_distance: 1.5,
             braking_rate: 1.5,
             retreat_speed: 6.0,
-            thrust_force: 10000.0,
+            thrust_force: 10_000.0,
             steering_rate: 4.0,
             retreat_ticks: 128,
             search_speed: 5.0,

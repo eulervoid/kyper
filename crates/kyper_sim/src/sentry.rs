@@ -81,7 +81,7 @@ impl Default for SentryConfig {
             half_size: Vec2::new(0.6, 0.5),
             density: 1000.0,
             max_health: 30.0,
-            break_force: 30000.0,
+            break_force: 30_000.0,
             break_ticks: 8,
             range: 32.0,
             searchlight_half_angle: 0.18,

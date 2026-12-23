@@ -87,7 +87,7 @@ impl Default for ScavengerConfig {
             tow_speed: 7.0,
             deliver_range: 4.5,
             braking_rate: 1.5,
-            thrust_force: 20000.0,
+            thrust_force: 20_000.0,
             steering_rate: 6.0,
         }
     }

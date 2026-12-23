@@ -183,7 +183,7 @@ impl Default for ModuleConfig {
                 ..ModuleSpec::structure(Vec2::new(1.2, 0.9), 230.0, Durability::Main { ship: 14.0 })
             },
             basic_core: ModuleSpec {
-                gyro_torque: 25000.0,
+                gyro_torque: 25_000.0,
                 hold_grams: 320_000,
                 ..ModuleSpec::structure(Vec2::new(1.3, 1.0), 200.0, Durability::Main { ship: 20.0 })
             },
@@ -191,14 +191,14 @@ impl Default for ModuleConfig {
             // pays with the vectored modules to use it. Stronger gyros, not enough to
             // make up for its weight.
             large_core: ModuleSpec {
-                gyro_torque: 30000.0,
+                gyro_torque: 30_000.0,
                 hold_grams: 320_000,
                 ..ModuleSpec::structure(Vec2::new(1.6, 1.3), 400.0, Durability::Main { ship: 24.0 })
             },
             // The most power (24), for the heaviest core yet: worth it only on a ship
             // whose vectored engines and jets use it.
             fusion_core: ModuleSpec {
-                gyro_torque: 37500.0,
+                gyro_torque: 37_500.0,
                 hold_grams: 320_000,
                 ..ModuleSpec::structure(Vec2::new(1.8, 1.5), 600.0, Durability::Main { ship: 28.0 })
             },
@@ -230,7 +230,7 @@ impl Default for ModuleConfig {
                 )
             },
             large_engine: ModuleSpec {
-                forward_thrust: 15000.0,
+                forward_thrust: 15_000.0,
                 reverse_thrust: 5000.0,
                 main_nozzles: MainNozzles::Single { flame: 1.0 },
                 ..ModuleSpec::structure(
@@ -242,7 +242,7 @@ impl Default for ModuleConfig {
             // Half as much thrust again as the large engine on one connector. It pays
             // in price, weight (so slower turns) and width.
             double_engine: ModuleSpec {
-                forward_thrust: 22500.0,
+                forward_thrust: 22_500.0,
                 reverse_thrust: 7500.0,
                 main_nozzles: MainNozzles::Double {
                     flame: 0.8,
@@ -257,7 +257,7 @@ impl Default for ModuleConfig {
             // A large engine on a gimbal: its nozzle swings about 40°, so it pushes
             // sideways with `sin 40° ×` its thrust. The gimbal makes it longer and heavier.
             vectored_engine: ModuleSpec {
-                forward_thrust: 15000.0,
+                forward_thrust: 15_000.0,
                 reverse_thrust: 5000.0,
                 lateral_thrust: 9500.0,
                 main_nozzles: MainNozzles::Single { flame: 1.0 },

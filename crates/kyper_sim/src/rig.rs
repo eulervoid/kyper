@@ -66,7 +66,7 @@ impl Default for RigConfig {
             // A ship's own pool is 6 m, a flare's 20 m.
             light_radius: 12.0,
             strength: WeldStrength {
-                break_force: 20000.0,
+                break_force: 20_000.0,
                 break_ticks: 8,
             },
         }

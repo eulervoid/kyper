@@ -41,17 +41,86 @@ const WEAK_SHIELD_EXTRA_STRENGTH: f32 = 0.6;
 
 const SPARK_LIFETIME_MIN: f32 = 0.15;
 const SPARK_LIFETIME_MAX: f32 = 0.35;
-const DUST_PARTICLES: f32 = 14.0;
-/// Dust and sparks where a chip comes off a rock (`crate::explosion`): more of both than a
-/// shot knocks off.
-const CHIP_DUST_PARTICLES: f32 = 60.0;
+/// Sparks where a chip comes off a rock (`crate::explosion`): more than a shot strikes.
 const CHIP_SPARK_PARTICLES: f32 = 30.0;
 /// How far a grenade launcher's muzzle smoke is blown, on the scale of a bolt's dust.
 const MUZZLE_SMOKE_STRENGTH: f32 = 2.5;
-const DUST_LIFETIME_MIN: f32 = 0.6;
-const DUST_LIFETIME_MAX: f32 = 1.4;
-/// Half the angle (rad) the dust spreads over, around straight back out.
-const DUST_SPREAD: f32 = 1.3;
+/// A drill's dust billows this far (m) below the plane, under the ships, so that it shows
+/// all round a drilling ship without hiding it, its arms or the bit.
+const DRILL_DUST_Z: f32 = -0.6;
+
+/// How one kind of dust is thrown.
+struct DustThrow {
+    name: &'static str,
+    look: DustLook,
+    particles: f32,
+    /// How far (m) round the spot the particles start.
+    start_radius: f32,
+    /// The slowest and the fastest (m/s), and how quickly (1/s) drag stops them.
+    speed: (f32, f32),
+    drag: f32,
+    /// Half the angle (rad) they spread over, around straight out.
+    spread: f32,
+    /// The smallest and the biggest (m) as they start, mostly small, and how many times as
+    /// big they are at the end.
+    size: (f32, f32),
+    growth: f32,
+    /// The shortest and the longest they last (s), and the share of it by which they have
+    /// faded in.
+    lifetime: (f32, f32),
+    shown_by: f32,
+}
+
+/// The few motes a shot knocks off a rock or a hull.
+const HIT_DUST: DustThrow = DustThrow {
+    name: "hit dust",
+    look: DustLook::Mote,
+    particles: 14.0,
+    start_radius: 0.05,
+    speed: (0.4, 2.0),
+    drag: 2.5,
+    spread: 1.3,
+    size: (0.04, 0.1),
+    growth: 1.0,
+    lifetime: (0.6, 1.4),
+    shown_by: 0.05,
+};
+/// Where a chip comes off a rock (`crate::explosion`): more than a shot knocks off.
+const CHIP_DUST: DustThrow = DustThrow {
+    name: "chip dust",
+    particles: 60.0,
+    ..HIT_DUST
+};
+/// What a drill grinds out of a rock: soft puffs that billow out to either side of the
+/// drill and hang there, to be seen from the follow camera, and bits flying further.
+const DRILL_PUFFS: DustThrow = DustThrow {
+    name: "drill dust puffs",
+    look: DustLook::Cloud,
+    particles: 5.0,
+    start_radius: 0.25,
+    speed: (0.8, 3.4),
+    drag: 1.1,
+    spread: 1.9,
+    size: (0.8, 1.5),
+    growth: 2.2,
+    lifetime: (1.8, 3.2),
+    // Once they are off the bit, so they don't pale the arms and the bit where the
+    // headlight shines on them.
+    shown_by: 0.25,
+};
+const DRILL_MOTES: DustThrow = DustThrow {
+    name: "drill dust motes",
+    look: DustLook::Mote,
+    particles: 36.0,
+    start_radius: 0.15,
+    speed: (0.8, 6.0),
+    drag: 1.6,
+    spread: 1.7,
+    size: (0.06, 0.18),
+    growth: 1.0,
+    lifetime: (1.0, 2.6),
+    shown_by: 0.05,
+};
 
 /// The flash lights the world this far (m) for a bolt.
 const FLASH_REACH: f32 = 2.0;
@@ -68,11 +137,28 @@ pub(crate) struct HitAssets {
     shield_sparks: Handle<EffectAsset>,
     hull_sparks: Handle<EffectAsset>,
     rock_sparks: Handle<EffectAsset>,
-    dust: Handle<EffectAsset>,
+    dust: DustAsset,
     chip_sparks: Handle<EffectAsset>,
-    chip_dust: Handle<EffectAsset>,
+    chip_dust: DustAsset,
+    drill_dust: [DustAsset; 2],
     /// The media grid, which the dust reads.
     light: Vec<Handle<Image>>,
+}
+
+/// The effect of a [`DustThrow`].
+struct DustAsset {
+    effect: Handle<EffectAsset>,
+    /// The longest its particles last (s).
+    lifetime: f32,
+}
+
+impl DustAsset {
+    fn new(throw: &DustThrow, effects: &mut Assets<EffectAsset>) -> Self {
+        Self {
+            effect: effects.add(dust_effect(throw)),
+            lifetime: throw.lifetime.1,
+        }
+    }
 }
 
 impl FromWorld for HitAssets {
@@ -83,9 +169,11 @@ impl FromWorld for HitAssets {
             shield_sparks: effects.add(spark_effect(HitSurface::Shield, None)),
             hull_sparks: effects.add(spark_effect(HitSurface::Hull, None)),
             rock_sparks: effects.add(spark_effect(HitSurface::Rock, None)),
-            dust: effects.add(dust_effect(DUST_PARTICLES)),
+            dust: DustAsset::new(&HIT_DUST, &mut effects),
             chip_sparks: effects.add(spark_effect(HitSurface::Rock, Some(CHIP_SPARK_PARTICLES))),
-            chip_dust: effects.add(dust_effect(CHIP_DUST_PARTICLES)),
+            chip_dust: DustAsset::new(&CHIP_DUST, &mut effects),
+            drill_dust: [&DRILL_PUFFS, &DRILL_MOTES]
+                .map(|throw| DustAsset::new(throw, &mut effects)),
             light,
         }
     }
@@ -350,6 +438,42 @@ pub(crate) fn spawn_chip_burst(
     );
 }
 
+/// Dust and sparks where a drill bites a rock at `at`, thrown out along `outward` (a unit
+/// vector): bigger than a chip's, to show from afar that something drills there.
+pub(crate) fn spawn_drill_dust(
+    commands: &mut Commands,
+    assets: &HitAssets,
+    at: Vec2,
+    outward: Vec2,
+    seed: u32,
+    layers: RenderLayers,
+) {
+    let sparks = spawn_sparks(
+        commands,
+        assets,
+        HitSurface::Rock,
+        at.extend(ROCK_HIT_Z),
+        outward,
+        1.0,
+        seed,
+    );
+    commands.entity(sparks).insert(layers.clone());
+    for (index, dust) in assets.drill_dust.iter().enumerate() {
+        spawn_dust(
+            commands,
+            assets,
+            dust,
+            Transform::from_translation(at.extend(DRILL_DUST_Z)),
+            EffectProperties::default().with_properties([
+                (DIRECTION_PROPERTY.to_string(), outward.into()),
+                (STRENGTH_PROPERTY.to_string(), 1.0.into()),
+            ]),
+            seed.rotate_left(index as u32 * 7),
+            layers.clone(),
+        );
+    }
+}
+
 /// Smoke where a grenade launcher fires: dust like a chip's, blown out of the barrel along
 /// `direction` (a unit vector).
 pub(crate) fn spawn_muzzle_smoke(
@@ -378,7 +502,7 @@ pub(crate) fn spawn_muzzle_smoke(
 fn spawn_dust(
     commands: &mut Commands,
     assets: &HitAssets,
-    effect: &Handle<EffectAsset>,
+    dust: &DustAsset,
     transform: Transform,
     properties: EffectProperties,
     seed: u32,
@@ -387,7 +511,7 @@ fn spawn_dust(
     commands.spawn((
         Name::new("Hit dust"),
         ParticleEffect {
-            handle: effect.clone(),
+            handle: dust.effect.clone(),
             prng_seed: Some(seed.rotate_left(13)),
         },
         ReadsMediaGrid,
@@ -397,7 +521,7 @@ fn spawn_dust(
         },
         transform,
         layers,
-        ExpiresAfter(Timer::from_seconds(DUST_LIFETIME_MAX, TimerMode::Once)),
+        ExpiresAfter(Timer::from_seconds(dust.lifetime, TimerMode::Once)),
     ));
 }
 
@@ -491,10 +615,9 @@ fn spark_effect(surface: HitSurface, particles: Option<f32>) -> EffectAsset {
     .render(OrientModifier::new(OrientMode::AlongVelocity))
 }
 
-/// The few motes a shot knocks off a rock or a hull: thrown back out slower than the
-/// sparks, and shaded like blast dust motes (`crate::blast_dust`), so they glint only
-/// where light reaches them.
-fn dust_effect(particles: f32) -> EffectAsset {
+/// Dust thrown out slower than the sparks, and shaded like blast dust
+/// (`crate::blast_dust`), so it shows only where light reaches it.
+fn dust_effect(throw: &DustThrow) -> EffectAsset {
     let writer = ExprWriter::new();
     let direction = writer.prop(writer.add_property(DIRECTION_PROPERTY, Vec2::Y.into()));
     let strength = writer.prop(writer.add_property(STRENGTH_PROPERTY, 1.0.into()));
@@ -503,36 +626,44 @@ fn dust_effect(particles: f32) -> EffectAsset {
 
     let init_position = SetPositionSphereModifier {
         center: writer.lit(Vec3::ZERO).expr(),
-        radius: writer.lit(0.05).expr(),
+        radius: writer.lit(throw.start_radius).expr(),
         dimension: ShapeDimension::Volume,
     };
-    let speed = strength * (writer.lit(0.4) + random() * writer.lit(1.6));
+    let (slowest, fastest) = throw.speed;
+    let speed = strength * (writer.lit(slowest) + random() * writer.lit(fastest - slowest));
     let init_velocity = SetAttributeModifier::new(
         Attribute::VELOCITY,
-        thrown_out(&writer, direction, DUST_SPREAD, speed).expr(),
+        thrown_out(&writer, direction, throw.spread, speed).expr(),
     );
+    let (shortest, longest) = throw.lifetime;
     let init_lifetime = SetAttributeModifier::new(
         Attribute::LIFETIME,
-        (writer.lit(DUST_LIFETIME_MIN)
-            + random() * writer.lit(DUST_LIFETIME_MAX - DUST_LIFETIME_MIN))
-        .expr(),
+        (writer.lit(shortest) + random() * writer.lit(longest - shortest)).expr(),
     );
-    let init_size = SetAttributeModifier::new(
+    let (smallest, biggest) = throw.size;
+    // F32_0: size at birth.
+    let init_base_size = SetAttributeModifier::new(
+        Attribute::F32_0,
+        (writer.lit(smallest) + random() * random() * writer.lit(biggest - smallest)).expr(),
+    );
+    let progress = writer.attr(Attribute::AGE) / writer.attr(Attribute::LIFETIME);
+    let grown = writer.lit(1.0) + progress.sqrt() * writer.lit(throw.growth - 1.0);
+    let update_size = SetAttributeModifier::new(
         Attribute::SIZE,
-        (writer.lit(0.04) + random() * random() * writer.lit(0.06)).expr(),
+        (writer.attr(Attribute::F32_0) * grown).expr(),
     );
-    let update_drag = LinearDragModifier::new(writer.lit(2.5).expr());
+    let update_drag = LinearDragModifier::new(writer.lit(throw.drag).expr());
     // F32_1: the light view, copied every frame, as `BlastDustModifier` reads it.
     let update_light_view = SetAttributeModifier::new(Attribute::F32_1, light_view.expr());
     let shading = BlastDustModifier {
-        look: DustLook::Mote,
+        look: throw.look,
         light_view: writer.attr(Attribute::F32_1).expr(),
     };
     // a: how much dust there is; rgb is unused.
     let amount = |share: f32| Vec4::new(0.0, 0.0, 0.0, share);
     let presence = Gradient::new()
         .with_key(0.0, amount(0.0))
-        .with_key(0.05, amount(1.0))
+        .with_key(throw.shown_by, amount(1.0))
         .with_key(0.5, amount(0.6))
         .with_key(1.0, amount(0.0));
 
@@ -541,16 +672,17 @@ fn dust_effect(particles: f32) -> EffectAsset {
         module.add_texture_slot(name, dimension);
     }
     EffectAsset::new(
-        particles.ceil() as u32,
-        SpawnerSettings::once(particles.into()),
+        throw.particles.ceil() as u32,
+        SpawnerSettings::once(throw.particles.into()),
         module,
     )
-    .with_name("hit dust")
+    .with_name(throw.name)
     .with_alpha_mode(bevy_hanabi::AlphaMode::Premultiply)
     .init(init_position)
     .init(init_velocity)
     .init(init_lifetime)
-    .init(init_size)
+    .init(init_base_size)
+    .update(update_size)
     .update(update_drag)
     .update(update_light_view)
     .render(ColorOverLifetimeModifier::new(presence))

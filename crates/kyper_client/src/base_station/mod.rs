@@ -273,8 +273,8 @@ struct KeyHints(Vec<KeyHint>);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KeyHint {
     SwitchTab,
-    /// The picked thing into the slot, or the other way round.
-    Fit,
+    /// Fit this thing, picked before or after its slot.
+    Fit(Thing),
     /// Pick a thing of the stash for the ship.
     PickForShip,
     /// And fly the own ship instead of the free one.
@@ -351,7 +351,7 @@ const DETAILS_ICON_SIZE: f32 = 56.0;
 /// A number cell of a list row: a count or a weight.
 const CELL_WIDTH: f32 = 44.0;
 /// A count cell of a narrow list.
-const COUNT_WIDTH: f32 = 30.0;
+const COUNT_WIDTH: f32 = 24.0;
 /// A price cell of a list row, wide enough for `1125 CR` in a button.
 const PRICE_WIDTH: f32 = 58.0;
 const ARROW_WIDTH: f32 = 17.0;
@@ -966,7 +966,9 @@ fn show_key_hints(
                     label(ui::PREVIOUS_TAB_KEY, ui::PREVIOUS_TAB_BUTTON),
                     label(ui::NEXT_TAB_KEY, ui::NEXT_TAB_BUTTON)
                 ),
-                KeyHint::Fit => format!("{confirm}: FIT IT"),
+                KeyHint::Fit(thing) => {
+                    format!("{confirm}: FIT THE {}", ui::thing_name(*thing))
+                }
                 KeyHint::PickForShip => format!("{confirm}: PICK IT FOR THE SHIP"),
                 KeyHint::PickForOwnShip => format!("{confirm}: PICK IT FOR YOUR OWN SHIP"),
                 KeyHint::PickSlot => format!("{confirm}: SHOW WHAT FITS HERE"),
@@ -974,8 +976,8 @@ fn show_key_hints(
                 KeyHint::QuickTakeIn => format!("{quick_move}: TAKE ONE INTO THE HOLD"),
                 KeyHint::PutBack => format!("{confirm}: PUT IT BACK INTO THE STASH"),
                 KeyHint::QuickPutBack => format!("{quick_move}: PUT IT BACK INTO THE STASH"),
-                KeyHint::LetGoLeft => "LEFT OF THE SHIP: LEAVE IT IN THE STASH".into(),
-                KeyHint::LetGoRight => "RIGHT: LEAVE THE SLOT AS IT IS".into(),
+                KeyHint::LetGoLeft => "LEFT: BACK TO THE STASH".into(),
+                KeyHint::LetGoRight => "RIGHT: BACK TO THE SHIP".into(),
                 KeyHint::OpenTrade => format!("{confirm}: GO TO THE TRADE TAB"),
                 KeyHint::BuyOne => format!("{confirm}: BUY ONE INTO THE STASH"),
                 KeyHint::SellOne => format!("{confirm}: SELL ONE"),

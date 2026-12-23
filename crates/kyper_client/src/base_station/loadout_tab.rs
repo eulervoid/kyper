@@ -26,8 +26,8 @@ use super::ship_drawing::{
     spawn_drafting_sheet,
 };
 use super::{
-    ARROW_WIDTH, CELL_WIDTH, COUNT_WIDTH, Description, ICON_SIZE, KeyHint, KeyHints, LaunchButton,
-    PageSet, RowThing, ShownPlayer, Tab, catalog, cell, icon, list, row_name, show_key_hints,
+    ARROW_WIDTH, COUNT_WIDTH, Description, ICON_SIZE, KeyHint, KeyHints, LaunchButton, PageSet,
+    RowThing, ShownPlayer, Tab, catalog, cell, icon, list, row_name, show_key_hints,
 };
 use crate::GameState;
 use crate::icons::accent_color;
@@ -160,7 +160,7 @@ enum FocusTarget {
         row: StashRow,
         index: usize,
     },
-    /// The first thing the stash lists, if there is one.
+    /// The first row the stash lists for the picked slot, if there is one.
     FirstInStash,
     /// A row of the hold, or if it is gone the one at its place.
     Hold {
@@ -224,8 +224,9 @@ impl LoadoutView<'_, '_> {
     }
 }
 
-const STASH_WIDTH: f32 = 226.0;
-const HOLD_WIDTH: f32 = 214.0;
+const STASH_WIDTH: f32 = 216.0;
+const HOLD_WIDTH: f32 = 246.0;
+const WEIGHT_WIDTH: f32 = 35.0;
 /// Room for three hints, so the lists keep their height.
 const HINTS_HEIGHT: f32 = 44.0;
 
@@ -446,14 +447,12 @@ fn stash_content(
                 StashRow::Nothing | StashRow::Trade => false,
             });
             let nothing = draft.can_empty(slot).then_some((StashRow::Nothing, 0));
-            let rows: Vec<_> = nothing.into_iter().chain(fitting).collect();
-            StashContent {
-                message: match rows.last() {
-                    Some((StashRow::Thing(_), _)) => None,
-                    _ => Some("NOTHING ELSE HERE FITS. THE TRADE TAB SELLS MORE."),
-                },
-                rows,
-            }
+            let mut rows: Vec<_> = fitting.collect();
+            let message = rows
+                .is_empty()
+                .then_some("NOTHING ELSE HERE FITS. THE TRADE TAB SELLS MORE.");
+            rows.extend(nothing);
+            StashContent { rows, message }
         }
         Picked::Nothing | Picked::Thing(_) => {
             let rows: Vec<_> = things.collect();
@@ -685,7 +684,7 @@ fn spawn_hold_rows(parent: &mut ChildSpawnerCommands, font: &UiFont, lines: &[Ho
                 cells.spawn(icon(thing));
                 cells.spawn(row_name(font, ui::thing_name(thing)));
                 cells.spawn(cell(font, &format!("×{}", line.count), COUNT_WIDTH));
-                cells.spawn(cell(font, &kilograms(line.grams), CELL_WIDTH - 10.0));
+                cells.spawn(cell(font, &kilograms(line.grams), WEIGHT_WIDTH));
             });
     }
 }
@@ -792,6 +791,22 @@ impl LoadoutEditor<'_, '_> {
         Some(slot)
     }
 
+    /// Which row of the whole stash `row` is.
+    fn stash_index(&self, row: StashRow) -> usize {
+        let content = self
+            .draft()
+            .zip(self.profiles.get(self.player.0))
+            .map(|(draft, profile)| {
+                let spare = |thing| draft.spare_count(&profile.stash, thing);
+                stash_content(&draft, Picked::Nothing, spare)
+            });
+        let index = content.and_then(|content| {
+            let mut rows = content.rows.iter();
+            rows.position(|&(listed, _)| listed == row)
+        });
+        index.unwrap_or(0)
+    }
+
     fn take_in(&mut self, thing: Thing) {
         let taken = self.draft().zip(self.profiles.get(self.player.0));
         let taken = taken.and_then(|(draft, profile)| {
@@ -859,11 +874,10 @@ impl LoadoutEditor<'_, '_> {
     fn confirm_slot(&mut self, slot: ShipSlot, clicked: bool) {
         match *self.picked {
             Picked::Thing(thing) => {
+                let row = StashRow::Thing(thing);
+                let index = self.stash_index(row);
                 if self.fit(slot, thing).is_some() {
-                    self.plan.0 = Some(FocusTarget::Stash {
-                        row: StashRow::Thing(thing),
-                        index: 0,
-                    });
+                    self.plan.0 = Some(FocusTarget::Stash { row, index });
                 }
                 *self.picked = Picked::Nothing;
             }
@@ -1039,7 +1053,9 @@ fn show_hints(
     };
     let shown = match (*view.picked, view.focused_row(), view.focused_slot()) {
         (_, Some(StashRow::Trade), _) => vec![KeyHint::OpenTrade],
-        (Picked::Slot(_), Some(StashRow::Thing(_)), _) => vec![KeyHint::Fit, KeyHint::LetGoRight],
+        (Picked::Slot(_), Some(StashRow::Thing(thing)), _) => {
+            vec![KeyHint::Fit(thing), KeyHint::LetGoRight]
+        }
         (Picked::Slot(_), Some(StashRow::Nothing), _) => {
             vec![KeyHint::PutBack, KeyHint::LetGoRight]
         }
@@ -1050,7 +1066,7 @@ fn show_hints(
             Thing::Module(_) if draft.ship == ShipChoice::Free => vec![KeyHint::PickForOwnShip],
             Thing::Module(_) => vec![KeyHint::PickForShip],
         },
-        (Picked::Thing(_), None, Some(_)) => vec![KeyHint::Fit, KeyHint::LetGoLeft],
+        (Picked::Thing(thing), None, Some(_)) => vec![KeyHint::Fit(thing), KeyHint::LetGoLeft],
         (_, None, Some(slot)) => {
             let quick = draft.can_empty(slot).then_some(KeyHint::QuickPutBack);
             [KeyHint::PickSlot].into_iter().chain(quick).collect()
@@ -1179,9 +1195,13 @@ fn link_columns(
 
 #[cfg(test)]
 mod tests {
-    use kyper_sim::fitting::Engine;
+    use bevy::ui_widgets::ButtonPlugin;
+    use kyper_profile::Profile;
+    use kyper_sim::fitting::{Bow, Engine};
 
+    use super::super::click::click;
     use super::super::loadout_draft::tests::{KIT, bare_draft};
+    use super::super::profiles::LocalProfiles;
     use super::*;
 
     const LAUNCHER: Thing = Thing::Weapon(WeaponKind::GrenadeLauncher);
@@ -1245,5 +1265,151 @@ mod tests {
             .map(|line| (line.row.fits, line.count))
             .collect();
         assert_eq!(counts, [(true, fitting), (false, 2)]);
+    }
+
+    /// The tab without its layout: what is confirmed, clicked and moved, and what comes of it.
+    struct Bench {
+        app: App,
+    }
+
+    impl Bench {
+        /// With `things` in the stash, on the free ship.
+        fn new(things: &[Thing]) -> Self {
+            let mut gear = Gear::default();
+            for &thing in things {
+                gear.push(thing);
+            }
+            let mut profile = Profile::default();
+            profile.stash.put(&gear);
+            let mut app = App::new();
+            app.add_plugins(ButtonPlugin)
+                .insert_resource(LocalProfiles::unsaved(profile))
+                .init_resource::<crate::net::Session>()
+                .init_resource::<HoldConfig>()
+                .init_resource::<ModuleConfig>()
+                .init_resource::<LoadoutDrafts>()
+                .init_resource::<ShownPlayer>()
+                .init_resource::<Picked>()
+                .init_resource::<FocusPlan>()
+                .init_resource::<Tab>()
+                .add_observer(act_on_confirm)
+                .add_observer(act_on_quick_move);
+            Self { app }
+        }
+
+        fn row(&mut self, thing: Thing) -> Entity {
+            let row = (StashRow::Thing(thing), ui::MenuItem);
+            self.app.world_mut().spawn(row).id()
+        }
+
+        fn hold_row(&mut self, thing: Thing) -> Entity {
+            let row = HoldRow { thing, fits: true };
+            self.app.world_mut().spawn((row, ui::MenuItem)).id()
+        }
+
+        fn slot(&mut self, slot: ShipSlot) -> Entity {
+            let node = SlotNode::of_empty(slot);
+            self.app.world_mut().spawn((node, ui::MenuItem)).id()
+        }
+
+        fn confirm(&mut self, entity: Entity) {
+            self.app.world_mut().trigger(Activate { entity });
+            self.app.world_mut().flush();
+        }
+
+        fn quick_move(&mut self, entity: Entity) {
+            self.app.world_mut().trigger(QuickMove { entity });
+            self.app.world_mut().flush();
+        }
+
+        fn click(&mut self, entity: Entity) {
+            click(&mut self.app, entity);
+        }
+
+        fn picked(&self) -> Picked {
+            *self.app.world().resource::<Picked>()
+        }
+
+        fn next_focus(&mut self) -> Option<FocusTarget> {
+            self.app.world_mut().resource_mut::<FocusPlan>().0.take()
+        }
+
+        fn draft(&mut self) -> LoadoutDraft {
+            let mut editor =
+                bevy::ecs::system::SystemState::<LoadoutEditor>::new(self.app.world_mut());
+            let editor = editor.get_mut(self.app.world_mut()).unwrap();
+            editor.draft().unwrap()
+        }
+
+        fn loadout(&self) -> &Loadout {
+            &self.app.world().resource::<LocalProfiles>().0[0]
+                .profile
+                .loadout
+        }
+    }
+
+    #[test]
+    fn a_thing_goes_on_the_ship_from_either_end() {
+        let bow = Thing::Module(Module::Bow(Bow::Ram));
+        let mut bench = Bench::new(&[ENGINE, bow]);
+        let (engine_row, bow_row) = (bench.row(ENGINE), bench.row(bow));
+        let engine_slot = bench.slot(ShipSlot::SternEngine);
+        let bow_slot = bench.slot(ShipSlot::Bow);
+
+        // The thing first; with a module picked the own ship takes over.
+        bench.confirm(engine_row);
+        assert_eq!(bench.picked(), Picked::Thing(ENGINE));
+        let target = FocusTarget::Slot(ShipSlot::SternEngine);
+        assert_eq!(bench.next_focus(), Some(target));
+        assert_eq!(bench.draft().ship, ShipChoice::Own);
+        bench.confirm(engine_slot);
+        assert_eq!(bench.picked(), Picked::Nothing);
+
+        // It was there already: the own ship starts with what the stash has of the free one's
+        // parts. Off with it, and the slot first.
+        bench.quick_move(engine_slot);
+        assert_eq!(bench.draft().thing_in(ShipSlot::SternEngine), None);
+        bench.confirm(engine_slot);
+        assert_eq!(bench.picked(), Picked::Slot(ShipSlot::SternEngine));
+        assert_eq!(bench.next_focus(), Some(FocusTarget::FirstInStash));
+        bench.confirm(engine_row);
+        assert_eq!(bench.picked(), Picked::Nothing);
+        assert_eq!(bench.next_focus(), Some(target));
+        assert_eq!(bench.draft().thing_in(ShipSlot::SternEngine), Some(ENGINE));
+
+        // With the mouse; the focus stays where it clicked until the thing is fitted.
+        bench.click(bow_row);
+        assert_eq!(bench.picked(), Picked::Thing(bow));
+        assert_eq!(bench.next_focus(), None);
+        bench.click(bow_slot);
+        assert_eq!(bench.draft().thing_in(ShipSlot::Bow), Some(bow));
+        assert_eq!(bench.loadout(), &Loadout::default(), "it can't fly yet");
+    }
+
+    #[test]
+    fn things_go_into_the_hold_and_back() {
+        let mut bench = Bench::new(&[KIT, LAUNCHER]);
+        let (kit, launcher) = (bench.row(KIT), bench.row(LAUNCHER));
+        bench.click(kit);
+        assert!(bench.draft().carried.is_empty(), "only focused");
+        bench.confirm(kit);
+        bench.quick_move(launcher);
+        let carried = &bench.loadout().carried;
+        assert_eq!(count_in(carried, KIT), 1);
+        assert_eq!(count_in(carried, LAUNCHER), 1);
+
+        for thing in [KIT, LAUNCHER] {
+            let row = bench.hold_row(thing);
+            bench.confirm(row);
+        }
+        assert_eq!(bench.loadout(), &Loadout::default());
+
+        // The launcher on the turret, and off it again.
+        let turret = bench.slot(ShipSlot::Weapon);
+        bench.confirm(launcher);
+        bench.confirm(turret);
+        assert_eq!(bench.loadout().weapon, WeaponKind::GrenadeLauncher);
+        bench.quick_move(turret);
+        assert_eq!(bench.loadout(), &Loadout::default());
     }
 }

@@ -350,20 +350,20 @@ const SATELLITE_LEFT_WING: [Vec2; 7] = [
 const SATELLITE_RIGHT_WING: [Vec2; 6] = [
     Vec2::new(0.85, -0.11),
     Vec2::new(1.23, -0.57),
-    Vec2::new(1.925, -0.57),
-    Vec2::new(1.925, 0.57),
+    Vec2::new(1.945, -0.57),
+    Vec2::new(1.945, 0.57),
     Vec2::new(1.23, 0.57),
     Vec2::new(0.85, 0.11),
 ];
 const SATELLITE_SNAPPED_WING: [Vec2; 5] = [
-    Vec2::new(1.945, 0.560),
+    Vec2::new(1.935, 0.560),
     Vec2::new(2.414, -0.446),
     Vec2::new(2.722, -0.302),
     Vec2::new(2.773, 0.582),
     Vec2::new(2.525, 0.830),
 ];
 /// Vertical extent (m) of the wings: they lie in the plane, thin, but not quite flat.
-const SATELLITE_WING_HEIGHT: f32 = 0.2;
+const SATELLITE_WING_HEIGHT: f32 = 0.25;
 /// The snapped panel's broken end is bent up.
 const SATELLITE_SNAPPED_WING_HEIGHT: f32 = 0.34;
 const SATELLITE_HATCHES: [Vec2; 1] = [Vec2::new(0.0, 0.7)];

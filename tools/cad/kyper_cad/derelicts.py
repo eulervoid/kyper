@@ -330,8 +330,8 @@ SATELLITE_TOP = 360
 # metres there). The left one lost its rear tip. The right one snapped: its inner panel
 # still sits on the yoke, and what is left of the next one hangs on by the front hinge.
 SATELLITE_LEFT_WING = [(-850, 110), (-1230, 570), (-3390, 570), (-3390, -60), (-2960, -570), (-1230, -570), (-850, -110)]
-SATELLITE_RIGHT_WING = [(850, -110), (1230, -570), (1925, -570), (1925, 570), (1230, 570), (850, 110)]
-SATELLITE_SNAPPED_WING = [(1945, 560), (2414, -446), (2722, -302), (2773, 582), (2525, 830)]
+SATELLITE_RIGHT_WING = [(850, -110), (1230, -570), (1945, -570), (1945, 570), (1230, 570), (850, 110)]
+SATELLITE_SNAPPED_WING = [(1935, 560), (2414, -446), (2722, -302), (2773, 582), (2525, 830)]
 # A panel starts this far out on the yoke, and is this long along the wing and across it.
 WING_ROOT = 1230
 PANEL_LENGTH = 690
@@ -339,6 +339,10 @@ PANEL_CHORD = 1130
 PANEL_PITCH = 720
 # Columns of cells along the wing, rows across it.
 PANEL_CELLS = (3, 4)
+# The wings stuck turned about their booms, each its own way (degrees): the star and the lamps
+# shine along the plane, so a flat panel would stay dark in most light.
+LEFT_WING_TURN = Rot(11, 0, 0)
+RIGHT_WING_TURN = Rot(-9, 0, 0)
 # How the snapped panel lies: turned about its front hinge, its broken end up.
 SNAPPED_HINGE = Pos(1945, 560, 0) * Rot(0, 0, 25) * Rot(0, -14, 0) * Pos(0, -PANEL_CHORD / 2, 0)
 
@@ -353,10 +357,11 @@ def _wing_panel(torn_to=None, missing=(), cracked=(), sooty=()):
     """A solar panel from the origin along +X, its cells' face up: a pale frame round a grid
     of cells on a backing sheet. `torn_to` is the outline of what is left of it. Cells are
     (column, row), from the root and from the rear edge."""
+    rng = random.Random(f"{torn_to}{missing}{cracked}")
     chord = PANEL_CHORD
     left = extrude(Polygon(*(torn_to or [(0, -chord / 2), (PANEL_LENGTH, -chord / 2), (PANEL_LENGTH, chord / 2), (0, chord / 2)]), align=None), 60, both=True)
     middle = Pos(PANEL_LENGTH / 2, 0, 0)
-    rail = 32
+    rail = 38
     sheet = middle * Pos(0, 0, -24) * Box(PANEL_LENGTH - 10, chord - 10, 24, align=MIN_Z)
     frame = middle * Pos(0, 0, -34) * (Box(PANEL_LENGTH, chord, 60, align=MIN_Z) - Box(PANEL_LENGTH - 2 * rail, chord - 2 * rail, 60, align=MIN_Z))
     pieces = [paint(sheet & left, style.PANEL, "panel_sheet"), paint(frame & left, style.PLATE, "panel_frame")]
@@ -369,7 +374,8 @@ def _wing_panel(torn_to=None, missing=(), cracked=(), sooty=()):
             x = rail + gap + length / 2 + column * (length + gap)
             y = -chord / 2 + rail + gap + width / 2 + row * (width + gap)
             at = Pos(x, y, 0)
-            cell = at * Box(length, width, 14, align=MIN_Z)
+            # None sits quite flat any more, so they glint one by one.
+            cell = at * Rot(rng.uniform(-3, 3), rng.uniform(-3, 3), 0) * Pos(0, 0, -8) * Box(length, width, 22, align=MIN_Z)
             whole = (cell & left).volume > cell.volume * 0.999
             if (column, row) in missing:
                 # The bare bed it was glued to, and its two contacts.
@@ -395,37 +401,38 @@ def _placed(location, pieces):
     return [paint(location * piece, _material_of(piece), piece.label) for piece in pieces]
 
 
-def _yoke(side):
-    """The frame that holds a wing off the body: two legs from its hinge to the first panel."""
+def _yoke(side, turn):
+    """The frame that holds a wing off the body: two legs from its drive to the first panel,
+    turned about the boom like the wing."""
     root, foot = side * 850, side * WING_ROOT
     pieces = [paint(Pos(side * 865, 0, 0) * Box(90, 210, 150), style.DARK, "wing_drive")]
     for end in (-1, 1):
-        pieces.append(paint(rod((root, end * 70, 0), (foot, end * 500, 0), 30), style.HULL, "yoke_leg"))
-    pieces.append(paint(rod((side * 1060, -290, 0), (side * 1060, 290, 0), 20), style.HULL, "yoke_bar"))
+        pieces.append(paint(turn * rod((root, end * 70, 0), (foot, end * 500, 0), 30), style.HULL, "yoke_leg"))
+    pieces.append(paint(turn * rod((side * 1060, -290, 0), (side * 1060, 290, 0), 20), style.HULL, "yoke_bar"))
     pieces += pipes([(side * 900, 20, 40), (side * 1060, 40, 40), (side * 1240, 40, 40)], 13)
     return pieces
 
 
 def _wings():
     half = PANEL_CHORD / 2
-    pieces = _yoke(-1) + _yoke(1)
+    pieces = _yoke(-1, LEFT_WING_TURN) + _yoke(1, RIGHT_WING_TURN)
     # Left: three panels, stuck a little short of flat, so each takes the light its own way.
     # Built along +X and turned round, so what is their front here is the rear there.
     torn_tip = [(0, -half), (PANEL_LENGTH, -half), (PANEL_LENGTH, 70), (590, 160), (570, 290), (455, 330), (420, 455), (330, 430), (265, half), (0, half)]
     left = [
-        (4, _wing_panel(missing=[(2, 3)], cracked=[(0, 1)])),
-        (-5, _wing_panel(missing=[(1, 0), (2, 0)], cracked=[(2, 2)])),
-        (4, _wing_panel(torn_to=torn_tip, missing=[(1, 2)], cracked=[(0, 0)])),
+        (6, _wing_panel(missing=[(2, 3)], cracked=[(0, 1)])),
+        (-8, _wing_panel(missing=[(1, 0), (2, 0)], cracked=[(2, 2)])),
+        (6, _wing_panel(torn_to=torn_tip, missing=[(1, 2)], cracked=[(0, 0)])),
     ]
     z = 0
     for index, (fold, panel) in enumerate(left):
-        pieces += _placed(Pos(-WING_ROOT - index * PANEL_PITCH, 0, z) * Rot(0, fold, 0) * Rot(0, 0, 180), panel)
+        pieces += _placed(LEFT_WING_TURN * Pos(-WING_ROOT - index * PANEL_PITCH, 0, z) * Rot(0, fold, 0) * Rot(0, 0, 180), panel)
         z += PANEL_PITCH * math.sin(math.radians(fold))
         if index < 2:
             hinge = -WING_ROOT - index * PANEL_PITCH - 705
-            pieces += [paint(rod((hinge, y - 60, z), (hinge, y + 60, z), 24), style.DARK, "panel_hinge") for y in (-430, 0, 430)]
+            pieces += [paint(LEFT_WING_TURN * rod((hinge, y - 60, z), (hinge, y + 60, z), 24), style.DARK, "panel_hinge") for y in (-430, 0, 430)]
     # Right: the inner panel, and the one that broke off next to it.
-    pieces += _placed(Pos(WING_ROOT, 0, 0) * Rot(0, 3, 0), _wing_panel(missing=[(2, 0), (2, 1), (1, 0)], cracked=[(1, 2)], sooty=[(1, 1), (0, 0)]))
+    pieces += _placed(RIGHT_WING_TURN * Pos(WING_ROOT, 0, 0) * Rot(0, 3, 0), _wing_panel(missing=[(2, 0), (2, 1), (1, 0)], cracked=[(1, 2)], sooty=[(1, 1), (0, 0)]))
     stump = [(0, -half), (330, -half), (300, -470), (440, -380), (400, -270), (590, -120), (560, 10), (745, 225), (600, 300), (650, 420), (620, half), (0, half)]
     stump = [(min(x, PANEL_LENGTH), y) for x, y in stump]
     pieces += _placed(SNAPPED_HINGE, _wing_panel(torn_to=stump, missing=[(0, 0), (1, 2)], cracked=[(0, 2)], sooty=[(0, 1)]))

@@ -3,7 +3,12 @@
 The overlay of PLAN §6.9 (`kyper_client/src/inventory_overlay.rs`), open in a quickstart
 match (`KYPER_QUICKSTART=1 KYPER_SEED=7 KYPER_NO_AI=1`, quantised to 256 colours).
 
-- `wreck.png`: next to a wreck whose beam has opened its hatches (`KYPER_SHIP_AT=-55,-16
+- `catch.png`: a tap of the beam button caught a wreck, which opened the overlay and locked
+  the beam (`KYPER_SHIP_AT=29.7,-14 KYPER_AIM=0,1 KYPER_HOLD=beam@1-1.3`,
+  `KYPER_SCREENSHOT_SECS=9`); the last hint says how to let go.
+- `wreck.png` (and `swap.png`; both from before the beam opened the overlay by itself: today
+  leave out the `inventory` press, which would close it, and put the ship by a wreck the log
+  names): next to a wreck whose beam has opened its hatches (`KYPER_SHIP_AT=-55,-16
   KYPER_AIM=0,1 KYPER_HOLD=beam@1,inventory@16-16.1`, `KYPER_SCREENSHOT_SECS=20`), the hold
   full of mining rigs and a shield charge (`KYPER_ITEMS`). The focused large engine doesn't
   fit: it and the mining laser are dimmed, and the mining rig row is marked as making room

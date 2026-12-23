@@ -47,9 +47,13 @@ pub(super) fn plugin(app: &mut App) {
         work_ms: Vec::new(),
         frame_ms: Vec::new(),
     })
-    .add_systems(First, |mut report: ResMut<MotionReport>| {
-        report.frame_start = Instant::now();
-    })
+    .add_systems(
+        First,
+        (|mut report: ResMut<MotionReport>| {
+            report.frame_start = Instant::now();
+        })
+        .run_if(resource_exists::<MotionReport>),
+    )
     .add_systems(
         PreUpdate,
         fly.after(WriteShipInput).run_if(in_state(GameState::Match)),

@@ -101,8 +101,8 @@ const RIG_CHASE_LAMPS: usize = 6;
 const RIG_CHASE_SECS: f32 = 0.9;
 /// How long `tools/cad/kyper_cad/clamp.py` makes the parts of a clamp arm (`UPPER_LENGTH`,
 /// `FOREARM_LENGTH`), in metres.
-pub const CLAMP_UPPER_ARM_LENGTH: f32 = 0.52;
-pub const CLAMP_FOREARM_LENGTH: f32 = 0.46;
+pub const CLAMP_UPPER_ARM_LENGTH: f32 = 1.15;
+pub const CLAMP_FOREARM_LENGTH: f32 = 1.05;
 
 impl Model {
     const ALL: [Model; 31] = [

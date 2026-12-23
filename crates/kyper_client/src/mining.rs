@@ -1,12 +1,13 @@
 //! Mining on the client (`docs/PLAN.md` §6.2, §6.4): the drill a ship pushes into a vein,
 //! mining rigs, and why a press of the drill button or a rig did nothing.
 //!
-//! A ship flying in to drill reaches its clamp arms (`Model::ClampUpperArm`,
-//! `Model::ClampForearm`) out a little; clamped on, they unfold from its flanks and grip the
-//! rock, then the rig's bit (`Model::RigBit`), smaller, runs out of its nose on a boom into
-//! the rock and spins while it drills. Released, the bit pulls back, then the arms fold. A
-//! rig's bit plunges in and out of its guide while it drills.
-//! Both throw rock dust where they bite. A drilling rig is lit up to be seen from afar: its
+//! A ship flying in to drill swings its clamp arms (`Model::ClampUpperArm`,
+//! `Model::ClampForearm`) out from under its hull and holds them wide open; clamped on, they
+//! close on the rock, then the rig's bit (`Model::RigBit`), smaller, runs out of its nose on a
+//! boom into the rock and spins while it drills. Released, the bit pulls back, the arms let
+//! go, and they fold back under the hull as the ship flies off. A rig's bit plunges in and
+//! out of its guide while it drills.
+//! Both throw billows of rock dust where they bite. A drilling rig is lit up to be seen from afar: its
 //! beacon turns, sweeping an amber light round it, its running lamps chase towards the rock,
 //! floodlights light the rock round the bit and the hopper glows in its vein's colour (the
 //! sim's `LightSource` adds its work lights' pool, `lighting::lamps`); a loose rig is dark.
@@ -18,9 +19,10 @@ use avian2d::prelude::{Position, SpatialQuery};
 use bevy::{app::Propagate, camera::visibility::RenderLayers, prelude::*};
 use kyper_sim::crystal::VeinRocks;
 use kyper_sim::prelude::*;
+use kyper_sim::weld::{Weld, Welded};
 
 use crate::GameState;
-use crate::hit::{HitAssets, ROCK_HIT_Z, spawn_chip_burst};
+use crate::hit::{HitAssets, spawn_drill_dust};
 use crate::hud::HudNotice;
 use crate::input::{DrillPressed, ItemUsed};
 use crate::lighting::{LightPool, SceneBuffers, SceneMaterial, SightFog, scene_material};
@@ -57,7 +59,7 @@ const BITE_DEPTH: f32 = 0.35;
 /// plunge takes.
 const RIG_PLUNGE: (f32, f32) = (0.15, 0.4);
 const RIG_PLUNGE_SECS: f32 = 2.4;
-/// A drill throws a puff of dust this often (s).
+/// A drill throws a burst of dust this often (s).
 const DUST_SECS: f32 = 0.3;
 /// How fast (rad/s) a drilling rig's beacon turns.
 const BEACON_SPIN: f32 = 4.5;
@@ -369,12 +371,11 @@ fn run_rig_bits(
             bit.next_dust_secs = now + DUST_SECS;
             let down = rig_transform.rotation() * Vec3::NEG_Y;
             let bite = rig_transform.translation() + down * -RIG_BIT_SEAT;
-            spawn_chip_burst(
+            spawn_drill_dust(
                 &mut commands,
                 &hit_assets,
-                bite.truncate().extend(ROCK_HIT_Z),
+                bite.truncate(),
                 -down.truncate(),
-                1.0,
                 (now * 1000.0) as u32 ^ child_of.parent().to_bits() as u32,
                 layers.clone(),
             );
@@ -382,12 +383,13 @@ fn run_rig_bits(
     }
 }
 
-/// How a ship's drill is drawn now: its arms and bit, eased towards where the sim's
+/// How a ship's drill is drawn now: its arms and bit, on their way to where the sim's
 /// [`Drill`] has them ([`drill_pose`]), so an abort mid-way pulls back from where they
 /// are.
 #[derive(Component, Default)]
 struct ShipDrillLook {
-    /// How far the clamp arms are unfolded: 0 folded along the hull, 1 gripping the rock.
+    /// How far along the clamp arms are: 0 folded under the hull, [`ARMS_OPEN`] held wide
+    /// open, 1 gripping the rock.
     arms: f32,
     /// How far the bit is out: 0 in the nose, 1 bitten into the rock.
     bit: f32,
@@ -450,17 +452,27 @@ fn add_ship_drill_visuals(
     });
 }
 
-/// How far the arms are unfolded and the bit is out (each `0..=1`) for the sim's `drill`
-/// at `tick`: the arms reach out a little while the ship flies in, unfold and grip, then
-/// the bit runs in; releasing, the bit pulls out first, then the arms fold.
+/// Where along their way ([`ShipDrillLook::arms`]) the clamp arms are held wide open.
+const ARMS_OPEN: f32 = 0.5;
+/// How fast (1/s) the arms move along their way: slowly while they unfold or fold back, so
+/// the eye can follow, and quickly between open and gripping, to keep up with the sim's
+/// `clamp_ticks` and `release_ticks`.
+const ARMS_FOLD_RATE: f32 = 0.7;
+const ARMS_GRIP_RATE: f32 = 2.5;
+
+/// Where the arms are along their way ([`ShipDrillLook::arms`]) and how far the bit is out
+/// (`0..=1`) for the sim's `drill` at `tick`: the arms open wide while the ship flies in and
+/// close on the rock, then the bit runs in; releasing, the bit pulls out first, then the
+/// arms let go. They fold once the ship is free.
 fn drill_pose(drill: &Drill, tick: u64, config: &DrillConfig) -> (f32, f32) {
     let share = |ticks: u64, of: u32| (ticks as f32 / of.max(1) as f32).clamp(0.0, 1.0);
+    let gripping = |share: f32| ARMS_OPEN.lerp(1.0, share);
     match *drill {
         Drill::Idle => (0.0, 0.0),
-        Drill::Approaching { .. } => (0.2, 0.0),
+        Drill::Approaching { .. } => (ARMS_OPEN, 0.0),
         Drill::Drilling { since_tick, .. } => {
             let clamped = tick.saturating_sub(since_tick);
-            let arms = share(clamped, config.clamp_ticks);
+            let arms = gripping(share(clamped, config.clamp_ticks));
             let bit = share(
                 clamped.saturating_sub(config.clamp_ticks as u64),
                 config.spin_up_ticks,
@@ -469,28 +481,115 @@ fn drill_pose(drill: &Drill, tick: u64, config: &DrillConfig) -> (f32, f32) {
         }
         Drill::Releasing { until_tick, .. } => {
             let left = share(until_tick.saturating_sub(tick), config.release_ticks);
-            ((2.0 * left).min(1.0), (2.0 * left - 1.0).max(0.0))
+            (gripping((2.0 * left).min(1.0)), (2.0 * left - 1.0).max(0.0))
         }
     }
 }
 
-/// How high (m) a ship's clamp arms swing: on top of the bow (0.2 m tall), so they show.
-const CLAMP_ARM_Z: f32 = 0.17;
-/// How far (m) out from its shoulder, and past the rock's face, a clamp arm grips.
-const CLAMP_GRIP: Vec2 = Vec2::new(0.2, 0.04);
+/// How high (m) a ship's clamp arms swing: under the hull, which stands on the plane, so
+/// folded arms are hidden from above, and nothing on the ship is in their way.
+const CLAMP_ARM_Z: f32 = -0.12;
+/// Where a clamp arm's shoulder is: this far (m) out from the ship's middle and back from
+/// its nose.
+const CLAMP_SHOULDER: Vec2 = Vec2::new(0.3, 0.5);
+/// How far (m) out from the ship's middle a clamp arm grips, the widest first: further in
+/// where the rock is too narrow or falls away too steeply.
+const CLAMP_GRIP_SPREADS: [f32; 3] = [0.85, 0.6, 0.35];
+/// How far (m) a claw's grip is into the rock's face, and how far past where the face is
+/// ahead of the nose an arm still reaches for it.
+const CLAMP_GRIP_DEPTH: f32 = 0.04;
+const CLAMP_GRIP_REACH: f32 = 0.6;
 
-/// Where a ship's clamp arm on `side` has its shoulder, in the ship's frame: on the bow's
-/// tapering flank, a little behind the nose.
+/// Where a ship's clamp arm on `side` has its shoulder, in the ship's frame.
 fn shoulder(stats: &ShipStats, side: f32) -> Vec2 {
     let nose = stats.bounds().max.y;
-    let half_width = stats.bow().map_or(0.3, |(_, bow)| bow.size.x * 0.3);
-    Vec2::new(side * half_width, nose - 0.3)
+    Vec2::new(side * CLAMP_SHOULDER.x, nose - CLAMP_SHOULDER.y)
 }
 
-/// The angles (rad, counter-clockwise from `+Y`, in the ship's frame) of a clamp arm's
-/// upper arm, and of its forearm relative to the upper arm, with the claw at `grip`: the
-/// elbow bends outwards, away from the bit.
-fn reach_for(shoulder: Vec2, grip: Vec2, side: f32) -> (f32, f32) {
+/// Where a clamp arm on `side` grips, in the ship's frame: on the face of the rock with this
+/// `outline` that `weld` holds the ship to. `surface` is how far ahead the rock's face is at
+/// the ship's middle: without a rock to feel for, the arm grips there.
+fn clamp_grip(rock: Option<(&[Vec2], &Weld)>, side: f32, surface: f32) -> Vec2 {
+    let face = rock.and_then(|(outline, weld)| {
+        let turn = Rot2::radians(weld.angle);
+        CLAMP_GRIP_SPREADS.into_iter().find_map(|spread| {
+            let abreast = Vec2::X * side * spread;
+            let ahead = distance_to_outline(outline, weld.anchor + turn * abreast, turn * Vec2::Y)?;
+            (ahead < surface + CLAMP_GRIP_REACH).then_some(abreast + Vec2::Y * ahead)
+        })
+    });
+    let face = face.unwrap_or(Vec2::new(side * CLAMP_GRIP_SPREADS[0], surface));
+    face + Vec2::Y * CLAMP_GRIP_DEPTH
+}
+
+/// How far from `origin`, outside it, along the unit vector `direction` the convex
+/// counter-clockwise `outline` begins, if it lies that way.
+fn distance_to_outline(outline: &[Vec2], origin: Vec2, direction: Vec2) -> Option<f32> {
+    let (mut enters, mut leaves) = (0.0_f32, f32::INFINITY);
+    for (index, &corner) in outline.iter().enumerate() {
+        let edge = outline[(index + 1) % outline.len()] - corner;
+        // How far outside this edge the origin is, and how fast the ray gets inside.
+        let outside = edge.perp_dot(corner - origin);
+        let inwards = edge.perp_dot(direction);
+        if inwards.abs() < 1e-6 {
+            if outside > 0.0 {
+                return None;
+            }
+        } else if inwards > 0.0 {
+            enters = enters.max(outside / inwards);
+        } else {
+            leaves = leaves.min(outside / inwards);
+        }
+    }
+    (enters <= leaves && leaves.is_finite()).then_some(enters)
+}
+
+/// The joint angles (rad, counter-clockwise) of a clamp arm: its upper arm's from the
+/// ship's `+Y`, and its forearm's from the upper arm.
+#[derive(Clone, Copy)]
+struct ArmAngles {
+    upper: f32,
+    forearm: f32,
+}
+
+impl ArmAngles {
+    /// Under the hull: the upper arm back along it, the forearm forward again.
+    fn folded(side: f32) -> Self {
+        Self {
+            upper: -side * (PI - 0.1),
+            forearm: side * 2.95,
+        }
+    }
+
+    /// Wide open: the upper arm straight out to the side, the forearm ahead, its claw short
+    /// of the rock's face.
+    fn open(side: f32) -> Self {
+        Self {
+            upper: -side * 1.85,
+            forearm: side * 1.7,
+        }
+    }
+
+    /// `arms` along the way from folded through open to `grip` ([`ShipDrillLook::arms`]),
+    /// starting and stopping gently.
+    fn along(arms: f32, side: f32, grip: Self) -> Self {
+        let (from, to, share) = if arms < ARMS_OPEN {
+            (Self::folded(side), Self::open(side), arms / ARMS_OPEN)
+        } else {
+            let share = (arms - ARMS_OPEN) / (1.0 - ARMS_OPEN);
+            (Self::open(side), grip, share)
+        };
+        let share = share.smoothstep(0.0, 1.0);
+        Self {
+            upper: from.upper.lerp(to.upper, share),
+            forearm: from.forearm.lerp(to.forearm, share),
+        }
+    }
+}
+
+/// The joint angles of a clamp arm with its claw at `grip`: the elbow bends outwards, away
+/// from the bit.
+fn reach_for(shoulder: Vec2, grip: Vec2, side: f32) -> ArmAngles {
     let (upper, fore) = (CLAMP_UPPER_ARM_LENGTH, CLAMP_FOREARM_LENGTH);
     let to_grip = grip - shoulder;
     let distance = to_grip
@@ -501,11 +600,13 @@ fn reach_for(shoulder: Vec2, grip: Vec2, side: f32) -> (f32, f32) {
     let upper_angle = Vec2::Y.angle_to(to_grip) - side * at_shoulder;
     let elbow = shoulder + Vec2::from_angle(upper_angle).rotate(Vec2::Y) * upper;
     let fore_angle = Vec2::Y.angle_to(grip - elbow);
-    let relative = Rot2::radians(fore_angle - upper_angle).as_radians();
-    (upper_angle, relative)
+    ArmAngles {
+        upper: upper_angle,
+        forearm: Rot2::radians(fore_angle - upper_angle).as_radians(),
+    }
 }
 
-/// Unfolds each ship's clamp arms to grip the rock, runs its bit out of the nose into the
+/// Opens each ship's clamp arms and closes them on the rock, runs its bit out of the nose into the
 /// rock, spins it while it drills and throws dust; pulls both back as it releases.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn run_ship_drills(
@@ -521,6 +622,7 @@ fn run_ship_drills(
         &GlobalTransform,
         Option<&Propagate<RenderLayers>>,
     )>,
+    rocks: Query<&AsteroidShape>,
     mut parts: ParamSet<(
         Query<(&ChildOf, &mut Transform, &mut Visibility), With<ShipDrillBit>>,
         Query<(&ChildOf, &mut Transform, &mut Visibility), With<ShipDrillBoom>>,
@@ -532,7 +634,12 @@ fn run_ship_drills(
     let ease = 1.0 - (-12.0 * time.delta_secs()).exp();
     for (ship, drill, stats, mut look, ship_transform, layers) in &mut ships {
         let (arms, bit) = drill_pose(drill, tick.0, &config);
-        look.arms += (arms - look.arms) * ease;
+        let arms_rate = if look.arms > ARMS_OPEN {
+            ARMS_GRIP_RATE
+        } else {
+            ARMS_FOLD_RATE
+        };
+        look.arms = look.arms.move_towards(arms, arms_rate * time.delta_secs());
         look.bit += (bit - look.bit) * ease;
         let shown = |amount: f32| {
             if amount > 0.01 {
@@ -574,7 +681,10 @@ fn run_ship_drills(
             ));
         }
 
-        // The arms: from folded back along the flanks, out round to the rock's face.
+        // The arms: out from under the hull, wide open, then closing on the rock's face.
+        let rock = drill
+            .weld()
+            .and_then(|weld| Some((rocks.get(weld.asteroid).ok()?.vertices.as_slice(), weld)));
         for (child_of, part, mut transform, mut visibility) in &mut parts.p2() {
             if child_of.parent() != ship {
                 continue;
@@ -582,12 +692,8 @@ fn run_ship_drills(
             visibility.set_if_neq(shown(look.arms));
             let side = part.side;
             let shoulder = shoulder(stats, side);
-            let grip = Vec2::new(shoulder.x + side * CLAMP_GRIP.x, surface + CLAMP_GRIP.y);
-            let (grip_upper, grip_relative) = reach_for(shoulder, grip, side);
-            // Folded: the upper arm back along the flank, the forearm forward along it.
-            let (folded_upper, folded_relative) = (-side * (PI - 0.12), side * 2.8);
-            let upper = folded_upper.lerp(grip_upper, look.arms);
-            let relative = folded_relative.lerp(grip_relative, look.arms);
+            let grip = reach_for(shoulder, clamp_grip(rock, side, surface), side);
+            let ArmAngles { upper, forearm } = ArmAngles::along(look.arms, side, grip);
             *transform = match part.segment {
                 ArmSegment::UpperArm => Transform::from_translation(shoulder.extend(CLAMP_ARM_Z))
                     .with_rotation(Quat::from_rotation_z(upper)),
@@ -595,7 +701,7 @@ fn run_ship_drills(
                     let elbow =
                         shoulder + Vec2::from_angle(upper).rotate(Vec2::Y) * CLAMP_UPPER_ARM_LENGTH;
                     Transform::from_translation(elbow.extend(CLAMP_ARM_Z))
-                        .with_rotation(Quat::from_rotation_z(upper + relative))
+                        .with_rotation(Quat::from_rotation_z(upper + forearm))
                 }
             };
         }
@@ -607,15 +713,63 @@ fn run_ship_drills(
             look.next_dust_secs = now + DUST_SECS;
             let forward = (ship_transform.rotation() * Vec3::Y).truncate();
             let bite = ship_transform.translation().truncate() + forward * surface;
-            spawn_chip_burst(
+            spawn_drill_dust(
                 &mut commands,
                 &hit_assets,
-                bite.extend(ROCK_HIT_Z),
+                bite,
                 -forward,
-                1.0,
                 (now * 1000.0) as u32 ^ ship.to_bits() as u32,
                 layers.clone(),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clamp_arm_grips_the_face_of_a_slanted_rock() {
+        // Its face falls back 0.3 m per metre to the right, 2 m ahead of the ship's middle.
+        let outline = [
+            Vec2::new(-4.0, 0.8),
+            Vec2::new(4.0, 3.2),
+            Vec2::new(4.0, 8.0),
+            Vec2::new(-4.0, 8.0),
+        ];
+        let weld = Weld {
+            asteroid: Entity::PLACEHOLDER,
+            anchor: Vec2::ZERO,
+            angle: 0.0,
+        };
+        for side in [-1.0, 1.0] {
+            let grip = clamp_grip(Some((&outline, &weld)), side, 2.0);
+            let face = 2.0 + 0.3 * grip.x;
+            assert!((grip.y - face - CLAMP_GRIP_DEPTH).abs() < 1e-4, "{grip}");
+
+            let shoulder = Vec2::new(side * CLAMP_SHOULDER.x, 1.0);
+            let ArmAngles { upper, forearm } = reach_for(shoulder, grip, side);
+            let along = |angle: f32| Vec2::from_angle(angle).rotate(Vec2::Y);
+            let claw = shoulder
+                + along(upper) * CLAMP_UPPER_ARM_LENGTH
+                + along(upper + forearm) * CLAMP_FOREARM_LENGTH;
+            assert!(claw.distance(grip) < 1e-3, "{claw} misses {grip}");
+        }
+    }
+
+    #[test]
+    fn a_rock_beside_the_ray_is_not_ahead() {
+        let outline = [
+            Vec2::new(1.0, 1.0),
+            Vec2::new(2.0, 1.0),
+            Vec2::new(1.5, 2.0),
+        ];
+        assert_eq!(distance_to_outline(&outline, Vec2::ZERO, Vec2::Y), None);
+        assert_eq!(
+            distance_to_outline(&outline, Vec2::X * 1.5, Vec2::Y),
+            Some(1.0)
+        );
+        assert_eq!(distance_to_outline(&outline, Vec2::X * 1.5, -Vec2::Y), None);
     }
 }

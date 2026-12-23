@@ -68,7 +68,7 @@ fn best_zone(situation: &Situation, world: &GoalWorld) -> WayOut {
         sentries: situation.sentries,
         enemies: &situation.enemies,
     };
-    let match_secs = secs_until(world, world.running.end_tick);
+    let match_secs = secs_until(world, world.running.end_tick());
     world
         .zones
         .iter()
@@ -129,7 +129,7 @@ fn secs_until(world: &GoalWorld, tick: u64) -> f32 {
 /// How long (s) the pilot can go on before it has to leave to get out in time: before the
 /// match ends, or, with cargo worth it, before the Lockdown.
 pub(super) fn spare_secs(situation: &Situation, world: &GoalWorld, way_out: WayOut) -> f32 {
-    let end = secs_until(world, world.running.end_tick);
+    let end = secs_until(world, world.running.end_tick());
     let WayOut::Call { secs, .. } = way_out else {
         return end;
     };

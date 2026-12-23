@@ -488,15 +488,28 @@ fn show_stashes(profiles: Profiles, mut texts: Query<(&StashText, &mut Text)>) {
     }
 }
 
-/// The ships with the values they gained, the highest first.
-fn ranked(ships: &[ShipResult]) -> Vec<(&ShipResult, i64)> {
-    let mut ranked: Vec<(&ShipResult, i64)> = ships
+/// The ships with the values they gained, the highest first, then those whose fate is unknown:
+/// what they had aboard is neither lost nor brought out, so they have no value to rank by.
+fn ranked(ships: &[ShipResult]) -> Vec<(&ShipResult, Option<i64>)> {
+    let mut ranked: Vec<(&ShipResult, Option<i64>)> = ships
         .iter()
-        .map(|ship| (ship, MatchBalance::of(ship).value_gained()))
+        .map(|ship| {
+            let value = match ship.fate {
+                ShipFate::Extracted | ShipFate::Destroyed { .. } | ShipFate::Stranded => {
+                    Some(MatchBalance::of(ship).value_gained())
+                }
+                ShipFate::Unknown => None,
+            };
+            (ship, value)
+        })
         .collect();
+    // `None` is less than any value.
     ranked.sort_by_key(|&(_, value)| std::cmp::Reverse(value));
     ranked
 }
+
+/// Shown for the place and the value of a ship whose fate is unknown.
+const NO_VALUE: &str = "--";
 
 /// Every ship by the value it gained, the local players' marked, with a bar of that value.
 fn spawn_all_ships(
@@ -506,13 +519,17 @@ fn spawn_all_ships(
     locals: &[String],
 ) {
     let ranked = ranked(ships);
-    let scale = ValueScale::over(ranked.iter().map(|&(_, value)| value));
+    let scale = ValueScale::over(ranked.iter().filter_map(|&(_, value)| value));
     panel.spawn(font.label("All ships by value gained"));
     panel.spawn(column(auto(), 0.0, 2.0)).with_children(|rows| {
         for (index, &(ship, value)) in ranked.iter().enumerate() {
             let (color, bar) = match locals.contains(&ship.name) {
                 true => (colors::LOCAL_PLAYER, colors::BAR),
                 false => (colors::TEXT, colors::SECONDARY_TEXT),
+            };
+            let (place, credits) = match value {
+                Some(value) => (format!("{:02}", index + 1), signed_credits(value)),
+                None => (NO_VALUE.into(), NO_VALUE.into()),
             };
             let cell = |text: String, width: f32| {
                 (
@@ -529,7 +546,7 @@ fn spawn_all_ships(
                     ..default()
                 },
                 children![
-                    cell(format!("{:02}", index + 1), 33.0),
+                    cell(place, 33.0),
                     cell(ship.name.to_uppercase(), 110.0),
                     (
                         font.text(fate_name(&ship.fate), TEXT_SIZE, color),
@@ -538,11 +555,8 @@ fn spawn_all_ships(
                             ..default()
                         }
                     ),
-                    value_bar(&scale, value, bar),
-                    (
-                        cell(signed_credits(value), 72.0),
-                        TextLayout::justify(Justify::Right),
-                    ),
+                    value_bar(&scale, value.unwrap_or(0), bar),
+                    (cell(credits, 72.0), TextLayout::justify(Justify::Right),),
                 ],
             ));
         }
@@ -633,6 +647,11 @@ fn fate_lines(fate: &ShipFate) -> (&'static str, String, Color) {
             "STILL IN THE ARENA WHEN THE TIME RAN OUT".into(),
             colors::LOSS,
         ),
+        ShipFate::Unknown => (
+            "UNKNOWN",
+            "STILL IN THE ARENA WHEN THE MATCH WAS CUT SHORT".into(),
+            colors::TEXT,
+        ),
     }
 }
 
@@ -648,6 +667,7 @@ fn fate_name(fate: &ShipFate) -> String {
             by: Some(Killer::Guards),
         } => "DESTROYED BY THE GUARDS".into(),
         ShipFate::Stranded => "STRANDED".into(),
+        ShipFate::Unknown => "UNKNOWN".into(),
     }
 }
 
@@ -830,18 +850,30 @@ mod tests {
     }
 
     #[test]
-    fn ships_rank_by_value_gained_and_losses_come_last() {
+    fn ships_rank_by_value_gained_and_unknown_fates_come_last_without_one() {
+        let mut unknown = result("AI 3", crystals(70), Gear::default());
+        unknown.fate = ShipFate::Unknown;
         let ships = [
+            unknown,
             result("AI 1", crystals(50), Gear::default()),
             result("AI 2", crystals(90), crystals(100)),
             result("P1", Gear::default(), crystals(30)),
             result("P2", Gear::default(), Gear::default()),
         ];
-        let ranked: Vec<(&str, i64)> = ranked(&ships)
+        let ranked: Vec<(&str, Option<i64>)> = ranked(&ships)
             .into_iter()
             .map(|(ship, value)| (ship.name.as_str(), value))
             .collect();
-        assert_eq!(ranked, [("P1", 30), ("AI 2", 10), ("P2", 0), ("AI 1", -50)]);
+        assert_eq!(
+            ranked,
+            [
+                ("P1", Some(30)),
+                ("AI 2", Some(10)),
+                ("P2", Some(0)),
+                ("AI 1", Some(-50)),
+                ("AI 3", None),
+            ]
+        );
     }
 
     #[test]

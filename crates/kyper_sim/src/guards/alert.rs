@@ -155,14 +155,15 @@ impl RunningMatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::match_loop::MatchEnd;
 
     fn running(length_ticks: u64) -> RunningMatch {
         RunningMatch {
             seed: 0,
-            end_tick: 100 + length_ticks,
             start_tick: 100,
             length_ticks,
             guards: GuardSchedule::Clock,
+            end: MatchEnd::FullTime,
         }
     }
 

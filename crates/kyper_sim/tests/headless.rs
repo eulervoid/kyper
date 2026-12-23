@@ -639,36 +639,85 @@ fn extraction_zones_start_clear() {
     }
 }
 
-/// AI ships don't keep a permadeath match going once the players are out.
+/// AI ships don't keep a permadeath match going once the players are out. How the ones still
+/// in play would have done is unknown; the others keep their fate.
 #[test]
 fn permadeath_ends_the_match_once_the_players_are_out_even_with_ai_flying() {
+    let (mut app, player) = match_with_a_player_and_ai_ships(4);
+    let ai_ship = |app: &mut App, name: &str| {
+        let mut ships = app.world_mut().query::<(Entity, &Name)>();
+        let mut ships = ships.iter(app.world());
+        ships.find(|(_, ship)| ship.as_str() == name).unwrap().0
+    };
+    let [aboard, extracted, destroyed] =
+        ["AI 2", "AI 3", "AI 4"].map(|name| ai_ship(&mut app, name));
+
+    destroy_ship(&mut app, destroyed);
+    destroy_ship(&mut app, player);
+    app.world_mut()
+        .entity_mut(aboard)
+        .insert(ShipInactive::Aboard);
+    app.world_mut()
+        .entity_mut(extracted)
+        .insert(ShipInactive::Extracted {
+            banked: Crystals::NONE,
+            respawn_tick: None,
+        });
+    linger_after_the_last_player(&mut app);
+    assert_eq!(
+        fates(&app),
+        [
+            ("AI 1", ShipFate::Unknown),
+            ("AI 2", ShipFate::Unknown),
+            ("AI 3", ShipFate::Extracted),
+            ("AI 4", ShipFate::Destroyed { by: None }),
+            ("P1", ShipFate::Destroyed { by: None }),
+        ]
+        .map(|(name, fate)| (name.to_owned(), fate))
+    );
+}
+
+/// The last player goes out so shortly before the time is up that the match isn't cut short.
+#[test]
+fn ships_in_play_are_stranded_if_the_last_player_goes_out_just_before_the_end() {
+    let (mut app, player) = match_with_a_player_and_ai_ships(1);
+    end_match_in_ticks(&mut app, 64);
+    destroy_ship(&mut app, player);
+    run_until(&mut app, 64, |app| match_state(app) == MatchState::Idle);
+    assert_eq!(
+        fates(&app),
+        [
+            ("AI 1".to_owned(), ShipFate::Stranded),
+            ("P1".to_owned(), ShipFate::Destroyed { by: None }),
+        ]
+    );
+}
+
+/// A running permadeath match with a player's ship, `P1`, and AI ships.
+fn match_with_a_player_and_ai_ships(ai_count: usize) -> (App, Entity) {
     let mut app = match_app(MatchSettings {
-        ai_count: 1,
+        ai_count,
         death_rule: DeathRule::Permadeath,
         seed: Some(1),
         ..default()
     });
     app.update();
     let config = app.world().resource::<ShipConfig>().clone();
-    let player = {
-        let mut commands = app.world_mut().commands();
-        spawn_ship(&mut commands, &config, Vec2::new(-5.0, 0.0))
-    };
+    let mut commands = app.world_mut().commands();
+    let player = spawn_ship(&mut commands, &config, Vec2::new(-5.0, 0.0));
+    commands.entity(player).insert(Name::new("P1"));
     app.world_mut().flush();
     app.update();
+    (app, player)
+}
 
-    destroy_ship(&mut app, player);
-    linger_after_the_last_player(&mut app);
+/// How each ship's run ended, by name.
+fn fates(app: &App) -> Vec<(String, ShipFate)> {
     let results = app.world().resource::<MatchResults>();
-    assert_eq!(results.ships.len(), 2);
-    assert!(
-        results
-            .ships
-            .iter()
-            .any(|ship| ship.fate == ShipFate::Stranded),
-        "the AI ship was still flying: {:?}",
-        results.ships
-    );
+    let ships = results.ships.iter();
+    ships
+        .map(|ship| (ship.name.clone(), ship.fate.clone()))
+        .collect()
 }
 
 /// App with no random asteroid field and no hazards, for controlled scenarios.
@@ -6481,8 +6530,14 @@ fn ai_gets_on_with_other_things_after_a_blocked_lane_and_calls_again() {
 
 /// Sets the match to end `secs` from now.
 fn end_match_in(app: &mut App, secs: u64) {
-    let end_tick = tick(app) + secs * 64;
-    app.world_mut().resource_mut::<RunningMatch>().end_tick = end_tick;
+    end_match_in_ticks(app, secs * 64);
+}
+
+/// Sets the match's length so that its time is up `ticks` from now.
+fn end_match_in_ticks(app: &mut App, ticks: u64) {
+    let end_tick = tick(app) + ticks;
+    let mut running = app.world_mut().resource_mut::<RunningMatch>();
+    running.length_ticks = end_tick - running.start_tick;
 }
 
 fn load_crystals(app: &mut App, ship: Entity, units: u32) {
@@ -6566,12 +6621,13 @@ fn ai_leaves_before_the_lockdown_unless_its_hold_is_nearly_empty() {
         load_crystals(&mut app, ai, units);
         // 20 s before the Lockdown, with minutes left after it.
         let now = tick(&app);
-        let lockdown_from = app.world().resource::<GuardConfig>().lockdown_from;
+        let length_ticks = 64 * 200;
+        app.world_mut().resource_mut::<GuardConfig>().lockdown_from =
+            (64 * 20) as f32 / length_ticks as f32;
         let mut running = app.world_mut().resource_mut::<RunningMatch>();
         running.guards = GuardSchedule::Clock;
         running.start_tick = now;
-        running.length_ticks = ((64 * 20) as f32 / lockdown_from) as u64;
-        running.end_tick = now + 64 * 200;
+        running.length_ticks = length_ticks;
         run_until(&mut app, 32, |_| false);
         let goal = ai_goal(&app, ai);
         assert_eq!(
@@ -8329,6 +8385,7 @@ fn play_scored_match(seed: u64) -> MatchScore {
             } => score.by_rivals += 1,
             ShipFate::Destroyed { by: None } => score.by_arena += 1,
             ShipFate::Stranded => score.stranded += 1,
+            ShipFate::Unknown => unreachable!("a match of only AI ships goes on until all are out"),
         }
     }
     score
@@ -12852,7 +12909,7 @@ fn crystals_taken_in_are_in_the_hold_and_lost_with_the_ship() {
 #[test]
 fn the_results_say_what_a_stranded_ship_took_in_and_that_nothing_came_out() {
     let mut app = empty_app();
-    app.world_mut().resource_mut::<RunningMatch>().end_tick = tick(&app) + 4;
+    end_match_in_ticks(&mut app, 4);
     spawn_outfitted_ship(&mut app, Vec2::ZERO);
     run_until(&mut app, 16, |app| match_state(app) == MatchState::Idle);
     let results = app.world().resource::<MatchResults>();

@@ -102,14 +102,36 @@ pub struct RunningMatch {
     /// The seed the world was built from (resolved from `MatchSettings::seed`).
     pub seed: u64,
     /// When it started, and how long it was set to last (ticks): the Guards' alert follows
-    /// this clock, not `end_tick`, which an early end brings forward.
+    /// this clock, not [`Self::end_tick`], which an early end brings forward.
     pub start_tick: u64,
     pub length_ticks: u64,
     /// How the Guards come in (PLAN §9.4), from [`GuardConfig::schedule`].
     pub guards: GuardSchedule,
-    /// When it ends: when its time is up, or brought forward to a moment after the last
-    /// player is out ([`OUT_LINGER_SECS`]).
-    pub end_tick: u64,
+    pub(crate) end: MatchEnd,
+}
+
+/// What ends a match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum MatchEnd {
+    /// Its time runs out.
+    FullTime,
+    /// No player can play on, so it ends at `tick`, before its time is up.
+    CutShort { tick: u64 },
+}
+
+impl RunningMatch {
+    /// When it ends: when its time is up, or a moment after the last player is out
+    /// ([`OUT_LINGER_SECS`]), if that is sooner.
+    pub fn end_tick(&self) -> u64 {
+        match self.end {
+            MatchEnd::FullTime => self.full_time_tick(),
+            MatchEnd::CutShort { tick } => tick,
+        }
+    }
+
+    fn full_time_tick(&self) -> u64 {
+        self.start_tick.saturating_add(self.length_ticks)
+    }
 }
 
 /// How long (s) a match goes on after the last player is out, so they see their ship
@@ -149,6 +171,9 @@ pub enum ShipFate {
     Destroyed { by: Option<Killer> },
     /// Still in the arena (flying or aboard a transport) when the time ran out.
     Stranded,
+    /// Still in the arena (flying or aboard a transport) when the match was cut short, as no
+    /// player could play on: nobody knows how its run would have ended.
+    Unknown,
 }
 
 pub(crate) fn plugin(app: &mut App) {
@@ -220,10 +245,10 @@ fn begin_match(
     let duration_ticks = (settings.duration.as_secs_f64() * TICK_HZ).round() as u64;
     commands.insert_resource(RunningMatch {
         seed,
-        end_tick: tick.0.saturating_add(duration_ticks),
         start_tick: tick.0,
         length_ticks: duration_ticks,
         guards: guard_config.schedule,
+        end: MatchEnd::FullTime,
     });
     commands.remove_resource::<MatchResults>();
 }
@@ -254,23 +279,27 @@ fn end_match(
     if results.is_some() {
         return;
     }
-    let time_up = tick.0 >= running.end_tick;
+    let time_up = tick.0 >= running.end_tick();
     let only_ai = ships.iter().all(|(.., ai)| ai);
     let everyone_out = !ships.is_empty()
         && ships
             .iter()
             .filter(|(.., ai)| only_ai || !ai)
             .all(|(_, _, _, _, inactive, _)| inactive.is_some_and(ShipInactive::is_out_for_good));
-    if everyone_out {
+    if everyone_out && running.end == MatchEnd::FullTime {
         let linger_ticks = (OUT_LINGER_SECS * TICK_HZ).round() as u64;
-        let end_tick = running.end_tick.min(tick.0 + linger_ticks);
-        if end_tick != running.end_tick {
-            running.end_tick = end_tick;
+        let linger_end = tick.0 + linger_ticks;
+        if linger_end < running.full_time_tick() {
+            running.end = MatchEnd::CutShort { tick: linger_end };
         }
     }
     if !time_up {
         return;
     }
+    let fate_in_play = match running.end {
+        MatchEnd::FullTime => ShipFate::Stranded,
+        MatchEnd::CutShort { .. } => ShipFate::Unknown,
+    };
     let mut ship_results: Vec<ShipResult> = ships
         .iter()
         .map(|(name, taken_in, haul, tally, inactive, _)| {
@@ -279,7 +308,7 @@ fn end_match(
                 Some(ShipInactive::Destroyed { .. }) => ShipFate::Destroyed {
                     by: tally.destroyed_by.clone(),
                 },
-                Some(ShipInactive::Aboard) | None => ShipFate::Stranded,
+                Some(ShipInactive::Aboard) | None => fate_in_play.clone(),
             };
             ShipResult {
                 name: name.to_string(),

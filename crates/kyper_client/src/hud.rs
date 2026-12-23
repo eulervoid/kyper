@@ -1318,7 +1318,7 @@ fn update_hud(
     let left = |until: u64, total: u32| (secs(until) * TICK_HZ / total.max(1) as f64) as f32;
     let clock = running.map_or_else(
         || "--:--".to_string(),
-        |running| ui::clock(secs(running.end_tick)),
+        |running| ui::clock(secs(running.end_tick())),
     );
     let hud_state = |local: Entity| -> Option<HudState> {
         let (position, hold, clamp, haul, charge, beam, inactive) = ships.get(local).ok()?;

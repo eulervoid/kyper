@@ -1233,7 +1233,7 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
             }
             continue;
         }
-        if f.first() == Some(&"V") && f.len() == 7 {
+        if f.first() == Some(&"V") && f.len() == 8 {
             interest.insert(f[1].parse::<u64>().unwrap_or(0), f[2..].join(" "));
             continue;
         }

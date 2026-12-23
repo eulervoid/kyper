@@ -8,6 +8,8 @@
 //! - Shots taken over by the server's copy aren't despawned by a rollback (the replay's copy
 //!   couldn't be matched again); they are hidden until the replay fires them again.
 //! - Shots the server never fired are dropped once its replication has passed their fire tick.
+//! - A shot fired here whose server's copy is already here is a `DuplicateShot`, dropped before
+//!   it moves.
 //!
 //! A shot is fired once per rollback replay that reaches its fire tick, so `Add<Projectile>`
 //! fires more than once for the same shot. `Projectile::shooter` and `Projectile::fired_tick`
@@ -37,6 +39,8 @@ fn shot_hash(shot: &Projectile, shooter_on_server: Entity) -> u64 {
 }
 
 /// Server: shots are predicted everywhere and matched with the clients' pre-spawned copies.
+/// The game has both lightyear plugins, so this must not run while it is a client: it would
+/// overwrite the hash `prespawn_shot` gives the shot with one no server's copy has.
 pub(crate) fn replicate_shot(
     trigger: On<Add<Projectile>>,
     shots: Query<&Projectile>,
@@ -66,7 +70,26 @@ pub(crate) fn client_plugin(app: &mut App) {
                 drop_unfired_shots.after(PredictionSystems::Rollback),
             )
                 .run_if(not(is_authoritative)),
+        )
+        // Shots are fired in the sets before, and move and hit in `Projectiles`.
+        .add_systems(
+            FixedUpdate,
+            drop_duplicate_shots
+                .after(SimSet::Beams)
+                .before(SimSet::Projectiles),
         );
+}
+
+/// A shot fired here that isn't needed, because the server's copy is already here or can't
+/// come. `Add<Projectile>` observers run in no fixed order and insert into the shot, so
+/// `prespawn_shot` can't despawn it itself; `drop_duplicate_shots` does, on the same tick.
+#[derive(Component, Debug)]
+struct DuplicateShot;
+
+fn drop_duplicate_shots(shots: Query<Entity, With<DuplicateShot>>, mut commands: Commands) {
+    for shot in &shots {
+        commands.entity(shot).despawn();
+    }
 }
 
 /// Why a client hides a shot (with lightyear's `PredictionDisable`) instead of despawning it.
@@ -136,16 +159,20 @@ fn prespawn_shot(
                     .insert((*position, *rotation, *velocity));
             }
             unhide(&mut commands, copy);
-            commands.entity(entity).despawn();
+            commands.entity(entity).insert(DuplicateShot);
         }
-        (Some(_), _) => commands.entity(entity).despawn(),
+        (Some(_), _) => {
+            commands.entity(entity).insert(DuplicateShot);
+        }
         (None, Some(&shooter_on_server)) => {
             commands
                 .entity(entity)
                 .insert(PreSpawned::new(shot_hash(shot, shooter_on_server)));
         }
         // A shooter the server doesn't know can't have a server copy to match.
-        (None, None) => commands.entity(entity).despawn(),
+        (None, None) => {
+            commands.entity(entity).insert(DuplicateShot);
+        }
     }
 }
 
@@ -229,5 +256,47 @@ fn drop_unfired_shots(
         if Tick(shot.fired_tick as u32) - confirmed < 0 {
             commands.entity(entity).despawn();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Component)]
+    struct Looks;
+
+    #[test]
+    fn a_duplicate_shot_outlives_its_observers_and_is_dropped() {
+        let mut app = App::new();
+        app.insert_resource(SimRole::Client)
+            .init_resource::<ServerEntityMap>()
+            .add_observer(prespawn_shot)
+            .add_systems(Update, drop_duplicate_shots);
+        // Observers run in no fixed order: with this many, some run after `prespawn_shot`.
+        for _ in 0..16 {
+            app.add_observer(|add: On<Add<Projectile>>, mut commands: Commands| {
+                commands.entity(add.entity).insert(Looks);
+            });
+        }
+        let shooter = app.world_mut().spawn_empty().id();
+        let shot = || Projectile {
+            shooter,
+            fired_tick: 10,
+            expires_tick: 74,
+            kind: ProjectileKind::Bolt,
+            payload: Payload::Impact {
+                damage: 1.0,
+                impulse: 0.0,
+            },
+        };
+        let server_copy = app.world_mut().spawn((shot(), Remote)).id();
+
+        let duplicate = app.world_mut().spawn(shot()).id();
+        assert!(app.world().entity(duplicate).contains::<Looks>());
+        app.update();
+
+        assert!(app.world().get_entity(duplicate).is_err());
+        assert!(app.world().get_entity(server_copy).is_ok());
     }
 }

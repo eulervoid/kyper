@@ -51,8 +51,9 @@ struct CrumbledRock {
     area: f32,
 }
 
-/// Bigger rocks split in two instead. Shown later in the frame, once it is known whether the
-/// match goes on: its end and leaving a server despawn all rocks too.
+/// Bigger rocks split in two instead. Shown later in the frame: the match's end and leaving a
+/// server despawn all rocks too, but by then the match has ended or the ships are gone as well,
+/// so no view sees the spot.
 fn note_crumbled_rock(
     trigger: On<Despawn<Asteroid>>,
     rocks: Query<(&AsteroidShape, &Position, &Rotation, &LinearVelocity)>,

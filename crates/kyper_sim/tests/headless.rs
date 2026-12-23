@@ -10543,7 +10543,7 @@ fn turn_round(app: &mut App, rock: Entity) {
         .world_mut()
         .get_mut::<avian2d::prelude::Rotation>(rock)
         .unwrap();
-    *rotation = *rotation * avian2d::prelude::Rotation::PI;
+    *rotation *= avian2d::prelude::Rotation::PI;
 }
 
 fn own_rig_rock(app: &App, ai: Entity) -> Option<Entity> {

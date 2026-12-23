@@ -119,6 +119,8 @@ fn main() {
     })
     .insert_resource(settings)
     .insert_resource(guard_config())
+    // Like in a local match (see the client's `debug` module).
+    .insert_resource(CollisionAssistConfig::from_env())
     .add_systems(Startup, move |mut commands: Commands| {
         kyper_net::server::start_server(
             &mut commands,

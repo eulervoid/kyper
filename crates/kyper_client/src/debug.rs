@@ -82,6 +82,9 @@
 //! first local ship, a row for each: the next one along every 0.15 s, so one screenshot shows a
 //! burst at every age (`nest`, `canister`, `mining_rig`, `probe`, `decoy`, `guard_probe`,
 //! `guard_scout`; local matches only).
+//! `KYPER_COLLISION_ASSIST=on|off` sets whether players' ships brake by themselves before
+//! obstacles (local matches and `KYPER_HOST`, also `kyper_server`; on a joined server, its
+//! setting counts). The tuning panel switches it during a local match.
 //! `KYPER_NOTICES=1` keeps the longest notices showing in every view's notice area, and
 //! the longest salvage and canister prompts in its prompt slot, to check that nothing in
 //! the HUD draws over anything else.
@@ -172,6 +175,7 @@ pub fn plugin(app: &mut App) {
             ),
         }
     }
+    app.insert_resource(CollisionAssistConfig::from_env());
     if std::env::var_os("KYPER_RENDER_STATS").is_some() {
         app.add_plugins((
             bevy::diagnostic::FrameTimeDiagnosticsPlugin::default(),

@@ -269,6 +269,8 @@ impl Plugin for ProtocolPlugin {
         app.component::<Ship>().replicate();
         // Fixed for a ship's life; each side builds the stats and physics from it.
         app.component::<Fitting>().replicate();
+        // The server's switch, for players' ships: every side brakes the same ones.
+        app.component::<CollisionAssist>().replicate();
         app.component::<Asteroid>().replicate();
         app.component::<AsteroidShape>().replicate();
 

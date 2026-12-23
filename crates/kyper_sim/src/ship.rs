@@ -636,7 +636,7 @@ pub(crate) fn fly_ships(
                 let ship = AssistedShip {
                     collider,
                     position: forces.position(),
-                    rotation: Rot2::from(forces.rotation()),
+                    rotation: forces.rotation(),
                     velocity: v,
                     acceleration: thrust * full_accel + boost_accel + brake_accel,
                     full_brake,

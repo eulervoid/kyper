@@ -96,6 +96,21 @@ def _solids(shape):
     return [] if shape is None else [solid for solid in shape.solids() if solid.volume > 500]
 
 
+def _overlap(shape, area):
+    """`shape & area`, with its solids in the same order in every build: `&` returns them in
+    the order of their memory addresses."""
+    overlap = shape & area
+    if overlap is None or len(overlap.solids()) < 2:
+        return overlap
+
+    def position(solid):
+        # Rounded, so that noise doesn't decide between solids level with each other.
+        centre = solid.center()
+        return (round(centre.X, 3), round(centre.Y, 3), round(centre.Z, 3))
+
+    return Compound(sorted(overlap.solids(), key=position))
+
+
 def _near(box, other):
     return box.min.X < other.max.X and box.max.X > other.min.X and box.min.Y < other.max.Y and box.max.Y > other.min.Y
 
@@ -150,7 +165,7 @@ class _Damage:
         bounds = area.bounding_box()
         for solid in solids:
             if _near(solid.bounding_box(), bounds):
-                inside += _solids(solid & area)
+                inside += _solids(_overlap(solid, area))
                 outside += _solids(solid - area)
             else:
                 outside.append(solid)
@@ -174,7 +189,7 @@ def _section(built, keep_front):
                 # Every beam snapped somewhere else.
                 snapped = WRECK_BREAK_Y + (shape.center().X * 0.2 if keep_front else shape.center().X * -0.1)
                 half = Pos(0, snapped + (2000 if keep_front else -2000), 0) * Box(9000, 4000, 9000)
-                shape = shape & half
+                shape = _overlap(shape, half)
             pieces += [(solid, _material_of(child), child.label) for solid in _solids(shape)]
     return pieces
 
@@ -385,7 +400,7 @@ def _wing_panel(torn_to=None, missing=(), cracked=(), sooty=()):
     rail = 38
     sheet = middle * Pos(0, 0, -24) * Box(PANEL_LENGTH - 10, chord - 10, 24, align=MIN_Z)
     frame = middle * Pos(0, 0, -34) * (Box(PANEL_LENGTH, chord, 60, align=MIN_Z) - Box(PANEL_LENGTH - 2 * rail, chord - 2 * rail, 60, align=MIN_Z))
-    pieces = [paint(sheet & left, style.PANEL, "panel_sheet"), paint(frame & left, style.PLATE, "panel_frame")]
+    pieces = [paint(_overlap(sheet, left), style.PANEL, "panel_sheet"), paint(_overlap(frame, left), style.PLATE, "panel_frame")]
     columns, rows = PANEL_CELLS
     gap = 14
     length = (PANEL_LENGTH - 2 * rail - gap * (columns + 1)) / columns
@@ -400,7 +415,7 @@ def _wing_panel(torn_to=None, missing=(), cracked=(), sooty=()):
             whole = (cell & left).volume > cell.volume * 0.999
             if (column, row) in missing:
                 # The bare bed it was glued to, and its two contacts.
-                pieces.append(paint((at * Box(length, width, 3, align=MIN_Z)) & left, style.DARK, "cell_bed"))
+                pieces.append(paint(_overlap(at * Box(length, width, 3, align=MIN_Z), left), style.DARK, "cell_bed"))
                 if whole:
                     pieces += [paint(at * Pos(0, side * width / 4, 3) * Box(length, 8, 4, align=MIN_Z), style.COPPER, "contact") for side in (-1, 1)]
             elif (column, row) in cracked:
@@ -412,7 +427,7 @@ def _wing_panel(torn_to=None, missing=(), cracked=(), sooty=()):
                 pieces.append(paint(at * Pos(0, 0, 6) * Rot(7, 0, 0) * lifted, style.BLEACHED_GLASS, "shard"))
             else:
                 material = style.SOOT if (column, row) in sooty else style.SOLAR_CELL
-                kept = cell if whole else cell & left
+                kept = cell if whole else _overlap(cell, left)
                 if kept.volume > cell.volume * 0.1:
                     pieces.append(paint(kept, material, "cell"))
     return pieces

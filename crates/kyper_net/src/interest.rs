@@ -9,6 +9,10 @@
 //! anything still in sight [`LINGER_TICKS`] ago. Rocks, derelicts, crystals, transports and fog
 //! clouds are always visible and always sent.
 //!
+//! Lights shine past what hides their owner: something whose light falls where one of the
+//! client's ships sees it is sent, so the client can draw that light. It doesn't draw the
+//! owner (§7.4).
+//!
 //! A client's own probes and decoys are always sent: the player follows them wherever they
 //! go.
 //!
@@ -41,6 +45,9 @@ pub const INTEREST_MARGIN: f32 = 12.0;
 /// How long (ticks) things stay sent after they were last perceived, so they don't despawn
 /// and respawn on the client at the edge of sight.
 pub const LINGER_TICKS: u64 = 64;
+/// How often (ticks) each light out of sight is checked for showing: it takes many rays.
+/// Well within [`LINGER_TICKS`], so a light that shows stays sent.
+const LIGHT_CHECK_TICKS: u64 = 4;
 
 /// How far (m) a hunting seeker's whine carries. The client's mix plays it this far; the
 /// sim makes no noise of it, so it has no `NoiseKind`.
@@ -88,6 +95,8 @@ pub struct InterestStats {
     pub popped_in: u32,
     /// Sent while out of sight because it was heard.
     pub heard: u32,
+    /// Sent while out of sight because its light showed.
+    pub lit: u32,
     /// Hidden again after lingering.
     pub hidden: u32,
 }
@@ -112,6 +121,8 @@ enum Perceived {
     /// Close enough that it may come into sight any moment, or tied to a perceived body
     /// by a beam.
     Nearby,
+    /// Out of sight, but its light falls where one of the client's ships sees it.
+    LightShows,
     /// Out of sight, but making a sound one of its ships hears.
     Audible,
 }
@@ -193,8 +204,14 @@ fn update_interest(
     tick: Res<SimTick>,
     light: Res<LightConfig>,
     mut links: Query<(Entity, &mut Interest), With<ClientVisibility>>,
-    own_ships: Query<(Entity, &ControlledBy, &Position, &Sight), With<Ship>>,
+    surroundings: Surroundings,
+    own_ships: Query<(Entity, &ControlledBy, &Position, &Sight, &Optics), With<Ship>>,
     observables: Query<(Entity, Noise), (With<Observable>, With<Replicate>)>,
+    // Not mines: the client draws their warning light itself, with the mine.
+    lights: Query<
+        (Entity, &Position, &LightSource),
+        (With<Observable>, With<Replicate>, Without<Mine>),
+    >,
     probes: Query<(Entity, &Probe), With<Replicate>>,
     decoys: Query<(Entity, &Decoy), With<Replicate>>,
     shots: Query<(Entity, &Projectile), With<Replicate>>,
@@ -206,7 +223,12 @@ fn update_interest(
         let ships: Vec<(Entity, Vec2, &Sight)> = own_ships
             .iter()
             .filter(|(_, controlled_by, ..)| controlled_by.owner == link)
-            .map(|(ship, _, position, sight)| (ship, position.0, sight))
+            .map(|(ship, _, position, sight, _)| (ship, position.0, sight))
+            .collect();
+        let eyes: Vec<(Vec2, f32)> = own_ships
+            .iter()
+            .filter(|(_, controlled_by, ..)| controlled_by.owner == link)
+            .map(|(_, _, position, _, optics)| (position.0, optics.range))
             .collect();
 
         let mut perceived: EntityHashMap<Perceived> = in_sight(&ships)
@@ -223,6 +245,17 @@ fn update_interest(
                 perceived.entry(entity).or_insert(Perceived::Nearby);
             } else if noise.hearing_range().is_some_and(|range| distance <= range) {
                 perceived.entry(entity).or_insert(Perceived::Audible);
+            }
+        }
+        for (entity, position, light) in &lights {
+            let due = (tick.0 + u64::from(entity.index_u32())).is_multiple_of(LIGHT_CHECK_TICKS);
+            if due
+                && !perceived.contains_key(&entity)
+                && eyes
+                    .iter()
+                    .any(|&(eye, range)| surroundings.light_shows(light, position.0, eye, range))
+            {
+                perceived.insert(entity, Perceived::LightShows);
             }
         }
         let own = probes
@@ -264,6 +297,7 @@ fn update_interest(
                         match reason {
                             Perceived::InSight => interest.stats.popped_in += 1,
                             Perceived::Nearby => interest.stats.sent_early += 1,
+                            Perceived::LightShows => interest.stats.lit += 1,
                             Perceived::Audible => interest.stats.heard += 1,
                         }
                     }

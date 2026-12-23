@@ -176,6 +176,25 @@ impl Surroundings<'_, '_> {
             .concealment(cover, self.fog_between(observer, target))
     }
 
+    /// Whether an observer at `observer` sees any of the light `light` at `origin` casts, the
+    /// lamp itself in its line of sight or not: one of its lit spots within `range` (m) that
+    /// nothing hides from either of them. The light is then to be seen, not its owner
+    /// (PLAN §7.3).
+    pub fn light_shows(
+        &self,
+        light: &LightSource,
+        origin: Vec2,
+        observer: Vec2,
+        range: f32,
+    ) -> bool {
+        let filter = SpatialQueryFilter::default();
+        light.lit_spots(origin).any(|spot| {
+            observer.distance_squared(spot) <= range * range
+                && !self.blocked(observer, spot, &filter)
+                && !self.blocked(origin, spot, &filter)
+        })
+    }
+
     /// Whether a body's cross-section that `filter` lets through blocks the line from
     /// `from` to `to`.
     pub fn blocked(&self, from: Vec2, to: Vec2, filter: &SpatialQueryFilter) -> bool {

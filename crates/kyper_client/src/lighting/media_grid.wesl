@@ -1,7 +1,7 @@
 // The media grid (see `media_grid.rs`): per view, the light reaching each texel of a grid
 // around its camera, at a few heights, for the media to read. One dispatch per view, after
 // its shadow passes: z = a height layer, the last z the sight layer.
-import super::slice_visibility::{lamp_clarity, lamp_clear, lamp_spill, in_sight};
+import super::slice_visibility::{lamp_shown, lamp_clear, lamp_spill, in_sight};
 import super::fog_shade::{fog_transmittance, star_through_fog};
 
 /// `GpuMediaGridView` in `media_grid.rs`.
@@ -99,8 +99,8 @@ var<workgroup> tile_lamps: array<u32, MAX_TILE_LAMPS>;
 var<workgroup> tile_lamp_count: atomic<u32>;
 
 /// The lamps' light at `point`, in their colours: each as bright as Bevy lights a surface
-/// facing it, blocked by the cross-sections as the sim blocks it, as faint as the view draws
-/// its owner, and dimmed by the fog it crosses.
+/// facing it, blocked by the cross-sections as the sim blocks it, as much of it as the view
+/// draws (`lamp_shown`), and dimmed by the fog it crosses.
 fn lamps_light(point: vec3<f32>, tile_lamp_total: u32) -> vec3<f32> {
     var total = vec3(0.0);
     for (var i = 0u; i < tile_lamp_total; i++) {
@@ -120,7 +120,7 @@ fn lamps_light(point: vec3<f32>, tile_lamp_total: u32) -> vec3<f32> {
         let lit_distance_squared =
             max(distance_squared + lamp.softening * lamp.softening, near * near);
         let brightness = distance_attenuation(lit_distance_squared, lamp.range) * cone * cone
-            * lamp_clarity(lamp.light_id, grid.view_index);
+            * lamp_shown(lamp.light_id, grid.view_index, point.xy, vec3(0.0), 0u);
         if brightness < 1e-4 {
             continue;
         }

@@ -555,15 +555,15 @@ fn tally_interest(links: Query<(&RemoteId, &Interest)>, mut tally: ResMut<Intere
     }
 }
 
-/// `V <peer> <sent early> <popped in> <heard> <hidden>` per client when the server exits.
+/// `V <peer> <sent early> <popped in> <heard> <lit> <hidden>` per client when the server exits.
 fn report_interest_on_exit(mut exit: MessageReader<AppExit>, tally: Res<InterestTally>) {
     if exit.read().last().is_none() {
         return;
     }
     for (peer, stats) in &tally.0 {
         println!(
-            "V {peer} {} {} {} {}",
-            stats.sent_early, stats.popped_in, stats.heard, stats.hidden
+            "V {peer} {} {} {} {} {}",
+            stats.sent_early, stats.popped_in, stats.heard, stats.lit, stats.hidden
         );
     }
 }
@@ -1061,7 +1061,7 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
     let mut ghost_hits: HashMap<String, Vec<((u64, u64), u64)>> = HashMap::new();
     // Peer -> bytes the server handed to its link.
     let mut sent_bytes: HashMap<u64, u64> = HashMap::new();
-    // Peer -> interest management stats: "<sent early> <popped in> <heard> <hidden>".
+    // Peer -> interest management stats: "<sent early> <popped in> <heard> <lit> <hidden>".
     let mut interest: HashMap<u64, String> = HashMap::new();
     // (peer, replicon channel) -> (messages, bytes).
     let mut message_traffic: HashMap<(u64, String), (u64, u64)> = HashMap::new();
@@ -1229,7 +1229,7 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
             }
             continue;
         }
-        if f.first() == Some(&"V") && f.len() == 6 {
+        if f.first() == Some(&"V") && f.len() == 7 {
             interest.insert(f[1].parse::<u64>().unwrap_or(0), f[2..].join(" "));
             continue;
         }
@@ -1338,11 +1338,11 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
     interest.sort();
     for (peer, stats) in interest {
         let name = peer_names.get(&peer).cloned().unwrap_or(peer.to_string());
-        let [early, popped, heard, hidden] = stats.split(' ').collect::<Vec<_>>()[..] else {
+        let [early, popped, heard, lit, hidden] = stats.split(' ').collect::<Vec<_>>()[..] else {
             continue;
         };
         println!(
-            "interest for {name}: shown {early} times early, {popped} only in sight, {heard} heard; hidden {hidden} times"
+            "interest for {name}: shown {early} times early, {popped} only in sight, {heard} heard, {lit} for their light; hidden {hidden} times"
         );
     }
     report_contacts(&own_peer, &server_contacts, &client_contacts);

@@ -21,7 +21,7 @@ use bevy::{
 
 use super::slice_rows::{
     ExtractedSliceLamp, GpuLampSlice, GpuSectionPart, GpuSliceLamps, GpuSliceView, LAMP_DIRECTIONS,
-    MAX_LAMPS, NO_ROW, SIGHT_DIRECTIONS, SIGHT_RANGE, SliceFrame, lamp_row, sight_row,
+    LampShows, MAX_LAMPS, NO_ROW, SIGHT_DIRECTIONS, SIGHT_RANGE, SliceFrame, lamp_row, sight_row,
 };
 use super::{OcclusionLooks, SceneBuffers};
 use crate::camera::MAX_VIEWS;
@@ -156,6 +156,10 @@ fn write_slice_rows_buffers(
             row: lamp_row(index),
             faintness: lamp.faintness,
             softening: lamp.softening,
+            shows_in_sight: match lamp.shows {
+                LampShows::WithOwner => 0,
+                LampShows::InSight => 1,
+            },
         };
         jobs.push(GpuRowJob {
             origin: lamp.position.truncate(),

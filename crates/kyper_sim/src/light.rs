@@ -371,7 +371,36 @@ impl LightSource {
         cone.lamp.intensity = CONE_REACH_MARGIN * Self::FULL_BRIGHTNESS / at_range.max(1e-9);
         Some(cone)
     }
+
+    /// Spots this light at `origin` lights when nothing is in the way, spread over its pool
+    /// and its cone, to tell whether an observer sees any of it
+    /// ([`Surroundings::light_shows`]).
+    pub(crate) fn lit_spots(&self, origin: Vec2) -> impl Iterator<Item = Vec2> {
+        let light = *self;
+        let pool = (0..LIT_POOL_SPOTS).map(move |index| {
+            let angle = std::f32::consts::TAU * index as f32 / LIT_POOL_SPOTS as f32;
+            Vec2::from_angle(angle) * light.pool_radius
+        });
+        let cone = LIT_CONE_ANGLES.into_iter().flat_map(move |angle| {
+            let direction =
+                Vec2::from_angle(angle * light.cone_half_angle).rotate(light.cone_direction);
+            LIT_CONE_DISTANCES
+                .into_iter()
+                .map(move |distance| direction * distance * light.cone_range)
+        });
+        pool.chain(cone)
+            .map(move |offset| origin + offset)
+            .filter(move |&spot| light.brightness_at(origin, spot) > LIT_SPOT_BRIGHTNESS)
+    }
 }
+
+/// How many spots of a pool [`LightSource::lit_spots`] takes, around its rim.
+const LIT_POOL_SPOTS: usize = 6;
+/// Where in a cone they lie: shares of its half angle and of its range.
+const LIT_CONE_ANGLES: [f32; 5] = [-1.0, -0.5, 0.0, 0.5, 1.0];
+const LIT_CONE_DISTANCES: [f32; 6] = [0.15, 0.35, 0.6, 0.85, 1.1, 1.4];
+/// Spots dimmer than this are left out: hardly anything to see.
+const LIT_SPOT_BRIGHTNESS: f32 = 0.05 * LightSource::FULL_BRIGHTNESS;
 
 /// A light that shines from a point in the plane, as the client's Bevy point lights do
 /// (PLAN §7.4): inverse square, softened near its source (`1 / (d² + softening²)`), and

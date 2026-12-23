@@ -55,7 +55,8 @@
 //! at a spot away from the spawn area (local matches only). The client logs where the fog
 //! clouds lie. `KYPER_DRIFTER=<x>,<y>,<vx>,<vy>` adds an unpiloted ship there that flies at
 //! that velocity (m/s) for the whole match, to watch a ship cross shadows, fog and the
-//! glimpse band in a screenshot sequence (local matches only). Screenshot runs log where the
+//! glimpse band in a screenshot sequence (local matches only); `<x>,<y>,<vx>,<vy>,<aim x>,<aim y>`
+//! has its lights on, the headlight pointing that way. Screenshot runs log where the
 //! biggest rocks, the derelicts, the mines, the veins and the extraction zones lie, to put the ship next to one. `KYPER_RIG=1` then sets a
 //! drilling mining rig on the vein nearest the first local ship, once, to look at one (local
 //! matches only; screenshot runs can't aim one). `KYPER_CAMERA_HEIGHT=<m>` sets the
@@ -289,11 +290,22 @@ fn spawn_drifter(mut commands: Commands, config: Res<ShipConfig>) {
         .split(',')
         .filter_map(|number| number.trim().parse().ok())
         .collect();
-    let [x, y, vx, vy] = numbers[..] else {
-        warn!("KYPER_DRIFTER: {value:?} is no x,y,vx,vy");
-        return;
+    let (x, y, vx, vy, lit_aim) = match numbers[..] {
+        [x, y, vx, vy] => (x, y, vx, vy, None),
+        [x, y, vx, vy, aim_x, aim_y] => (x, y, vx, vy, Some(Vec2::new(aim_x, aim_y))),
+        _ => {
+            warn!("KYPER_DRIFTER: {value:?} is no x,y,vx,vy or x,y,vx,vy,aim x,aim y");
+            return;
+        }
     };
     let ship = spawn_ship(&mut commands, &config, Vec2::new(x, y));
+    if let Some(aim) = lit_aim {
+        commands.entity(ship).insert(ShipInput {
+            aim,
+            lights: true,
+            ..default()
+        });
+    }
     commands.entity(ship).insert(Drifter(Vec2::new(vx, vy)));
     info!("KYPER_DRIFTER: a ship flies from ({x}, {y}) at ({vx}, {vy}) m/s");
 }

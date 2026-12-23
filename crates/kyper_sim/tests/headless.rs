@@ -3888,6 +3888,45 @@ fn a_ship_out_of_line_of_sight_is_never_glimpsed() {
     assert_eq!(clarity(&app, a, b), 0.0, "farther, still behind the rock");
 }
 
+/// A headlight shining out from behind a rock is to be seen, but its ship stays hidden.
+#[test]
+fn a_headlight_shows_past_a_rock_without_its_ship() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut app = empty_app();
+    // Big enough to hide the ship's pool and, pointed at it, the whole headlight.
+    spawn_test_asteroid(&mut app, Vec2::ZERO, 12.0);
+    let a = spawn_test_ship(&mut app, Vec2::new(-30.0, 0.0));
+    let b = spawn_test_ship(&mut app, Vec2::new(15.0, 0.0));
+    let light_shows = |app: &mut App| {
+        app.world_mut()
+            .run_system_once(
+                move |surroundings: Surroundings,
+                      positions: Query<&avian2d::prelude::Position>,
+                      lights: Query<&LightSource>| {
+                    let [observer, origin] = [a, b].map(|ship| positions.get(ship).unwrap().0);
+                    surroundings.light_shows(lights.get(b).unwrap(), origin, observer, 100.0)
+                },
+            )
+            .unwrap()
+    };
+    let shine = |app: &mut App, aim: Vec2| {
+        app.world_mut().entity_mut(b).insert(ShipInput {
+            aim,
+            lights: true,
+            ..default()
+        });
+        // The turret takes a moment to turn.
+        for _ in 0..128 {
+            app.update();
+        }
+    };
+    shine(&mut app, Vec2::Y);
+    assert!(light_shows(&mut app), "shining out from behind the rock");
+    assert_eq!(clarity(&app, a, b), 0.0, "the ship itself stays hidden");
+    shine(&mut app, Vec2::NEG_X);
+    assert!(!light_shows(&mut app), "shining at the rock");
+}
+
 fn contacts(app: &App, observer: Entity) -> Vec<kyper_sim::light::Contact> {
     app.world().get::<Sight>(observer).unwrap().contacts.clone()
 }

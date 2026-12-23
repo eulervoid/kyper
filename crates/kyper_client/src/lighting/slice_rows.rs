@@ -74,6 +74,19 @@ pub(super) fn plugin(app: &mut App) {
 pub struct PlaneLamp {
     /// `kyper_sim::Lamp::softening` (m).
     pub softening: f32,
+    pub shows: LampShows,
+}
+
+/// Where a view that doesn't draw a lamp's owner still draws its light.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LampShows {
+    /// Nowhere: the light is as faint as its owner is drawn, so a glow never tells of a
+    /// hidden ship.
+    #[default]
+    WithOwner,
+    /// Wherever the view's ship sees what it lights: a headlight shines out from behind a
+    /// rock that hides its ship.
+    InSight,
 }
 
 /// A lamp as the rows and the media grid see it, in the render world.
@@ -91,6 +104,7 @@ pub struct ExtractedSliceLamp {
     pub(super) cone: Option<ExtractedCone>,
     /// Per view, a byte of how faint its owner is drawn (`DrawnClarity::mesh_tag`).
     pub(super) faintness: u32,
+    pub(super) shows: LampShows,
     /// The views that draw it: only they get its light.
     pub(super) layers: RenderLayers,
 }
@@ -162,6 +176,7 @@ impl ExtractComponent<RenderApp> for PlaneLamp {
             cone,
             // The upper half carries an occluder id, never a lamp's (`occluder_id`).
             faintness: tag.map_or(0, |tag| tag.value & 0xffff),
+            shows: lamp.shows,
             layers: layers.cloned().unwrap_or_default(),
         })
     }
@@ -201,6 +216,8 @@ pub(super) struct GpuLampSlice {
     pub(super) row: u32,
     pub(super) faintness: u32,
     pub(super) softening: f32,
+    /// 1 for [`LampShows::InSight`], else 0.
+    pub(super) shows_in_sight: u32,
 }
 
 impl GpuLampSlice {
@@ -208,6 +225,7 @@ impl GpuLampSlice {
         row: NO_ROW,
         faintness: 0,
         softening: 0.0,
+        shows_in_sight: 0,
     };
 }
 

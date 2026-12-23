@@ -21,6 +21,9 @@ struct LampSlice {
     faintness: u32,
     /// `PlaneLamp::softening` (m).
     softening: f32,
+    /// 1 if a view that doesn't draw its owner draws its light where the view's ship sees
+    /// it, 0 if nowhere (`LampShows`).
+    shows_in_sight: u32,
 }
 
 /// `GpuOcclusionLooks` in `slice_rows.rs`: how things out of sight look (`OcclusionLooks`).
@@ -131,11 +134,16 @@ fn out_of_sight(color: vec3<f32>) -> vec3<f32> {
 /// Whether the view's ship sees `point` (1) or not (0): no cross-section lies between them
 /// (the sim's line of sight). Everything is in sight without a ship to see from.
 fn in_sight(view_index: u32, point: vec2<f32>) -> f32 {
+    return in_sight_past(view_index, point, 0u);
+}
+
+/// As `in_sight`, but the body with occluder id `own` hides nothing (0 for none).
+fn in_sight_past(view_index: u32, point: vec2<f32>, own: u32) -> f32 {
     let sight = slice_lamps.views[view_index];
     if sight.sight_row == NO_ROW {
         return 1.0;
     }
-    return clear_along(sight.sight_row, SIGHT_DIRECTIONS, point - sight.sight_origin, 0u);
+    return clear_along(sight.sight_row, SIGHT_DIRECTIONS, point - sight.sight_origin, own);
 }
 
 /// Taps across a lamp's penumbra, from one side to the other.
@@ -150,7 +158,29 @@ fn lamp_row(light_id: u32) -> u32 {
     return slice_lamps.lamps[light_id].row;
 }
 
-/// How clearly the view draws the owner of lamp `light_id` (0..1): its light is as faint.
+/// How much of lamp `light_id`'s light the view draws at `point` (0..1): as clearly as it
+/// draws the lamp's owner, or, for lights that show on their own (`LampShows`), all of it
+/// where the view's ship sees the point. A point on a body (`own`, its occluder id, 0 for
+/// none) is seen if its surface, with `normal`, faces the ship: the body's own cross-section
+/// would hide all of it.
+fn lamp_shown(light_id: u32, view_index: u32, point: vec2<f32>, normal: vec3<f32>, own: u32) -> f32 {
+    let clarity = lamp_clarity(light_id, view_index);
+    if clarity >= 1.0 || slice_lamps.lamps[light_id].shows_in_sight == 0u {
+        return clarity;
+    }
+    var seen = in_sight_past(view_index, point, own);
+    if own != 0u && slice_lamps.views[view_index].sight_row != NO_ROW {
+        let towards = slice_lamps.views[view_index].sight_origin - point;
+        let facing = dot(normal.xy, towards) / max(length(towards), 1e-3);
+        seen *= smoothstep(0.0, FACING_SOFTNESS, facing);
+    }
+    return max(clarity, seen);
+}
+
+/// How far (as a cosine) a surface turns towards the view's ship until the ship sees it fully.
+const FACING_SOFTNESS: f32 = 0.3;
+
+/// How clearly the view draws the owner of lamp `light_id` (0..1).
 fn lamp_clarity(light_id: u32, view_index: u32) -> f32 {
     if lamp_row(light_id) == NO_ROW {
         return 1.0;

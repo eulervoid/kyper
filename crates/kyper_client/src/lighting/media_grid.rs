@@ -588,6 +588,7 @@ fn fill_media_grid(
 mod tests {
     use super::*;
     use crate::camera::PlayerView;
+    use crate::lighting::slice_rows::LampShows;
 
     #[test]
     fn fog_clouds_pack_their_blobs_in_order() {
@@ -616,6 +617,7 @@ mod tests {
             softening: 0.5,
             cone: None,
             faintness: 0,
+            shows: LampShows::WithOwner,
             layers,
         };
         let everywhere = lamp(RenderLayers::default());

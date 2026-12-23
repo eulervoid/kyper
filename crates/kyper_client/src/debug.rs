@@ -100,8 +100,10 @@
 //! their HUD (local matches only).
 //! `KYPER_SHIELD=<share>` sets the local ships' shields to that share of their charge once, half a
 //! second into the match, and holds all others there, so held fire keeps hitting (or breaking) the
-//! same shield. `KYPER_TRANSPORT_AT=<x>,<y>` puts a waiting transport there, to look
-//! at shields being hit and recharged (local matches only).
+//! same shield. `KYPER_TRANSPORT_AT=<x>,<y>` puts a transport there that waits for the local
+//! ship, to look at shields being hit and recharged, or to dock (`KYPER_AIM=0,1
+//! KYPER_HOLD=beam,attach@1.5-1.6` from behind it); `KYPER_TRANSPORT_AT=<x>,<y>,<secs>` has it
+//! warp in after that long (local matches only).
 //! `KYPER_NOTICES=1` keeps the longest notices showing in every view's notice area, and
 //! the longest salvage and canister prompts in its prompt slot, to check that nothing in
 //! the HUD draws over anything else.
@@ -323,9 +325,9 @@ pub fn plugin(app: &mut App) {
             .run_if(|| std::env::var_os("KYPER_DRIFTER").is_some()),
     )
     .add_systems(
-        OnEnter(MatchState::Running),
-        spawn_waiting_transport
-            .after(PlaceWorld)
+        Update,
+        spawn_own_transport
+            .run_if(in_state(MatchState::Running))
             .run_if(is_authoritative)
             .run_if(|| std::env::var_os("KYPER_TRANSPORT_AT").is_some()),
     )
@@ -1215,25 +1217,46 @@ fn hold_shields(
 }
 
 /// `KYPER_TRANSPORT_AT`, see the module docs.
-fn spawn_waiting_transport(
+fn spawn_own_transport(
     mut commands: Commands,
+    mut spawned: Local<bool>,
+    tick: Res<SimTick>,
     config: Res<TransportConfig>,
-    ships: Res<ShipConfig>,
+    arena: Res<kyper_sim::arena::ArenaConfig>,
+    local_ships: Res<LocalShips>,
 ) {
+    let Some(&caller) = local_ships.0.first().filter(|_| !*spawned) else {
+        return;
+    };
+    *spawned = true;
     let value = std::env::var("KYPER_TRANSPORT_AT").unwrap_or_default();
-    let place = value
-        .split_once(',')
-        .and_then(|(x, y)| Some(Vec2::new(x.trim().parse().ok()?, y.trim().parse().ok()?)));
-    let Some(place) = place else {
+    let mut numbers = value.split(',').map(|number| number.trim().parse::<f32>());
+    let (Some(Ok(x)), Some(Ok(y))) = (numbers.next(), numbers.next()) else {
         warn!("KYPER_TRANSPORT_AT: {value:?} is no x,y");
         return;
     };
-    let state = TransportState::Waiting {
-        departs_tick: u64::MAX,
+    let place = Vec2::new(x, y);
+    let (facing, state) = match numbers.next() {
+        Some(Ok(warp_secs)) => {
+            let edge = arena.nearest_edge(place);
+            let lane = Lane {
+                start: place + *edge.outward * arena.distance_to_exit(place, edge.outward),
+                end: place - *edge.outward * config.half_size.y,
+            };
+            let warp_tick = tick.0 + (warp_secs * kyper_sim::TICK_HZ as f32) as u64;
+            (
+                lane.direction(),
+                TransportState::WarpingIn { lane, warp_tick },
+            )
+        }
+        Some(Err(_)) | None => (
+            Vec2::Y,
+            TransportState::Waiting {
+                departs_tick: u64::MAX,
+            },
+        ),
     };
-    // It leaves without a caller in play: an unpiloted ship that never comes to dock.
-    let caller = spawn_ship(&mut commands, &ships, place + Vec2::new(0.0, 60.0));
-    commands.spawn(transport_bundle(&config, caller, place, Vec2::Y, state));
+    commands.spawn(transport_bundle(&config, caller, place, facing, state));
 }
 
 /// `KYPER_BREAKUPS`, see the module docs.

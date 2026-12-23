@@ -4,7 +4,7 @@
     cd tools/cad && uv run python build.py --finishes
 
 Writes the models (`MODELS`: the ships' turrets and modules, the hazards, the Guards, the
-items, sentry, derelicts, transport, canister, mining rig and clamp arms) straight to the
+items, sentry, derelicts, transport and its docking arms, canister, mining rig and clamp arms) straight to the
 client's `assets/models/`. Naming models builds only those. Builds run in parallel. With
 `--render`, Blender renders previews of them into the given directory (see `render.py`).
 `--finishes` builds nothing: it writes the finishes in `style.py` into the exported models.
@@ -35,6 +35,8 @@ MODELS = {
     "wreck": derelicts.wreck,
     "satellite": derelicts.satellite,
     "transport": transport.transport,
+    "docking_upper_arm": transport.docking_upper_arm,
+    "docking_forearm": transport.docking_forearm,
     "canister": canister.canister,
     "rig_base": rig.base,
     "rig_bit": rig.bit,

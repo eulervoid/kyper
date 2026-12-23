@@ -68,8 +68,8 @@ impl Default for DockingConfig {
     fn default() -> Self {
         Self {
             stern_length: 1.5,
-            grip_gap: 1.6,
-            berth_depth: 1.2,
+            grip_gap: 1.2,
+            berth_depth: 2.2,
             reel_speed: 9.0,
             settle_secs: 0.5,
             reel_acceleration: 18.0,
@@ -81,7 +81,7 @@ impl Default for DockingConfig {
             slip_distance: 1.0,
             reel_ticks: 64 * 10,
             grip_ticks: 52,
-            berth_ticks: 72,
+            berth_ticks: 90,
         }
     }
 }

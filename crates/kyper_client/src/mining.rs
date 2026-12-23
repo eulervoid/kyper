@@ -625,17 +625,19 @@ impl ArmAngles {
     }
 }
 
+/// The angle (rad) between the upper arm of a two-part arm and the straight line to what it
+/// reaches for, `distance` (m) away: none with the arm stretched out.
+pub(crate) fn angle_at_shoulder(distance: f32, upper: f32, forearm: f32) -> f32 {
+    let distance = distance.clamp((upper - forearm).abs() + 0.01, upper + forearm - 0.01);
+    ((upper * upper + distance * distance - forearm * forearm) / (2.0 * upper * distance)).acos()
+}
+
 /// The joint angles of a clamp arm with its claw at `grip`: the elbow bends outwards, away
 /// from the bit.
 fn reach_for(shoulder: Vec2, grip: Vec2, side: f32) -> ArmAngles {
     let (upper, fore) = (CLAMP_UPPER_ARM_LENGTH, CLAMP_FOREARM_LENGTH);
-    let to_grip = grip - shoulder;
-    let distance = to_grip
-        .length()
-        .clamp((upper - fore).abs() + 0.01, upper + fore - 0.01);
-    let at_shoulder =
-        ((upper * upper + distance * distance - fore * fore) / (2.0 * upper * distance)).acos();
-    let upper_angle = Vec2::Y.angle_to(to_grip) - side * at_shoulder;
+    let upper_angle = Vec2::Y.angle_to(grip - shoulder)
+        - side * angle_at_shoulder(shoulder.distance(grip), upper, fore);
     let elbow = shoulder + Vec2::from_angle(upper_angle).rotate(Vec2::Y) * upper;
     let fore_angle = Vec2::Y.angle_to(grip - elbow);
     ArmAngles {

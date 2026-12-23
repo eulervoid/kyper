@@ -575,6 +575,31 @@ pub(crate) fn spawn_drill_dust(
     }
 }
 
+/// Dust shaken off where a docking arm closes on a hull at `at`, thrown out along `outward`
+/// (a unit vector).
+pub(crate) fn spawn_docking_dust(
+    commands: &mut Commands,
+    assets: &HitAssets,
+    at: Vec3,
+    outward: Vec2,
+    seed: u32,
+) {
+    for (index, dust) in assets.drill_dust.iter().enumerate() {
+        spawn_dust(
+            commands,
+            assets,
+            dust,
+            Transform::from_translation(at),
+            EffectProperties::default().with_properties([
+                (DIRECTION_PROPERTY.to_string(), outward.into()),
+                (STRENGTH_PROPERTY.to_string(), 1.0.into()),
+            ]),
+            seed.rotate_left(index as u32 * 7),
+            RenderLayers::default(),
+        );
+    }
+}
+
 /// Smoke where a grenade launcher fires: dust like a chip's, blown out of the barrel along
 /// `direction` (a unit vector).
 pub(crate) fn spawn_muzzle_smoke(

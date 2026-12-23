@@ -75,7 +75,7 @@ const DUST_Z: f32 = -0.35;
 
 use crate::{
     LocalShip, LocalShips,
-    camera::{PlayerView, farthest_seen},
+    camera::{MAX_VIEWS, PlayerView, farthest_seen},
     glimpse::{BeamClarity, DrawnClarity},
     guards::{GuardModelAssets, insert_guard_model},
     gun::Barrel,
@@ -755,7 +755,7 @@ fn toggle_reveal_all(keys: Res<ButtonInput<KeyCode>>, mut reveal: ResMut<RevealA
 /// Draw ships, canisters, mines, seekers, sentries, grapplers, scavengers and nests only in
 /// the views that draw them (clarity above 0), children included (`Propagate`), and as
 /// faintly as each view draws them (their `MeshTag`, propagated likewise); hide inactive
-/// ships in every view.
+/// ships in every view, but for those in the arms of a transport, which everyone sees with it.
 fn apply_sight(
     sight: LocalSight,
     mut observables: Query<
@@ -765,19 +765,23 @@ fn apply_sight(
             Option<&mut Propagate<RenderLayers>>,
             Option<&mut Propagate<MeshTag>>,
             Option<&DrawnClarity>,
-            Has<ShipInactive>,
+            Option<&ShipInactive>,
         ),
         With<Observable>,
     >,
     mut commands: Commands,
 ) {
     for (entity, mut visibility, layers, tag, drawn, inactive) in &mut observables {
-        visibility.set_if_neq(if inactive {
+        let in_arms = match inactive {
+            Some(ShipInactive::Aboard) => true,
+            Some(ShipInactive::Destroyed { .. } | ShipInactive::Extracted { .. }) | None => false,
+        };
+        visibility.set_if_neq(if inactive.is_some() && !in_arms {
             Visibility::Hidden
         } else {
             Visibility::Inherited
         });
-        let drawing = Propagate(sight.layers_drawing(entity));
+        let drawing = Propagate(sight.layers_where(|view| in_arms || sight.draws(view, entity)));
         match layers {
             Some(mut layers) => {
                 layers.set_if_neq(drawing);
@@ -786,7 +790,12 @@ fn apply_sight(
                 commands.entity(entity).insert(drawing);
             }
         }
-        let faintness = Propagate(drawn.copied().unwrap_or_default().mesh_tag());
+        let clarity = if in_arms {
+            DrawnClarity([1.0; MAX_VIEWS])
+        } else {
+            drawn.copied().unwrap_or_default()
+        };
+        let faintness = Propagate(clarity.mesh_tag());
         match tag {
             Some(mut tag) => {
                 tag.set_if_neq(faintness);

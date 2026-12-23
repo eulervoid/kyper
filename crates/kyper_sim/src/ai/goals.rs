@@ -23,7 +23,9 @@ use super::hiding::{HidingPlaces, Suspicion, update_suspicions};
 use super::loot::LootSense;
 use super::routes::RouteMap;
 use super::sentries::{KnownSentry, SentryQuery, remember_sentries};
-use super::{AiConfig, AiGoal, AiPilot, FleeReason, GivenUp, Leanings, OwnRig, Progress};
+use super::{
+    AiConfig, AiGoal, AiPilot, FledRival, FleeReason, GivenUp, Leanings, OwnRig, Progress,
+};
 use crate::SimTick;
 use crate::arena::ArenaConfig;
 use crate::asteroid::{Asteroid, AsteroidShape};
@@ -187,6 +189,8 @@ struct Situation<'a> {
     rig: Option<OwnRig>,
     /// What it gave up on for now.
     given_up: &'a [GivenUp],
+    /// The stronger rival it fled lately.
+    fled_rival: Option<FledRival>,
     /// The sentries it knows of.
     sentries: &'a [KnownSentry],
     /// The enemies it saw, lost or heard lately.
@@ -245,6 +249,14 @@ impl Situation<'_> {
             .iter()
             .any(|given_up| given_up.target == target)
     }
+
+    /// Whether `spot` is so close to where the pilot fled a stronger rival lately that it
+    /// would have to flee it there again.
+    fn is_near_fled_rival(&self, world: &GoalWorld, spot: Vec2) -> bool {
+        self.fled_rival.is_some_and(|fled| {
+            fled.position.distance(spot) <= rival_range(self.leanings, &world.config)
+        })
+    }
 }
 
 pub(crate) fn choose_goals(
@@ -289,6 +301,7 @@ pub(crate) fn choose_goals(
         let here = position.0;
         let leanings = config.leanings(pilot.temperament);
         pilot.given_up.retain(|given_up| tick < given_up.until_tick);
+        pilot.fled_rival = pilot.fled_rival.filter(|fled| tick < fled.until_tick);
         remember_sentries(
             &mut pilot.sentries,
             sight,
@@ -369,6 +382,7 @@ pub(crate) fn choose_goals(
             enemy: target_enemy(here, sight, weapon, leanings, &world),
             rig: pilot.rig,
             given_up: &pilot.given_up,
+            fled_rival: pilot.fled_rival,
             sentries: &pilot.sentries,
             suspicions: &pilot.suspicions,
             exposed: tick < exposure.until_tick,
@@ -413,11 +427,43 @@ pub(crate) fn choose_goals(
         if !goal.same_as(pilot.goal) {
             pilot.progress = Progress::new(here, tick);
         }
+        pilot.fled_rival = remember_fled_rival(pilot.fled_rival, goal, sight, &world);
         pilot.goal = goal;
         pilot
             .weave
             .advance(*world.tick, under_charge, config, &mut rng);
     }
+}
+
+/// The rival a pilot keeps away from, now that it chose `goal`: the stronger one it flees,
+/// where it sees it, until it takes it on after all. The Guards don't stay in one place, so
+/// they don't count.
+fn remember_fled_rival(
+    fled: Option<FledRival>,
+    goal: AiGoal,
+    sight: &Sight,
+    world: &GoalWorld,
+) -> Option<FledRival> {
+    if let AiGoal::Flee {
+        threat,
+        reason: FleeReason::Outmatched,
+        ..
+    } = goal
+        && sight.visible.contains(&threat)
+        && let Ok((position, .., None)) = world.ships.get(threat)
+    {
+        return Some(FledRival {
+            rival: threat,
+            position: position.0,
+            until_tick: world.tick.0 + world.config.given_up_ticks as u64,
+        });
+    }
+    fled.filter(|fled| !matches!(goal, AiGoal::Engage { enemy, .. } if enemy == fled.rival))
+}
+
+/// How close (m) a rival has to be for a pilot of these `leanings` to fight or flee it.
+fn rival_range(leanings: &Leanings, config: &AiConfig) -> f32 {
+    config.engage_range * leanings.engage_range
 }
 
 /// The nearest of `candidates` to `here`, with its distance.
@@ -477,7 +523,7 @@ fn target_enemy(
             let reach = match guard {
                 // Nothing to gain from those.
                 Some(_) => world.config.engage_range,
-                None => world.config.engage_range * leanings.engage_range,
+                None => rival_range(leanings, &world.config),
             };
             let distance = p.0.distance(here);
             if distance > reach {
@@ -925,12 +971,15 @@ fn has_looked_at(here: Vec2, point: Vec2, world: &GoalWorld) -> bool {
 
 /// Look for the enemy we fought where we lost it, or, while looking, where a probe pinged a
 /// ship, otherwise where we heard something we can't see since we last thought (unless work is
-/// under way), then in the hiding places around, until time or places run out.
+/// under way, or it comes from around a stronger rival we fled), then in the hiding places
+/// around, until time or places run out.
 fn search(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
     let (tick, config) = (world.tick.0, &world.config);
     let heard = situation
         .heard
-        .filter(|_| !jobs::work_begun(situation))
+        .filter(|noise| {
+            !jobs::work_begun(situation) && !situation.is_near_fled_rival(world, noise.position)
+        })
         .map(|noise| AiGoal::Search {
             lead: noise.position,
             heading: Vec2::ZERO,

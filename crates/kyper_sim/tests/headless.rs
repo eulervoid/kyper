@@ -5002,6 +5002,37 @@ fn ai_flees_an_enemy_it_would_lose_against_and_hides_behind_a_rock() {
     assert_eq!(item_count(&app, pilot, ItemKind::Smoke), 0, "smoke dropped");
 }
 
+/// A pilot that fled a stronger rival at a vein can't tell when that one leaves. It stays away
+/// from the vein and the one next to it for a while, rather than come back as soon as it is done
+/// hiding, then drills there again.
+#[test]
+fn ai_keeps_away_for_a_while_from_a_vein_where_it_fled_a_rival() {
+    let mut app = empty_app();
+    let veins = [-7.0, 7.0].map(|x| spawn_test_asteroid(&mut app, Vec2::new(x, 0.0), 3.0));
+    let rival = spawn_test_ship(&mut app, Vec2::new(0.0, 10.0));
+    let start = Vec2::new(0.0, -15.0);
+    let pilot = spawn_test_ai(&mut app, start);
+    app.update();
+    for vein in veins {
+        set_deposit(&mut app, vein, CrystalKind::Common, 40);
+    }
+    app.world_mut().get_mut::<Shield>(pilot).unwrap().charge = 30.0;
+    let flees = |app: &mut App| matches!(ai_goal(app, pilot), AiGoal::Flee { .. });
+    let mines = |app: &mut App| matches!(ai_goal(app, pilot), AiGoal::Mine { .. });
+    run_until(&mut app, 32, flees);
+    assert!(flees(&mut app), "{:?}", ai_goal(&app, pilot));
+
+    app.world_mut().despawn(rival);
+    let away_ticks = app.world().resource::<AiConfig>().given_up_ticks;
+    for _ in 0..away_ticks - 64 {
+        app.update();
+        assert!(!mines(&mut app), "back at tick {}", tick(&app));
+    }
+    teleport(&mut app, pilot, start);
+    run_until(&mut app, 64 * 3, mines);
+    assert!(mines(&mut app), "{:?}", ai_goal(&app, pilot));
+}
+
 /// An AI with an even chance takes the fight.
 #[test]
 fn ai_fights_an_even_enemy() {

@@ -84,7 +84,7 @@ pub use gear::StartingGearOdds;
 pub(crate) use goals::choose_goals;
 use hiding::{QuietWay, Suspicion};
 pub(crate) use items::use_items;
-use progress::{GivenUp, Progress};
+use progress::{FledRival, GivenUp, Progress};
 use sentries::KnownSentry;
 pub(crate) use steering::{Airspace, Craft, FlightCourse};
 pub use temperament::{Leanings, Temperament};
@@ -111,6 +111,8 @@ pub struct AiPilot {
     progress: Progress,
     /// What it gave up on and leaves alone for now.
     given_up: Vec<GivenUp>,
+    /// The stronger rival it fled last, whose surroundings it keeps out of for now.
+    fled_rival: Option<FledRival>,
     /// The sentries it has seen lately.
     sentries: Vec<KnownSentry>,
     /// The enemies it saw, lost or heard lately.
@@ -144,6 +146,7 @@ impl Default for AiPilot {
             dodge_reaction_ticks: 0,
             progress: Progress::new(Vec2::ZERO, 0),
             given_up: Vec::new(),
+            fled_rival: None,
             sentries: Vec::new(),
             suspicions: Vec::new(),
             quiet_way: None,

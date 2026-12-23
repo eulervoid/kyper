@@ -93,7 +93,8 @@ pub struct AiConfig {
     pub stuck_ticks: u32,
     pub detour_ticks: u32,
     /// A pilot that has not got nearer to its goal for this long (ticks), nor to work on
-    /// it, gives it up and leaves it alone for `given_up_ticks`.
+    /// it, gives it up and leaves it alone for `given_up_ticks`. As long it keeps away from
+    /// where it fled a stronger rival.
     pub give_up_ticks: u32,
     pub given_up_ticks: u32,
     /// Shoot a grappler that comes for the pilot from this close (m).

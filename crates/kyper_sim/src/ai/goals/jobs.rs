@@ -143,8 +143,9 @@ fn reach(range: f32, worth: f32) -> f32 {
     range * worth.max(1.0)
 }
 
-/// Whether the pilot can take a job: it hasn't just given up on it, and no sentry it knows of
-/// covers the place where it would hold still for it.
+/// Whether the pilot can take a job: it hasn't just given up on it, no sentry it knows of
+/// covers the place where it would hold still for it, and it didn't just flee a stronger rival
+/// there.
 fn is_open(job: &Job, situation: &Situation, world: &GoalWorld) -> bool {
     let gave_up = job
         .goal
@@ -172,7 +173,10 @@ fn is_open(job: &Job, situation: &Situation, world: &GoalWorld) -> bool {
         | AiGoal::Stash { .. }
         | AiGoal::Wander { .. } => false,
     };
-    !gave_up && !covered
+    // Transports are soon gone, with or without the pilot.
+    let near_fled_rival = !matches!(job.goal, AiGoal::Raid { .. } | AiGoal::Bank { .. })
+        && situation.is_near_fled_rival(world, job.site);
+    !gave_up && !covered && !near_fled_rival
 }
 
 /// Whether the pilot is clamped on and drilling, or has a hatch half open, for its goal: leaving

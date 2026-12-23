@@ -21,7 +21,7 @@ struct FogSheetsParams {
     ambient_color: vec3<f32>,
     star_color: vec3<f32>,
     /// World size (m) of the maps.
-    size: f32,
+    size: vec2<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> params: FogSheetsParams;
@@ -98,9 +98,10 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     if march_length <= 0.0 {
         discard;
     }
-    // Outside the maps they wrap round.
-    let from_center = max(abs(entry.x - eye.x), abs(entry.y - eye.y)) / (0.5 * params.size);
-    let inside = 1.0 - smoothstep(0.88, 0.95, from_center);
+    // Outside the maps they wrap round. They cover all that a view shows, so the fog fades
+    // out only in windows wider than 32:9, before its rays leave the maps lower down.
+    let offset = abs(entry.xy - eye.xy) / (0.5 * params.size);
+    let inside = 1.0 - smoothstep(0.85, 0.91, max(offset.x, offset.y));
     if inside <= 0.0 {
         discard;
     }

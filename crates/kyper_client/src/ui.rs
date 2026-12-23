@@ -735,6 +735,7 @@ pub fn module_name(module: Module) -> &'static str {
         Module::Stern => "STERN",
         Module::Engine(Engine::Small) => "SMALL ENGINE",
         Module::Engine(Engine::Large) => "LARGE ENGINE",
+        Module::Engine(Engine::Double) => "DOUBLE ENGINE",
         Module::Engine(Engine::Vectored) => "VECTORED ENGINE",
         Module::Jets(Jets::Basic) => "BASIC JETS",
         Module::Jets(Jets::Strong) => "STRONG JETS",

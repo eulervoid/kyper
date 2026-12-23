@@ -8920,7 +8920,7 @@ fn wreck_hatches_hold_weapons_and_modules_at_their_odds() {
                     matches!(
                         module,
                         Module::CargoPod
-                            | Module::Engine(Engine::Large | Engine::Vectored)
+                            | Module::Engine(Engine::Large | Engine::Double | Engine::Vectored)
                             | Module::Core(Core::Large | Core::Fusion)
                             | Module::Jets(Jets::Strong | Jets::Vectored)
                     ),
@@ -8953,6 +8953,7 @@ fn wreck_hatches_hold_weapons_and_modules_at_their_odds() {
         + table.large_engine
         + table.large_core
         + table.fusion_core
+        + table.double_engine
         + table.vectored_engine
         + table.strong_jets
         + table.vectored_jets
@@ -8962,6 +8963,7 @@ fn wreck_hatches_hold_weapons_and_modules_at_their_odds() {
     let module_weight = table.large_engine
         + table.large_core
         + table.fusion_core
+        + table.double_engine
         + table.vectored_engine
         + table.strong_jets
         + table.vectored_jets

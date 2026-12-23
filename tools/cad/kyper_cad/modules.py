@@ -332,6 +332,42 @@ def small_engine():
     return Compound(children=pieces, label="engine_small")
 
 
+def engine_wing(side):
+    """The wing that carries a flank engine: from the frame's flank at x = 0 to the engine's
+    centre 1 m out, on the right (`side` 1) or the left (-1). The client stretches it to its
+    span, so nothing on it is round from above. Its outline is `EngineWing`'s in
+    `ship_stats.rs`."""
+    # The swept leading and the trailing edge at `x`, `inset` from the outline.
+    front = lambda x, inset=0: 350 - 0.2 * x - inset
+    back = lambda x, inset=0: -250 + 0.05 * x + inset
+    panel = lambda x0, x1, y0, y1: [(side * x0, y0(x0)), (side * x1, y0(x1)), (side * x1, y1(x1)), (side * x0, y1(x0))]
+    pieces = [paint(slab(panel(0, 1000, back, front), 44, 118, 16), style.HULL, "wing")]
+    # Team paint along the leading edge, a radiator behind it.
+    pieces.append(paint(slab(panel(110, 890, lambda x: front(x, 150), lambda x: front(x, 34)), 112, 128, 6), style.TEAM, "livery"))
+    pieces.append(paint(slab(panel(110, 890, lambda x: back(x, 40), lambda x: front(x, 190)), 112, 122), style.DARK, "radiator"))
+    for i in range(12):
+        x = 145 + i * 64.5
+        low, high = back(x, 52), front(x, 202)
+        pieces.append(block(side * x, (low + high) / 2, 118, 26, high - low, 10, style.PANEL, "radiator_fin"))
+    # Ribs across it, and the root's fairing on the frame's hardpoint.
+    for x in (370, 630):
+        low, high = back(x, 14), front(x, 14)
+        pieces.append(block(side * x, (low + high) / 2, 112, 22, high - low, 26, style.PLATE, "rib"))
+    pieces.append(block(side * 45, 45, 30, 90, 560, 112, style.PANEL, "root_fairing", 10))
+    # Propellant feeds to the engine, along the trailing edge.
+    for inset, material in ((22, style.COPPER), (50, style.PEACH)):
+        pieces.append(paint(rod((side * 10, back(10, inset), 124), (side * 980, back(980, inset), 124), 11), material, "feed"))
+    return Compound(children=pieces, label="engine_wing")
+
+
+def left_engine_wing():
+    return engine_wing(-1)
+
+
+def right_engine_wing():
+    return engine_wing(1)
+
+
 def _large_nacelle(front, back):
     """What the large and the vectored engine share: a broad housing with a ribbed
     combustion drum in it, flanked by two pumps."""
@@ -355,6 +391,29 @@ def large_engine():
     pieces.append(cylinder_y(0, -70, -20, 120, 138, style.DARK, "gimbal_collar"))
     pieces += _nozzle(-46, -300, 92, 196, 120, 14)
     return Compound(children=pieces, label="engine_large")
+
+
+def double_engine():
+    """Two bells side by side on one thrust frame, each behind its own ribbed combustor, fed
+    by a pump between them."""
+    front, back, spacing = 315, 10, 210
+    middle, length = (front + back) / 2, front - back
+    pieces = [block(0, middle, 0, 860, length, 130, style.HULL, "housing", 34)]
+    for side in (-1, 1):
+        x = side * spacing
+        pieces.append(cylinder_y(x, back - 30, front - 40, 124, 104, style.PLATE, "combustor"))
+        for i in range(4):
+            y = back + 10 + i * (length - 90) / 3
+            pieces.append(cylinder_y(x, y - 12, y + 12, 124, 115, style.DARK, "combustor_rib"))
+        pieces.append(block(side * 378, middle, 126, 76, length - 60, 26, style.TEAM, "livery", 8))
+        pieces.append(cylinder_y(x, -60, -14, 118, 112, style.DARK, "gimbal_collar"))
+        pieces += [Pos(x, 0, 0) * piece for piece in _nozzle(-40, -325, 76, 162, 118, 11)]
+        pieces += pipes([(side * 24, back + 40, 150), (side * 70, back - 36, 170), (side * 150, back - 36, 170)], 13)
+    pieces.append(cylinder_y(0, back + 20, front - 30, 124, 46, style.PANEL, "pump"))
+    pieces.append(cylinder_y(0, middle - 28, middle + 28, 124, 54, style.PEACH, "pump_band"))
+    # The thrust frame that ties the bells together.
+    pieces.append(block(0, -6, 40, 700, 36, 80, style.DARK, "thrust_frame", 8))
+    return Compound(children=pieces, label="engine_double")
 
 
 def vectored_engine():

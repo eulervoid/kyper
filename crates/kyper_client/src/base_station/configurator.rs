@@ -232,10 +232,11 @@ const SEGMENT_CHOICES: [Option<SegmentKind>; 3] =
     [None, Some(SegmentKind::Frame), Some(SegmentKind::CargoPod)];
 
 /// What an engine connector takes.
-const ENGINE_CHOICES: [Option<Engine>; 4] = [
+const ENGINE_CHOICES: [Option<Engine>; 5] = [
     None,
     Some(Engine::Small),
     Some(Engine::Large),
+    Some(Engine::Double),
     Some(Engine::Vectored),
 ];
 
@@ -671,6 +672,7 @@ fn engine_name(engine: Option<Engine>) -> &'static str {
         None => "NONE",
         Some(Engine::Small) => "SMALL",
         Some(Engine::Large) => "LARGE",
+        Some(Engine::Double) => "DOUBLE",
         Some(Engine::Vectored) => "VECTORED",
     }
 }
@@ -962,8 +964,11 @@ fn spawn_drafting_sheet(parent: &mut ChildSpawnerCommands, preview: Handle<Image
             ..default()
         })
         .with_children(|sheet| {
-            for column in 0..=(PREVIEW_SIZE.x / metre).round() as usize {
-                sheet.spawn(line(column as f32 * metre, 0.0, 1.0, PREVIEW_SIZE.y, GRID));
+            // Counted from the centre line.
+            let columns = (PREVIEW_SIZE.x / 2.0 / metre).floor() as i32;
+            for column in -columns..=columns {
+                let left = PREVIEW_SIZE.x / 2.0 + column as f32 * metre;
+                sheet.spawn(line(left, 0.0, 1.0, PREVIEW_SIZE.y, GRID));
             }
             for row in 0..=PREVIEW_VIEW_HEIGHT.round() as usize {
                 sheet.spawn(line(0.0, row as f32 * metre, PREVIEW_SIZE.x, 1.0, GRID));
@@ -1499,11 +1504,12 @@ fn show_fitting_buttons(
 }
 
 /// The preview's size on screen (logical px), and how many metres it shows top to bottom:
-/// the longest ship the basic core allows fits, and a metre is a whole number of pixels.
+/// a ship with vectored side engines out on their wings fits across it, and a metre is a
+/// whole number of pixels.
 const PREVIEW_SIZE: Vec2 = Vec2::new(176.0, 352.0);
 /// Rendered at this many pixels per logical px, so it is sharp on every display.
 const PREVIEW_RESOLUTION: f32 = 4.0;
-const PREVIEW_VIEW_HEIGHT: f32 = 8.0;
+const PREVIEW_VIEW_HEIGHT: f32 = 11.0;
 
 /// Where the previews are built: far from the arena, though their render layers keep
 /// them out of every other view anyway.

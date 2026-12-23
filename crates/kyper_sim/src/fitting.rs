@@ -163,7 +163,7 @@ pub enum Module {
 }
 
 impl Module {
-    pub const ALL: [Module; 14] = [
+    pub const ALL: [Module; 15] = [
         Module::Bow(Bow::Basic),
         Module::Bow(Bow::Ram),
         Module::Core(Core::Basic),
@@ -174,6 +174,7 @@ impl Module {
         Module::Stern,
         Module::Engine(Engine::Small),
         Module::Engine(Engine::Large),
+        Module::Engine(Engine::Double),
         Module::Engine(Engine::Vectored),
         Module::Jets(Jets::Basic),
         Module::Jets(Jets::Strong),
@@ -225,20 +226,27 @@ pub struct Stern {
 pub enum Engine {
     Small,
     Large,
+    /// Two nozzles side by side on one mount: the most thrust a connector can carry.
+    Double,
     /// A large engine whose nozzle swivels: it also pushes sideways where it sits, so it
     /// turns the ship (most from the stern) and strafes. Premium: costly and power-hungry.
     Vectored,
 }
 
 impl Engine {
-    pub const ALL: [Engine; 3] = [Engine::Small, Engine::Large, Engine::Vectored];
+    pub const ALL: [Engine; 4] = [
+        Engine::Small,
+        Engine::Large,
+        Engine::Double,
+        Engine::Vectored,
+    ];
 
     /// Power it draws from the core.
     pub fn power(self) -> u32 {
         match self {
             Engine::Small => 2,
             Engine::Large => 4,
-            Engine::Vectored => 6,
+            Engine::Double | Engine::Vectored => 6,
         }
     }
 }

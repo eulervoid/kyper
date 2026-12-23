@@ -10,6 +10,7 @@ use bevy::{
 };
 use kyper_sim::fitting::{Bow, Core, Engine, Jets, Module};
 use kyper_sim::prelude::*;
+use kyper_sim::ship_stats::nozzle_swing;
 
 use crate::lighting::{Finish, SceneBuffers, SceneMaterial, SightFog, scene_material};
 use crate::models::{CargoFill, ModuleModelMeshes, load_module_model};
@@ -34,7 +35,12 @@ pub struct ShipModelAssets<M: Material = SceneMaterial> {
     /// In [`Module::ALL`]'s order; `None` where a model failed to load: a plain prism of
     /// the module's outline stands in.
     models: [Option<ModuleModel>; Module::ALL.len()],
+    /// The left and the right flank's engine wing, from the frame at `x = 0` to the engine's
+    /// centre 1 m out.
+    engine_wings: [Option<ModuleModel>; 2],
 }
+
+const ENGINE_WING_FILES: [&str; 2] = ["engine_wing_left.glb", "engine_wing_right.glb"];
 
 /// A module's CAD model, uploaded.
 struct ModuleModel {
@@ -46,13 +52,13 @@ struct ModuleModel {
 }
 
 impl ModuleModel {
-    fn load(module: Module, meshes: &mut Assets<Mesh>) -> Option<Self> {
+    fn load(file_name: &str, meshes: &mut Assets<Mesh>) -> Option<Self> {
         let ModuleModelMeshes {
             body,
             team_paint,
             glow,
             cargo_fill,
-        } = load_module_model(file_name(module))?;
+        } = load_module_model(file_name)?;
         Some(Self {
             body: meshes.add(body),
             team_paint: team_paint.map(|mesh| meshes.add(mesh)),
@@ -74,6 +80,7 @@ fn file_name(module: Module) -> &'static str {
         Module::Stern => "stern.glb",
         Module::Engine(Engine::Small) => "engine_small.glb",
         Module::Engine(Engine::Large) => "engine_large.glb",
+        Module::Engine(Engine::Double) => "engine_double.glb",
         Module::Engine(Engine::Vectored) => "engine_vectored.glb",
         Module::Jets(Jets::Basic) => "jets_basic.glb",
         Module::Jets(Jets::Strong) => "jets_strong.glb",
@@ -88,7 +95,9 @@ impl<M: Material> ShipModelAssets<M> {
         mut material: impl FnMut(&mut Assets<M>, Color, LinearRgba) -> Handle<M>,
     ) -> Self {
         let mut meshes = world.resource_mut::<Assets<Mesh>>();
-        let models = Module::ALL.map(|module| ModuleModel::load(module, &mut meshes));
+        let models = Module::ALL.map(|module| ModuleModel::load(file_name(module), &mut meshes));
+        let engine_wings =
+            ENGINE_WING_FILES.map(|file_name| ModuleModel::load(file_name, &mut meshes));
         let mut materials = world.resource_mut::<Assets<M>>();
         let mut glowing = |color: Color| {
             let glow = color.to_linear() * GLOW_BRIGHTNESS;
@@ -105,6 +114,7 @@ impl<M: Material> ShipModelAssets<M> {
             cargo_fill,
             model_body: material(&mut materials, Color::WHITE, LinearRgba::BLACK),
             models,
+            engine_wings,
         }
     }
 
@@ -137,9 +147,19 @@ impl<M: Material> ShipModelAssets<M> {
         livery: Option<&Handle<M>>,
         transform: Transform,
     ) {
-        let Some(model) = self.model(module) else {
-            return;
-        };
+        if let Some(model) = self.model(module) {
+            self.insert_model(entity, model, self.glow(module), livery, transform);
+        }
+    }
+
+    fn insert_model(
+        &self,
+        entity: &mut EntityCommands,
+        model: &ModuleModel,
+        glow_material: &Handle<M>,
+        livery: Option<&Handle<M>>,
+        transform: Transform,
+    ) {
         let mut spawn_part = |mesh: &Handle<Mesh>, material: &Handle<M>| {
             entity.with_child((
                 ShipModelPart,
@@ -153,7 +173,7 @@ impl<M: Material> ShipModelAssets<M> {
             spawn_part(team_paint, livery.unwrap_or(&self.paint));
         }
         if let Some(glow) = &model.glow {
-            spawn_part(glow, self.glow(module));
+            spawn_part(glow, glow_material);
         }
     }
 }
@@ -245,6 +265,15 @@ pub fn insert_ship_model<M: Material>(
             pod_index += 1;
         }
     }
+    for wing in &stats.engine_wings {
+        let span = wing.tip.x - wing.root.x;
+        let [left, right] = &assets.engine_wings;
+        if let Some(model) = if span < 0.0 { left } else { right } {
+            let transform = Transform::from_translation(wing.root.extend(0.0))
+                .with_scale(Vec3::new(span.abs(), 1.0, 1.0));
+            assets.insert_model(entity, model, &assets.engine_glow, livery, transform);
+        }
+    }
     for mount in &stats.jet_mounts {
         insert_jet_pair(
             entity,
@@ -327,8 +356,8 @@ fn mesh_bounds(mesh: &Mesh) -> (Vec3, Vec3) {
 /// `vectored_jets` in `modules.py`); basic ones sit flush.
 const JET_REACH: f32 = 0.16;
 
-/// The nozzles of a ship: a main nozzle at the aft end of each engine (a vectored one
-/// swivels), retros at the bow's nose and side jets on the flanks of the jet mounts, as
+/// The nozzles of a ship: the main nozzles at the aft end of each engine (two on a
+/// double one; a vectored one's swivels), retros at the bow's nose and side jets on the flanks of the jet mounts, as
 /// the sim's thrust comes from them.
 pub fn thruster_layout(stats: &ShipStats, modules: &ModuleConfig) -> Vec<Thruster> {
     let mut layout = Vec::new();
@@ -336,15 +365,15 @@ pub fn thruster_layout(stats: &ShipStats, modules: &ModuleConfig) -> Vec<Thruste
         let half = placed.size / 2.0;
         let spec = modules.spec(placed.module);
         match placed.module {
-            Module::Engine(engine) => layout.push(Thruster {
-                position: placed.centre - Vec2::Y * half.y,
-                exhaust: Vec2::NEG_Y,
-                size: match engine {
-                    Engine::Small => 0.6,
-                    Engine::Large | Engine::Vectored => 1.0,
-                },
-                gimbal: gimbal(spec.lateral_thrust, spec.forward_thrust),
-            }),
+            Module::Engine(_) => {
+                let offsets = spec.main_nozzles.offsets().into_iter();
+                layout.extend(offsets.map(|x| Thruster {
+                    position: placed.centre + Vec2::new(x, -half.y),
+                    exhaust: Vec2::NEG_Y,
+                    size: spec.main_nozzles.flame(),
+                    gimbal: nozzle_swing(spec.lateral_thrust, spec.forward_thrust),
+                }));
+            }
             Module::Bow(_) => {
                 let nose = half.x * spec.nose;
                 layout.extend([-nose, nose].map(|x| Thruster {
@@ -375,16 +404,10 @@ pub fn thruster_layout(stats: &ShipStats, modules: &ModuleConfig) -> Vec<Thruste
             position: mount.centre + exhaust * reach,
             exhaust,
             size,
-            gimbal: gimbal(spec.forward_thrust, spec.lateral_thrust),
+            gimbal: nozzle_swing(spec.forward_thrust, spec.lateral_thrust),
         }));
     }
     layout
-}
-
-/// How far (rad) a nozzle swivels that turns `off_axis` of its `thrust` (N) aside: the angle
-/// whose sine is that share. 0 for a fixed nozzle.
-fn gimbal(off_axis: f32, thrust: f32) -> f32 {
-    (off_axis / thrust.max(1e-6)).clamp(0.0, 1.0).asin()
 }
 
 /// A convex `outline` (counter-clockwise, round the origin) raised to `height`: its top
@@ -431,6 +454,8 @@ pub(crate) fn prism(outline: &[Vec2], height: f32) -> Mesh {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kyper_sim::fitting::{Segment, Spine};
+    use kyper_sim::ship_stats::{EngineWing, FLAME_FLICKER, FLAME_LENGTH, FLAME_WIDTH};
 
     /// Every module has a model, built to its module's footprint (armour, latches and
     /// nozzles may stand a little proud of it), low enough for the turret to turn over it,
@@ -473,6 +498,79 @@ mod tests {
         }
     }
 
+    /// The wings' models reach from the frame to the engine's centre, as the sim outlines
+    /// them, so what is hit is what is seen.
+    #[test]
+    fn engine_wing_models_match_the_sims_outline() {
+        for (file_name, side) in ENGINE_WING_FILES.into_iter().zip([-1.0, 1.0]) {
+            let model = load_module_model(file_name).expect("the model loads");
+            assert!(model.team_paint.is_some(), "{file_name} wears the livery");
+            let (min, max) = mesh_bounds(&model.body);
+            assert!(min.z > -0.01 && max.z < 0.2, "{file_name}: {min} {max}");
+            let outline = EngineWing {
+                root: Vec2::ZERO,
+                tip: Vec2::X * side,
+            }
+            .outline();
+            let corners = |pick: fn(Vec2, Vec2) -> Vec2| outline.iter().copied().reduce(pick);
+            let (low, high) = (corners(Vec2::min).unwrap(), corners(Vec2::max).unwrap());
+            assert!(
+                (min.xy() - low).abs().max_element() < 0.03
+                    && (max.xy() - high).abs().max_element() < 0.03,
+                "{file_name}: {min} {max} for {low} {high}"
+            );
+        }
+    }
+
+    /// No engine's flame touches a module at full fire, however its nozzle swings, whatever
+    /// sits behind it.
+    #[test]
+    fn engine_flames_clear_the_ship() {
+        let modules = ModuleConfig::default();
+        let heavy = StockFitting::Heavy.fitting().spine().clone();
+        for engine in Engine::ALL {
+            let framed = Segment::frame(Some(engine));
+            for (core, aft) in [
+                (Core::Basic, vec![]),
+                (Core::Basic, vec![Segment::CargoPod, Segment::CargoPod]),
+                (Core::Fusion, vec![framed]),
+                (Core::Large, vec![framed, framed, Segment::CargoPod]),
+            ] {
+                let spine = Spine {
+                    fore: vec![framed],
+                    core,
+                    aft,
+                    ..heavy.clone()
+                };
+                let stats = ShipStats::of_spine(&spine, &modules);
+                let mains = thruster_layout(&stats, &modules)
+                    .into_iter()
+                    .filter(|thruster| thruster.exhaust == Vec2::NEG_Y);
+                for thruster in mains {
+                    let length = thruster.size * FLAME_LENGTH * (1.0 + FLAME_FLICKER);
+                    let half_width = thruster.size * FLAME_WIDTH / 2.0;
+                    for swing in [-1.0, -0.5, 0.0, 0.5, 1.0] {
+                        let turn = Vec2::from_angle(swing * thruster.gimbal);
+                        for step in 1..=20 {
+                            let along = step as f32 / 20.0;
+                            for edge in [-1.0, 1.0] {
+                                let across = edge * half_width * (1.0 - along);
+                                let point = thruster.position
+                                    + turn.rotate(Vec2::new(across, -along * length));
+                                // Its own engine is ahead of its nozzle.
+                                let hit = stats.modules.iter().find(|placed| {
+                                    let area = Rect::from_center_size(placed.centre, placed.size);
+                                    area.min.y < thruster.position.y - 1e-3 && area.contains(point)
+                                });
+                                assert!(hit.is_none(), "{thruster:?} on {spine:?}: {hit:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// The side faces point away from the middle.
     #[test]
     fn prism_sides_face_out() {
@@ -497,6 +595,23 @@ mod tests {
             let outward = Vec2::new(position[0], position[1]);
             assert!(outward.dot(Vec2::new(normal[0], normal[1])) > 0.0);
         }
+    }
+
+    #[test]
+    fn a_double_engine_has_two_main_nozzles() {
+        let modules = ModuleConfig::default();
+        let mut spine = StockFitting::Light.fitting().spine().clone();
+        spine.stern.engine = Some(Engine::Double);
+        let layout = thruster_layout(&ShipStats::of_spine(&spine, &modules), &modules);
+        let mains: Vec<f32> = layout
+            .iter()
+            .filter(|thruster| thruster.exhaust == Vec2::NEG_Y)
+            .map(|thruster| thruster.position.x)
+            .collect();
+        assert!(
+            matches!(mains[..], [left, right] if left < 0.0 && right == -left),
+            "{mains:?}"
+        );
     }
 
     #[test]

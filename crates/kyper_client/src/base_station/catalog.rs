@@ -78,6 +78,9 @@ pub(super) fn description(thing: Thing) -> &'static str {
         }
         Thing::Module(Module::Engine(Engine::Small)) => "A LIGHT ENGINE THAT DRAWS LITTLE POWER.",
         Thing::Module(Module::Engine(Engine::Large)) => "MORE THRUST FOR MORE POWER AND WEIGHT.",
+        Thing::Module(Module::Engine(Engine::Double)) => {
+            "TWO NOZZLES SIDE BY SIDE: THE MOST THRUST OF ANY ENGINE. HEAVY AND POWER-HUNGRY."
+        }
         Thing::Module(Module::Engine(Engine::Vectored)) => {
             "A LARGE ENGINE WHOSE NOZZLE SWIVELS: IT ALSO TURNS AND STRAFES THE SHIP. POWER-HUNGRY."
         }

@@ -107,7 +107,7 @@ fn pick<T: Copy>(odds: &[(f32, T)], rng: &mut SimRng) -> Option<T> {
 }
 
 /// How much better than the free fitting's a fitting's modules are: 1 for each uncommon
-/// module (ram bow, strong jets, large core), 2 for each rare one (vectored engine or jets,
+/// module (ram bow, strong jets, large core, double engine), 2 for each rare one (vectored engine or jets,
 /// fusion core). The weapon isn't in it: the fight-or-flee estimate counts it at its rate.
 pub(crate) fn gear_grade(spine: &Spine) -> u32 {
     spine.modules().into_iter().map(module_grade).sum()
@@ -122,7 +122,10 @@ fn module_grade(module: Module) -> u32 {
         | Module::Frame
         | Module::CargoPod
         | Module::Stern => 0,
-        Module::Bow(Bow::Ram) | Module::Core(Core::Large) | Module::Jets(Jets::Strong) => 1,
+        Module::Bow(Bow::Ram)
+        | Module::Core(Core::Large)
+        | Module::Engine(Engine::Double)
+        | Module::Jets(Jets::Strong) => 1,
         Module::Core(Core::Fusion)
         | Module::Engine(Engine::Vectored)
         | Module::Jets(Jets::Vectored) => 2,

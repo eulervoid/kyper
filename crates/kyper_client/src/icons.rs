@@ -724,6 +724,7 @@ fn module_icon(sketch: &mut Sketch, module: Module) {
             let (half, length) = match engine {
                 Engine::Small | Engine::Vectored => (2.0, 4.0),
                 Engine::Large => (3.5, 5.0),
+                Engine::Double => (5.0, 4.5),
             };
             let mount = 5.0 - length / 2.0;
             sketch.polygon(&[
@@ -732,11 +733,21 @@ fn module_icon(sketch: &mut Sketch, module: Module) {
                 (7.0 + half, 5.0),
                 (7.0 - half, 5.0),
             ]);
-            nozzle(sketch, 7.0, 5.0, half, length);
+            match engine {
+                Engine::Small | Engine::Large | Engine::Vectored => {
+                    nozzle(sketch, 7.0, 5.0, half, length);
+                }
+                Engine::Double => {
+                    for x in [3.8, 10.2] {
+                        nozzle(sketch, x, 5.0, 1.5, length);
+                    }
+                }
+            }
             let exit = 5.0 + length;
             match engine {
                 Engine::Small => flame(sketch, &[7.0], exit + 1.0),
                 Engine::Large => flame(sketch, &[5.0, 7.0, 9.0], exit + 1.0),
+                Engine::Double => flame(sketch, &[3.8, 10.2], exit + 1.0),
                 // The nozzle swivels on its gimbal: a hinge and its swing.
                 Engine::Vectored => {
                     flame(sketch, &[7.0], exit + 1.0);

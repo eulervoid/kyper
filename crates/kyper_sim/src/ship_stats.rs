@@ -30,6 +30,7 @@ pub struct ModuleSpec {
     pub reverse_thrust: f32,
     /// Thrust (N) to either side: of manoeuvring jets, or of an engine's swivelling nozzle.
     pub lateral_thrust: f32,
+    pub main_nozzles: MainNozzles,
     /// Torque (N·m) of its gyros.
     pub gyro_torque: f32,
     /// What its hold takes (g, `HoldConfig`).
@@ -46,10 +47,57 @@ impl ModuleSpec {
             forward_thrust: 0.0,
             reverse_thrust: 0.0,
             lateral_thrust: 0.0,
+            main_nozzles: MainNozzles::None,
             gyro_torque: 0.0,
             hold_grams: 0,
         }
     }
+}
+
+/// The nozzles at a module's back that push the ship forwards. `flame` is the size of each
+/// one's flame, in multiples of [`FLAME_LENGTH`] and [`FLAME_WIDTH`].
+#[derive(Reflect, Debug, Clone, Copy, PartialEq)]
+pub enum MainNozzles {
+    None,
+    Single {
+        flame: f32,
+    },
+    /// Side by side, each `offset` (m) from the module's middle.
+    Double {
+        flame: f32,
+        offset: f32,
+    },
+}
+
+impl MainNozzles {
+    /// The size of each nozzle's flame.
+    pub fn flame(self) -> f32 {
+        match self {
+            MainNozzles::None => 0.0,
+            MainNozzles::Single { flame } | MainNozzles::Double { flame, .. } => flame,
+        }
+    }
+
+    /// How far (m) each nozzle sits right of the module's middle.
+    pub fn offsets(self) -> Vec<f32> {
+        match self {
+            MainNozzles::None => vec![],
+            MainNozzles::Single { .. } => vec![0.0],
+            MainNozzles::Double { offset, .. } => vec![-offset, offset],
+        }
+    }
+}
+
+/// Length and width at its base (m) of a flame of size 1 at full fire.
+pub const FLAME_LENGTH: f32 = 1.6;
+pub const FLAME_WIDTH: f32 = 0.38;
+/// How much longer a flame flickers at most, as a share of its length.
+pub const FLAME_FLICKER: f32 = 0.2;
+
+/// How far (rad) a nozzle swings that turns `off_axis` of its `thrust` (N) aside: the angle
+/// whose sine is that share. 0 for a fixed nozzle.
+pub fn nozzle_swing(off_axis: f32, thrust: f32) -> f32 {
+    (off_axis / thrust.max(1e-6)).clamp(0.0, 1.0).asin()
 }
 
 /// The numbers of every module kind. Editable live in the debug inspector; ships rebuild
@@ -67,6 +115,7 @@ pub struct ModuleConfig {
     pub stern: ModuleSpec,
     pub small_engine: ModuleSpec,
     pub large_engine: ModuleSpec,
+    pub double_engine: ModuleSpec,
     pub vectored_engine: ModuleSpec,
     /// Jets sit on their mount's flanks: their size is only what a pickup of them shows.
     pub basic_jets: ModuleSpec,
@@ -120,12 +169,25 @@ impl Default for ModuleConfig {
             small_engine: ModuleSpec {
                 forward_thrust: 20.0,
                 reverse_thrust: 8.0,
+                main_nozzles: MainNozzles::Single { flame: 0.6 },
                 ..ModuleSpec::structure(Vec2::new(0.35, 0.5), 0.15)
             },
             large_engine: ModuleSpec {
                 forward_thrust: 60.0,
                 reverse_thrust: 20.0,
+                main_nozzles: MainNozzles::Single { flame: 1.0 },
                 ..ModuleSpec::structure(Vec2::new(0.6, 0.6), 0.3)
+            },
+            // Half as much thrust again as the large engine on one connector, at the same
+            // thrust per power. It pays in weight and width.
+            double_engine: ModuleSpec {
+                forward_thrust: 90.0,
+                reverse_thrust: 30.0,
+                main_nozzles: MainNozzles::Double {
+                    flame: 0.8,
+                    offset: 0.21,
+                },
+                ..ModuleSpec::structure(Vec2::new(0.9, 0.65), 0.5)
             },
             // A large engine on a gimbal: its nozzle swings about 40°, so it pushes
             // sideways with `sin 40° ×` its thrust. The gimbal makes it longer and heavier.
@@ -133,6 +195,7 @@ impl Default for ModuleConfig {
                 forward_thrust: 60.0,
                 reverse_thrust: 20.0,
                 lateral_thrust: 38.0,
+                main_nozzles: MainNozzles::Single { flame: 1.0 },
                 ..ModuleSpec::structure(Vec2::new(0.6, 0.75), 0.4)
             },
             basic_jets: ModuleSpec {
@@ -168,6 +231,7 @@ impl ModuleConfig {
             Module::Stern => &self.stern,
             Module::Engine(Engine::Small) => &self.small_engine,
             Module::Engine(Engine::Large) => &self.large_engine,
+            Module::Engine(Engine::Double) => &self.double_engine,
             Module::Engine(Engine::Vectored) => &self.vectored_engine,
             Module::Jets(Jets::Basic) => &self.basic_jets,
             Module::Jets(Jets::Strong) => &self.strong_jets,
@@ -199,6 +263,30 @@ impl PlacedModule {
         ]
         .map(|corner| self.centre + corner)
         .to_vec()
+    }
+}
+
+/// The wing that carries a flank engine, out from its frame far enough that the engine's
+/// flame clears the ship. It weighs nothing of its own: the engine's mass includes it.
+#[derive(Reflect, Debug, Clone, Copy, PartialEq)]
+pub struct EngineWing {
+    /// Ship-local point on the frame's flank, level with the engine.
+    pub root: Vec2,
+    /// Ship-local centre of the engine.
+    pub tip: Vec2,
+}
+
+impl EngineWing {
+    /// How far (m) its front and back edges lie ahead of the engine's centre, at the root
+    /// and at the tip (`engine_wing` in `modules.py`).
+    const ROOT_EDGES: [f32; 2] = [0.35, -0.25];
+    const TIP_EDGES: [f32; 2] = [0.15, -0.2];
+
+    /// Ship-local outline, convex, counter-clockwise.
+    pub fn outline(&self) -> Vec<Vec2> {
+        let corners = [(self.root, Self::ROOT_EDGES), (self.tip, Self::TIP_EDGES)]
+            .map(|(end, edges)| edges.map(|ahead| end + Vec2::Y * ahead));
+        convex_hull(corners.as_flattened())
     }
 }
 
@@ -256,6 +344,8 @@ pub struct ShipStats {
     /// Bow first, then front to back; engines after the section they sit on. The jets
     /// aren't among them: they sit on the bow and the stern ([`Self::jet_mounts`]).
     pub modules: Vec<PlacedModule>,
+    /// One per flank engine.
+    pub engine_wings: Vec<EngineWing>,
     /// The bow's jets, then the stern's.
     pub jet_mounts: [JetMount; 2],
     /// kg, with an empty hold.
@@ -285,7 +375,8 @@ impl ShipStats {
     /// The stats of a spine that may not be a valid [`Fitting`] yet: what the base station
     /// shows while a ship is being fitted.
     pub fn of_spine(spine: &Spine, config: &ModuleConfig) -> Self {
-        let (modules, canister_mounts) = lay_out(spine, config);
+        let (mut modules, canister_mounts) = lay_out(spine, config);
+        let engine_wings = spread_flank_engines(&mut modules, config);
         let mount_on = |module: Module, jets: Jets| {
             let host = modules
                 .iter()
@@ -319,6 +410,7 @@ impl ShipStats {
             / mass;
         let mut stats = Self {
             modules: Vec::new(),
+            engine_wings,
             jet_mounts,
             mass,
             center_of_mass,
@@ -371,15 +463,19 @@ impl ShipStats {
         })
     }
 
-    /// One box (or wedge) per module.
+    /// The outline of each module and engine wing, all convex and counter-clockwise.
+    pub fn part_outlines(&self, config: &ModuleConfig) -> impl Iterator<Item = Vec<Vec2>> {
+        let modules = self.modules.iter().map(|placed| placed.outline(config));
+        modules.chain(self.engine_wings.iter().map(EngineWing::outline))
+    }
+
+    /// One box (or wedge) per module and engine wing.
     pub fn collider(&self, config: &ModuleConfig) -> Collider {
         Collider::compound(
-            self.modules
-                .iter()
-                .map(|placed| {
-                    let outline = placed.outline(config);
+            self.part_outlines(config)
+                .map(|outline| {
                     let shape = Collider::convex_hull(&outline)
-                        .expect("a module outline is a valid polygon");
+                        .expect("a part's outline is a valid polygon");
                     (Position::default(), Rotation::default(), shape)
                 })
                 .collect(),
@@ -388,11 +484,7 @@ impl ShipStats {
 
     /// The convex hull round all modules, counter-clockwise.
     pub fn outline(&self, config: &ModuleConfig) -> Vec<Vec2> {
-        let corners: Vec<Vec2> = self
-            .modules
-            .iter()
-            .flat_map(|placed| placed.outline(config))
-            .collect();
+        let corners: Vec<Vec2> = self.part_outlines(config).flatten().collect();
         convex_hull(&corners)
     }
 
@@ -413,8 +505,60 @@ impl ShipStats {
     }
 }
 
+/// How far (m) a flank engine's flame keeps from the modules it burns past: room for the
+/// jets on the stern's flanks too.
+const FLAME_CLEARANCE: f32 = 0.2;
+
+/// Moves each flank engine out from its frame until its flame clears every module behind it,
+/// however its nozzle swings, and returns the wings that carry them there. A canister on
+/// the hull doesn't count: it comes and goes.
+fn spread_flank_engines(modules: &mut [PlacedModule], config: &ModuleConfig) -> Vec<EngineWing> {
+    let mut wings = Vec::new();
+    // From the back: an engine also clears the ones behind it, where they ended up.
+    for index in (0..modules.len()).rev() {
+        let engine = modules[index].clone();
+        if !matches!(engine.module, Module::Engine(_)) || engine.centre.x == 0.0 {
+            continue;
+        }
+        let side = engine.centre.x.signum();
+        let spec = config.spec(engine.module);
+        let swing = nozzle_swing(spec.lateral_thrust, spec.forward_thrust);
+        let flame = spec.main_nozzles.flame();
+        let length = flame * FLAME_LENGTH * (1.0 + FLAME_FLICKER);
+        let half_width = flame * FLAME_WIDTH / 2.0;
+        // The inner of two nozzles sits this much nearer to the hull.
+        let nozzle_offset = spec.main_nozzles.offsets().into_iter().fold(0.0, f32::max);
+        let nozzle = engine.centre.y - engine.size.y / 2.0;
+        let clear_of = |other: &PlacedModule| {
+            // How far behind the nozzle the module starts and ends.
+            let front = nozzle - (other.centre.y + other.size.y / 2.0);
+            let back = nozzle - (other.centre.y - other.size.y / 2.0);
+            if back <= 0.0 || front >= length {
+                return None;
+            }
+            // How far inwards the flame reaches, by its tip or where the module ends.
+            let inwards = (length * swing.sin())
+                .max(half_width)
+                .min(back * swing.tan() + half_width);
+            let flank = side * other.centre.x + other.size.x / 2.0;
+            Some(flank + inwards + nozzle_offset + FLAME_CLEARANCE)
+        };
+        let beside_frame = engine.centre.x.abs();
+        let reach = modules
+            .iter()
+            .filter_map(clear_of)
+            .fold(beside_frame, f32::max);
+        modules[index].centre.x = side * reach;
+        wings.push(EngineWing {
+            root: Vec2::new(side * (beside_frame - engine.size.x / 2.0), engine.centre.y),
+            tip: modules[index].centre,
+        });
+    }
+    wings
+}
+
 /// Where each module of `spine` sits: along `Y` with the core's centre at the origin, flank
-/// engines beside their frames, the stern's engine behind it; and its canister mounts.
+/// engines right beside their frames, the stern's engine behind it; and its canister mounts.
 fn lay_out(spine: &Spine, config: &ModuleConfig) -> (Vec<PlacedModule>, Vec<CanisterMount>) {
     let mut modules = Vec::new();
     let mut mounts = Vec::new();
@@ -558,6 +702,33 @@ mod tests {
         );
     }
 
+    /// Flank engines stand on wings, clear of the wider modules behind them, and a vectored
+    /// one further out, for its flame swings.
+    #[test]
+    fn flank_engines_stand_out_as_far_as_their_flames_need() {
+        let heavy = StockFitting::Heavy.fitting().spine().clone();
+        let reach = |engine: Engine| {
+            let spine = Spine {
+                fore: vec![Segment::frame(Some(engine))],
+                ..heavy.clone()
+            };
+            let stats = ShipStats::of_spine(&spine, &ModuleConfig::default());
+            let [right, left] = stats.engine_wings[..] else {
+                panic!("a wing on each flank: {:?}", stats.engine_wings);
+            };
+            assert_eq!(right.tip * Vec2::new(-1.0, 1.0), left.tip);
+            assert!(stats.forward.torque.abs() < 1e-3);
+            assert!((stats.bounds().max.x - right.tip.x) > 0.1);
+            right.tip.x
+        };
+        let [small, large, double, vectored] = Engine::ALL.map(reach);
+        assert!(
+            small > 0.9 && large > small && double > large,
+            "{small} {large} {double}"
+        );
+        assert!(vectored > large + 0.8, "{vectored} vs {large}");
+    }
+
     #[test]
     fn an_engine_on_one_flank_turns_the_ship() {
         let spine = Spine {
@@ -637,6 +808,25 @@ mod tests {
             turn(&basic)
         );
         assert_eq!(large.forward, basic.forward);
+    }
+
+    /// A double engine at the stern of the medium fitting outweighs its own weight: the ship
+    /// accelerates harder than with a large one, and turns no better.
+    #[test]
+    fn a_double_engine_pushes_hardest() {
+        let large = StockFitting::Medium.fitting().spine().clone();
+        let mut double = large.clone();
+        double.stern.engine = Some(Engine::Double);
+        assert!(
+            Fitting::new(double.clone()).is_ok(),
+            "the basic core powers it"
+        );
+        let config = ModuleConfig::default();
+        let [large, double] = [large, double].map(|spine| ShipStats::of_spine(&spine, &config));
+        assert!(double.acceleration() > 1.25 * large.acceleration());
+        assert!(double.forward.torque.abs() < 1e-3);
+        let turn = |stats: &ShipStats| stats.turn_torque / stats.angular_inertia;
+        assert!(turn(&double) < turn(&large));
     }
 
     /// A vectored engine at the stern pushes as hard as a large one, and adds strafe and

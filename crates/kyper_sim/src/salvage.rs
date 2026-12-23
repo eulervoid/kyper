@@ -79,7 +79,7 @@ impl Default for SalvageConfig {
             // Two hatches in five hold a weapon: one in five a mining laser, the tool ships
             // don't start with. About one in ten holds a module, so a player who
             // salvages a wreck or two per raid finds one every two or three raids; a large
-            // core or strong jets one hatch in a hundred, a vectored engine, vectored jets
+            // core, strong jets or a double engine one hatch in a hundred, a vectored engine, vectored jets
             // or a fusion core one in 200. Probes, flares and decoys are mostly in
             // satellites.
             wreck_loot: LootTable {
@@ -101,6 +101,7 @@ impl Default for SalvageConfig {
                 large_engine: 0.04,
                 large_core: 0.01,
                 fusion_core: 0.005,
+                double_engine: 0.01,
                 vectored_engine: 0.005,
                 strong_jets: 0.01,
                 vectored_jets: 0.005,
@@ -128,6 +129,7 @@ impl Default for SalvageConfig {
                 large_engine: 0.0,
                 large_core: 0.0,
                 fusion_core: 0.0,
+                double_engine: 0.0,
                 vectored_engine: 0.0,
                 strong_jets: 0.0,
                 vectored_jets: 0.0,
@@ -182,6 +184,7 @@ pub struct LootTable {
     pub large_engine: f32,
     pub large_core: f32,
     pub fusion_core: f32,
+    pub double_engine: f32,
     pub vectored_engine: f32,
     pub strong_jets: f32,
     pub vectored_jets: f32,
@@ -234,6 +237,10 @@ impl LootTable {
                 Loot::Module(Module::Engine(Engine::Large)),
             ),
             (self.large_core, Loot::Module(Module::Core(Core::Large))),
+            (
+                self.double_engine,
+                Loot::Module(Module::Engine(Engine::Double)),
+            ),
             (
                 self.vectored_engine,
                 Loot::Module(Module::Engine(Engine::Vectored)),
@@ -532,9 +539,8 @@ pub fn derelict_physics(
         DerelictKind::Ship(fitting) => {
             let stats = ShipStats::new(fitting, modules);
             let area: f32 = stats
-                .modules
-                .iter()
-                .map(|placed| polygon_area(&placed.outline(modules)))
+                .part_outlines(modules)
+                .map(|outline| polygon_area(&outline))
                 .sum();
             (stats.collider(modules), stats.mass / area.max(1e-6))
         }

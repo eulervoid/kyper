@@ -16,6 +16,7 @@ use bevy::{
     prelude::*,
 };
 use kyper_sim::prelude::*;
+use kyper_sim::ship_stats::{FLAME_FLICKER, FLAME_LENGTH, FLAME_WIDTH};
 
 use crate::lighting::{
     LightPool, SceneBuffers, SceneMaterial, SightFog, additive_glow, scene_material,
@@ -29,10 +30,6 @@ const FADE_RATE: f32 = 10.0;
 const GIMBAL_RATE: f32 = 12.0;
 /// Below this level a flame is hidden; the turning controller always settles a little.
 const MIN_LEVEL: f32 = 0.04;
-/// Flame length (m) at full fire per unit of thruster size.
-const FLAME_LENGTH: f32 = 1.6;
-/// Flame width (m) at its base per unit of thruster size.
-const FLAME_WIDTH: f32 = 0.38;
 /// Just above the hull's mid-plane, below the turret.
 const FLAME_Z: f32 = 0.05;
 const CORE_COLOR: LinearRgba = LinearRgba::rgb(2.0, 2.0, 2.0);
@@ -261,8 +258,9 @@ fn fire_thrusters(
         visibility.set_if_neq(Visibility::Inherited);
         // Each flame flickers on its own phase.
         let phase = flame.index as f32 * 1.7;
-        let flicker =
-            1.0 + 0.12 * (now * 47.0 + phase).sin() + 0.08 * (now * 83.0 + phase * 2.3).sin();
+        let flicker = 1.0
+            + FLAME_FLICKER
+                * (0.6 * (now * 47.0 + phase).sin() + 0.4 * (now * 83.0 + phase * 2.3).sin());
         let length = thruster.size * FLAME_LENGTH * flame.level * flicker;
         let width = thruster.size * FLAME_WIDTH * (0.6 + 0.4 * flame.level);
         transform.scale = Vec3::new(width, length, 1.0);

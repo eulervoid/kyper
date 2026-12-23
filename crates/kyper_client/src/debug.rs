@@ -28,8 +28,9 @@
 //!
 //! `KYPER_SHIP=light|medium|heavy` sets the stock fitting of a local quickstart match's
 //! players (the base station fits the others), `KYPER_BOW=basic|ram` its bow,
-//! `KYPER_CORE=basic|large|fusion` its core, `KYPER_STERN=small|large|vectored` its stern engine
-//! and `KYPER_JETS=basic|strong|vectored` the jets on both its mounts.
+//! `KYPER_CORE=basic|large|fusion` its core, `KYPER_STERN=small|large|double|vectored` its stern engine
+//! `KYPER_JETS=basic|strong|vectored` the jets on both its mounts and
+//! `KYPER_SIDE_ENGINES=small|large|double|vectored` the engines on its first frame's flanks.
 //! `KYPER_STEERING=absolute|relative|point` presets STEERING (the local players' steering
 //! scheme).
 //!
@@ -128,7 +129,7 @@ use kyper_sim::rig::spawn_rig;
 use kyper_sim::{pickup::pickup_physics, prelude::*};
 
 use kyper_net::protocol::{LobbyChannel, ProfileRequest, Readiness, ServerRoster, SetReadiness};
-use kyper_sim::fitting::{Bow, Core, Engine, Jets, Spine, Stern};
+use kyper_sim::fitting::{Bow, Core, Engine, Jets, Segment, Spine, Stern};
 use kyper_sim::is_authoritative;
 use lightyear::prelude::{LocalId, MessageSender};
 
@@ -666,14 +667,16 @@ fn items_from_env() -> Vec<ItemKind> {
 }
 
 /// `KYPER_SHIP`'s stock fitting (or the medium one) with `KYPER_BOW`'s bow,
-/// `KYPER_CORE`'s core, `KYPER_STERN`'s stern engine and `KYPER_JETS`' jets, if any is set.
+/// `KYPER_CORE`'s core, `KYPER_STERN`'s stern engine, `KYPER_JETS`' jets and `KYPER_SIDE_ENGINES`'
+/// engines on the first frame, if any is set.
 fn fitting_from_env() -> Option<Fitting> {
     let ship = std::env::var("KYPER_SHIP").ok();
     let bow = std::env::var("KYPER_BOW").ok();
     let core = std::env::var("KYPER_CORE").ok();
     let stern = std::env::var("KYPER_STERN").ok();
     let jets = std::env::var("KYPER_JETS").ok();
-    if [&ship, &bow, &core, &stern, &jets]
+    let side_engines = std::env::var("KYPER_SIDE_ENGINES").ok();
+    if [&ship, &bow, &core, &stern, &jets, &side_engines]
         .iter()
         .all(|value| value.is_none())
     {
@@ -705,17 +708,28 @@ fn fitting_from_env() -> Option<Fitting> {
             Core::Basic
         }
     };
-    let stock_spine = stock.fitting().spine().clone();
-    let stern_engine = match stern.as_deref() {
-        None => stock_spine.stern.engine,
-        Some("small") => Some(Engine::Small),
-        Some("large") => Some(Engine::Large),
-        Some("vectored") => Some(Engine::Vectored),
-        Some(other) => {
-            warn!("KYPER_STERN: no engine named {other:?} (small, large, vectored)");
-            stock_spine.stern.engine
+    let mut stock_spine = stock.fitting().spine().clone();
+    let engine_named = |variable: &str, name: &str| match name {
+        "small" => Some(Engine::Small),
+        "large" => Some(Engine::Large),
+        "double" => Some(Engine::Double),
+        "vectored" => Some(Engine::Vectored),
+        other => {
+            warn!("{variable}: no engine named {other:?} (small, large, double, vectored)");
+            None
         }
     };
+    let stern_engine = stern
+        .and_then(|name| engine_named("KYPER_STERN", &name))
+        .or(stock_spine.stern.engine);
+    if let Some(engine) = side_engines.and_then(|name| engine_named("KYPER_SIDE_ENGINES", &name)) {
+        let segments = stock_spine.fore.iter_mut().chain(&mut stock_spine.aft);
+        let mut frames = segments.filter(|segment| matches!(segment, Segment::Frame { .. }));
+        match frames.next() {
+            Some(frame) => *frame = Segment::frame(Some(engine)),
+            None => warn!("KYPER_SIDE_ENGINES: the ship has no frame (KYPER_SHIP=heavy has)"),
+        }
+    }
     let jets = match jets.as_deref() {
         None | Some("basic") => Jets::Basic,
         Some("strong") => Jets::Strong,

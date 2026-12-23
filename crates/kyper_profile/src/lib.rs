@@ -67,6 +67,7 @@ pub fn module_price(module: Module) -> u64 {
         Module::Stern => 50,
         Module::Engine(Engine::Small) => 75,
         Module::Engine(Engine::Large) => 125,
+        Module::Engine(Engine::Double) => 300,
         // Premium: the gimbal turns a slow ship round.
         Module::Engine(Engine::Vectored) => 750,
         Module::Jets(Jets::Basic) => 25,

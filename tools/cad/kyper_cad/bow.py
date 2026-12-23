@@ -117,8 +117,10 @@ def _absorbers():
         pieces.append(cylinder_y(x, 90, FRONT - PLATE_DEPTH, RAM_HEIGHT + 14, 17, style.PLATE, "absorber_rod"))
         pieces.append(cylinder_y(x, 60, 220, RAM_HEIGHT + 14, 29, style.DARK, "absorber"))
         pieces.append(cylinder_y(x, 196, 214, RAM_HEIGHT + 14, 34, style.PEACH, "absorber_collar"))
-    # A shuttered slit instead of a canopy, a grille aft of it.
-    pieces.append(block(0, 170, RAM_HEIGHT + 24, 130, 60, 26, style.GLASS, "slit", 8))
+    # Three cameras in an armoured housing on the keel, a grille either side aft of it.
+    pieces.append(block(0, 170, RAM_HEIGHT + 20, 190, 84, 24, style.DARK, "camera_housing", 8))
+    for x in (-60, 0, 60):
+        pieces.append(disc(x, 170, RAM_HEIGHT + 40, 24, 12, style.GLASS, "camera_lens", 4))
     for side in (-1, 1):
         pieces += grille(side * 470, -250, RAM_HEIGHT - 2, 110, 260, 7)
         pieces.append(disc(side * 250, -395, RAM_HEIGHT, 26, 16, style.DARK, "tie_down", 4))

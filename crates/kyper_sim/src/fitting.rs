@@ -99,7 +99,7 @@ impl Jets {
     }
 }
 
-/// The bridge and reactor, one per ship: it sets the power budget and how long the spine
+/// The flight computer and reactor, one per ship: it sets the power budget and how long the spine
 /// may be. Better cores are a progression step (§11.4).
 #[derive(
     Reflect,

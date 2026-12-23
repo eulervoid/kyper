@@ -11,13 +11,34 @@ import random
 from build123d import Axis, Box, Compound, Cylinder, Polygon, Pos, Rot, Vector, chamfer, extrude, scale
 
 from . import modules, parts, style, turrets
-from .common import MIN_Z, beacon, face_frame, hose, paint, pipe_run, pipes, place, ring, rod, slab
+from .common import MIN_Z, beacon, block, face_frame, hose, paint, pipe_run, pipes, place, ring, rod, slab
 
 # --- Wreck -----------------------------------------------------------------------------
 #
-# A freighter of the kind that still flies around, made of the same modules (`modules.py`),
-# only bigger. Something blew up in her truss: it broke her back, tore the right engine off
+# A freighter from the days when ships had crews, made of the same modules as today's
+# (`modules.py`), only bigger, and with a canopy and a bridge where those have sensors. Something blew up in her truss: it broke her back, tore the right engine off
 # and blackened everything round it. What is left has been bleached by the star since.
+
+
+def _crewed_bow():
+    """The basic bow with a canopy: glass under three frames."""
+    pieces = modules.bow_hull()
+    canopy = [(-70, 232), (70, 232), (118, 40), (96, -130), (-96, -130), (-118, 40)]
+    pieces.append(paint(slab(canopy, 180, 236, 30), style.GLASS, "canopy"))
+    for y, width in ((140, 214), (30, 250), (-80, 224)):
+        pieces.append(block(0, y, 196, width, 16, 44, style.PANEL, "canopy_frame"))
+    pieces.append(block(0, 50, 200, 14, 350, 40, style.PANEL, "canopy_spine"))
+    return Compound(children=pieces, label="crewed_bow")
+
+
+def _crewed_core():
+    """The large core with the bridge's window band at its front."""
+    pieces = modules.large_core_hull()
+    pieces.append(block(0, 540, 200, 330, 90, 24, style.GLASS, "bridge_window", 6))
+    for x in (-82, 0, 82):
+        pieces.append(block(x, 540, 200, 10, 98, 30, style.PANEL, "mullion"))
+    return Compound(children=pieces, label="crewed_core")
+
 
 # How much bigger than a player's ship she is.
 WRECK_SCALE = 1.85
@@ -25,7 +46,7 @@ WRECK_SCALE = 1.85
 WRECK_DECK = 1150
 WRECK_BOTTOM = -1900
 # Modules from the nose back: builder, and centre along the spine (their lengths add up).
-WRECK_FRONT = [(modules.basic_bow, 4667), (modules.large_core, 2633), (modules.cargo_pod, 690), (modules.frame, -790)]
+WRECK_FRONT = [(_crewed_bow, 4667), (_crewed_core, 2633), (modules.cargo_pod, 690), (modules.frame, -790)]
 WRECK_REAR = [(modules.frame, -790), (modules.frame, -2270), (modules.stern, -3472), (modules.large_engine, -4470)]
 # The break: the rear hangs on by the left longeron, bent round it.
 WRECK_BREAK_Y = -790

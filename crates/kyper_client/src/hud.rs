@@ -1238,7 +1238,7 @@ fn flash_shield_bar(
         .read()
         .filter_map(|impact| match *impact {
             ShieldImpact::Break { entity } => Some(entity),
-            ShieldImpact::Hit { .. } => None,
+            ShieldImpact::Knock { .. } => None,
         })
         .collect();
     for (mut gauge, children, camera) in &mut gauges {

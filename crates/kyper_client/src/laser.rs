@@ -244,7 +244,7 @@ struct Burnt {
     position: &'static Position,
     transform: &'static Transform,
     shield: Option<&'static Shield>,
-    stats: Option<&'static ShipStats>,
+    outline: Option<&'static ShieldOutline>,
     shape: Option<&'static AsteroidShape>,
 }
 
@@ -255,7 +255,6 @@ fn aim_laser_beams(
     time: Res<Time>,
     spatial: SpatialQuery,
     config: Res<MiningLaserConfig>,
-    transport_config: Res<TransportConfig>,
     hit_assets: Res<HitAssets>,
     ships: Query<(
         &Weapons,
@@ -331,15 +330,15 @@ fn aim_laser_beams(
         let burning = beam.target.and_then(|target| {
             let body = burnt.get(target).ok()?;
             let surface = HitSurface::of(body.shield, body.shape.is_some());
-            let at = match surface {
-                HitSurface::Shield => onto_shield(
+            let at = match (surface, body.outline) {
+                (HitSurface::Shield, Some(outline)) => onto_shield(
                     beam.end(),
                     beam.direction,
                     body.position.0,
                     body.transform.rotation,
-                    &ShieldOutline::of(body.stats, &transport_config),
+                    outline,
                 ),
-                HitSurface::Hull | HitSurface::Rock => beam.end(),
+                _ => beam.end(),
             };
             let z = match body.shape {
                 Some(_) => ROCK_HIT_Z,

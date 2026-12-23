@@ -4,12 +4,18 @@
 //! and a tiny flash of light. Built like the explosions
 //! (`crate::explosion`), only much smaller and shorter. Presentation only.
 //!
-//! Triggered by the replicated `ProjectileHit` the sim leaves where a shot lands, not by its
-//! `Damage` message, which can be emitted again during a rollback. Every hit shares the
-//! effect assets of its surface; only its direction and strength are set per hit.
+//! Every hit shares the effect assets of its surface; only its direction and strength are set
+//! per hit.
+//!
+//! [`ShotLanded`] tells of each landed shot once: these effects, the shield's bubble
+//! (`crate::shield`) and the impact sounds (`crate::audio`) read it. It comes from the
+//! replicated `ProjectileHit` the sim leaves where a shot lands, not from its `Damage`
+//! message, which can be emitted again during a rollback. The health and shield charge a bolt
+//! takes change too: [`UnseenBoltDamage`] tells whoever watches those which losses are a
+//! bolt's, so no hit shows or sounds twice.
 
 use avian2d::prelude::{Position, SpatialQuery, SpatialQueryFilter};
-use bevy::{camera::visibility::RenderLayers, prelude::*};
+use bevy::{camera::visibility::RenderLayers, platform::collections::HashMap, prelude::*};
 use bevy_hanabi::{Gradient, prelude::*};
 use kyper_sim::light::blocked_by_cross_section;
 use kyper_sim::prelude::*;
@@ -149,7 +155,95 @@ const FLASH_SECS: f32 = 0.12;
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<HitAssets>()
-        .add_systems(Update, show_projectile_hits);
+        .init_resource::<UnseenBoltDamage>()
+        .add_message::<ShotLanded>()
+        .add_systems(Update, (detect_landed_shots, show_landed_shots).chain());
+}
+
+/// A shot landing on something, once per shot.
+#[derive(Message, Clone, Copy, Debug)]
+pub struct ShotLanded {
+    pub target: Entity,
+    pub surface: HitSurface,
+    pub kind: ProjectileKind,
+    /// Where (world space): on a shield, where the shot crossed its outline.
+    pub at: Vec2,
+    /// The way the shot flew.
+    pub direction: Dir2,
+    /// Differs between shots, for the effects' variation.
+    pub seed: u32,
+}
+
+/// What a hit's damage comes off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DamageLayer {
+    Shield,
+    /// The body's own health, with its parts.
+    Body,
+}
+
+/// How long (s) a landed bolt's damage may take to arrive: a lost packet's resend.
+const DAMAGE_ARRIVES_WITHIN_SECS: f32 = 0.5;
+
+/// The bolts that landed but whose damage the client hasn't seen yet, by what they hit, with
+/// when (s) the last one landed. Not shells and rockets: what they do is their blast's.
+#[derive(Resource, Default)]
+pub struct UnseenBoltDamage(HashMap<(Entity, DamageLayer), f32>);
+
+impl UnseenBoltDamage {
+    fn landed(&mut self, shot: &ShotLanded, now: f32) {
+        self.0
+            .retain(|_, landed| now - *landed <= DAMAGE_ARRIVES_WITHIN_SECS);
+        let layer = match shot.surface {
+            HitSurface::Shield => DamageLayer::Shield,
+            HitSurface::Hull | HitSurface::Rock => DamageLayer::Body,
+        };
+        match shot.kind {
+            ProjectileKind::Bolt | ProjectileKind::Charged { .. } => {
+                self.0.insert((shot.target, layer), now);
+            }
+            ProjectileKind::Shell | ProjectileKind::Rocket | ProjectileKind::EmpRocket => {}
+        }
+    }
+
+    /// Whether a loss of `target` seen at `now` is that of bolts that landed on it, which
+    /// [`ShotLanded`] told of. It accounts for all of them: their losses can arrive as one.
+    pub fn explains_loss(&mut self, target: Entity, layer: DamageLayer, now: f32) -> bool {
+        self.0
+            .remove(&(target, layer))
+            .is_some_and(|landed| now - landed <= DAMAGE_ARRIVES_WITHIN_SECS)
+    }
+}
+
+pub(crate) fn detect_landed_shots(
+    hits: Query<(Entity, &ProjectileHit, &Position), Added<ProjectileHit>>,
+    shielded: Query<(&Position, &Transform, &ShieldOutline)>,
+    time: Res<Time>,
+    mut unseen_damage: ResMut<UnseenBoltDamage>,
+    mut landed: MessageWriter<ShotLanded>,
+) {
+    for (entity, hit, position) in &hits {
+        let at = match (hit.surface, shielded.get(hit.target)) {
+            (HitSurface::Shield, Ok((center, transform, outline))) => onto_shield(
+                position.0,
+                hit.direction,
+                center.0,
+                transform.rotation,
+                outline,
+            ),
+            _ => position.0,
+        };
+        let shot = ShotLanded {
+            target: hit.target,
+            surface: hit.surface,
+            kind: hit.kind,
+            at,
+            direction: hit.direction,
+            seed: entity.to_bits() as u32 ^ at.x.to_bits() ^ at.y.to_bits().rotate_left(16),
+        };
+        unseen_damage.landed(&shot, time.elapsed_secs());
+        landed.write(shot);
+    }
 }
 
 #[derive(Resource)]
@@ -211,15 +305,13 @@ impl HitAssets {
     }
 }
 
-/// Each hit once, as it arrives, in the views whose player sees where it landed: on a ship
-/// (or anything else that hides in the dark), only if they see that, as a hit never reveals
-/// a ship (PLAN §7.4); on rocks and derelicts, which are always visible, if they have line
-/// of sight to the spot.
-fn show_projectile_hits(
-    hits: Query<(Entity, &ProjectileHit, &Position), Added<ProjectileHit>>,
-    targets: Query<(&Position, Has<Observable>, Option<&AsteroidShape>)>,
-    shielded: Query<(&Transform, &Shield, Option<&ShipStats>)>,
-    transport_config: Res<TransportConfig>,
+/// Each hit in the views whose player sees where it landed: on a ship (or anything else that
+/// hides in the dark), only if they see that, as a hit never reveals a ship (PLAN §7.4); on
+/// rocks and derelicts, which are always visible, if they have line of sight to the spot.
+fn show_landed_shots(
+    mut landed: MessageReader<ShotLanded>,
+    targets: Query<(Has<Observable>, Option<&AsteroidShape>)>,
+    shields: Query<&Shield>,
     ships: Query<&Position>,
     sight: LocalSight,
     spatial: SpatialQuery,
@@ -227,26 +319,13 @@ fn show_projectile_hits(
     assets: Res<HitAssets>,
     mut commands: Commands,
 ) {
-    for (entity, hit, position) in &hits {
+    for hit in landed.read() {
         let target = targets.get(hit.target).ok();
         let outward = -*hit.direction;
-        let shield = shielded.get(hit.target).ok();
-        let at = match (hit.surface, target, shield) {
-            (HitSurface::Shield, Some((center, ..)), Some((transform, _, ship))) => {
-                let outline = ShieldOutline::of(ship, &transport_config);
-                onto_shield(
-                    position.0,
-                    hit.direction,
-                    center.0,
-                    transform.rotation,
-                    &outline,
-                )
-            }
-            _ => position.0,
-        };
+        let at = hit.at;
         let seeing = match target {
-            Some((_, true, _)) => sight.layers_drawing(hit.target),
-            Some((_, false, _)) | None => {
+            Some((true, _)) => sight.layers_drawing(hit.target),
+            Some((false, _)) | None => {
                 let target_filter = SpatialQueryFilter::from_excluded_entities([hit.target]);
                 sight.layers_where(|view: &PlayerView| {
                     ships.get(view.ship).is_ok_and(|ship| {
@@ -265,7 +344,7 @@ fn show_projectile_hits(
             continue;
         }
         let z = match target {
-            Some((_, _, Some(_))) => ROCK_HIT_Z,
+            Some((_, Some(_))) => ROCK_HIT_Z,
             Some(_) | None => HIT_Z,
         };
         let strength = match hit.kind {
@@ -275,12 +354,12 @@ fn show_projectile_hits(
             ProjectileKind::Shell | ProjectileKind::Rocket | ProjectileKind::EmpRocket => 1.0,
         };
         // How far the shield it struck is from full: 0 off a hull or rock.
-        let weakness = match (hit.surface, shield) {
-            (HitSurface::Shield, Some((_, shield, _))) => 1.0 - shield.fraction(),
+        let weakness = match (hit.surface, shields.get(hit.target)) {
+            (HitSurface::Shield, Ok(shield)) => 1.0 - shield.fraction(),
             _ => 0.0,
         };
         let strength = strength * (1.0 + WEAK_SHIELD_EXTRA_STRENGTH * weakness);
-        let seed = entity.to_bits() as u32 ^ at.x.to_bits() ^ at.y.to_bits().rotate_left(16);
+        let seed = hit.seed;
         spawn_hit(
             &mut commands,
             &assets,

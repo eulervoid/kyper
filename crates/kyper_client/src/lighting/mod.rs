@@ -37,6 +37,7 @@ mod preview_material;
 mod rock_texture;
 mod scene_looks;
 mod scene_material;
+mod shield_material;
 mod slice_rows;
 mod slice_rows_pipeline;
 mod star;
@@ -58,6 +59,7 @@ pub use scene_material::{
     RockCrystals, SceneMaterial, SightFog, additive_glow, model_scene_material, overhang,
     plating_scene_material, rock_scene_material, scene_material,
 };
+pub use shield_material::{MAX_EDGES, MAX_STRIKES, ShieldMaterial, ShieldParams};
 pub use slice_rows::LampPlace;
 pub(crate) use slice_rows::{GpuInputs, SliceInputs};
 pub use star::{ShadowlessLamp, StarLooks};
@@ -154,7 +156,7 @@ pub fn plugin(app: &mut App) {
         .init_resource::<ModelTexture>()
         .add_plugins((
             materials::plugin,
-            scene_material::plugin,
+            (scene_material::plugin, shield_material::plugin),
             preview_material::plugin,
             cutaway::plugin,
             scene_looks::plugin,

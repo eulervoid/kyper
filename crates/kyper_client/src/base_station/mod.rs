@@ -52,7 +52,7 @@ use lightyear::prelude::{LocalId, MessageSender};
 use crate::button_labels::ButtonLabels;
 use crate::child_server::ChildServer;
 use crate::graphics::GraphicsMode;
-use crate::headline::{HeadlineSize, headline};
+use crate::headline::{HeadlineKind, HeadlineSize, headline};
 use crate::icons::{Icon, IconNode, accent_color};
 use crate::input::{SteeringByDevice, spawn_listed_controls};
 use crate::key_hints::{KeyHint, hint_line};
@@ -412,7 +412,12 @@ fn spawn_header(panel: &mut ChildSpawnerCommands, font: &UiFont) {
         })
         .with_children(|header| {
             header.spawn((
-                headline("BASE STATION", HeadlineSize::Header, colors::TEXT),
+                headline(
+                    "BASE STATION",
+                    HeadlineKind::Words,
+                    HeadlineSize::Header,
+                    colors::TEXT,
+                ),
                 // So the row is no taller than the buttons.
                 LineHeight::Px(HEADER_BUTTON_HEIGHT),
                 Node {

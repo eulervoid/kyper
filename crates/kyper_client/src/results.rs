@@ -12,7 +12,7 @@ use kyper_profile::{ChangedPart, MatchBalance, sell_price};
 use kyper_sim::prelude::*;
 
 use crate::base_station::Profiles;
-use crate::headline::{HeadlineSize, headline};
+use crate::headline::{HeadlineKind, HeadlineSize, headline};
 use crate::icons::{Icon, IconNode, accent_color};
 use crate::livery;
 use crate::ui::{self, DefaultFocus, GAP, TEXT_SIZE, UiFont, colors};
@@ -164,9 +164,15 @@ fn spawn_report(
                     heading.spawn((
                         apart(),
                         children![
-                            headline(outcome, HeadlineSize::Outcome, outcome_color),
+                            headline(
+                                outcome,
+                                HeadlineKind::Words,
+                                HeadlineSize::Outcome,
+                                outcome_color
+                            ),
                             headline(
                                 format!("{} CR", value_gained.unsigned_abs()),
+                                HeadlineKind::Number,
                                 HeadlineSize::Outcome,
                                 value_color,
                             ),

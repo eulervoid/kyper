@@ -102,7 +102,7 @@ pub enum ProfileRequest {
     /// sale and the credits are enough.
     Buy(Thing),
     /// Sell one item, weapon or module from the stash for half its price
-    /// (`kyper_profile::sell_price`); the loadout lets go of it if the stash has no more.
+    /// (`kyper_profile::sell_price`), if it holds more of them than the loadout takes.
     Sell(Thing),
     /// Buy all these modules for their prices, or none if the credits aren't enough
     /// (`Stash::buy_modules`).
@@ -121,7 +121,7 @@ impl ProfileRequest {
                 profile.stash.buy(thing);
             }
             ProfileRequest::Sell(thing) => {
-                profile.sell(thing, hold_config, modules);
+                profile.sell(thing);
             }
             ProfileRequest::BuyModules(modules) => {
                 profile.stash.buy_modules(&modules);

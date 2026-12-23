@@ -1,9 +1,48 @@
 //! What the base station lists: every item, weapon and module, with a description of what
-//! it does and how it is used ([`description`], [`usage`]). Their icons are the HUD's
+//! it does and how it is used ([`description`], [`usage`]), and the order to find them in
+//! ([`things_by_kind_and_price`]). Their icons are the HUD's
 //! (`crate::icons`).
 
+use kyper_profile::price;
 use kyper_sim::fitting::{Bow, Core, Engine, Jets, Module};
 use kyper_sim::prelude::*;
+
+/// What a thing is for: things of a kind are listed together, in this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ThingKind {
+    Item,
+    Weapon,
+    Bow,
+    Core,
+    /// The rest of the hull: segments and the stern.
+    Hull,
+    Engine,
+    Jets,
+}
+
+impl ThingKind {
+    fn of(thing: Thing) -> Self {
+        match thing {
+            Thing::Item(_) => ThingKind::Item,
+            Thing::Weapon(_) => ThingKind::Weapon,
+            Thing::Module(Module::Bow(_)) => ThingKind::Bow,
+            Thing::Module(Module::Core(_)) => ThingKind::Core,
+            Thing::Module(Module::Frame | Module::CargoPod | Module::Stern) => ThingKind::Hull,
+            Thing::Module(Module::Engine(_)) => ThingKind::Engine,
+            Thing::Module(Module::Jets(_)) => ThingKind::Jets,
+        }
+    }
+}
+
+/// Every item, weapon and module: by kind, and the cheapest of a kind first.
+pub(super) fn things_by_kind_and_price() -> Vec<Thing> {
+    let items = ItemKind::ALL.into_iter().map(Thing::Item);
+    let weapons = WeaponKind::ALL.into_iter().map(Thing::Weapon);
+    let modules = Module::ALL.into_iter().map(Thing::Module);
+    let mut things: Vec<Thing> = items.chain(weapons).chain(modules).collect();
+    things.sort_by_key(|&thing| (ThingKind::of(thing), price(thing)));
+    things
+}
 
 /// What a thing does.
 pub(super) fn description(thing: Thing) -> &'static str {
@@ -106,8 +145,49 @@ pub(super) struct UseButtons {
     pub swap_weapon: &'static str,
 }
 
-/// How a thing is used in a match.
-pub(super) fn usage(thing: Thing, buttons: &UseButtons) -> String {
+/// What `module` does for a ship, in numbers; nothing for one that only holds others.
+fn module_effects(module: Module, modules: &ModuleConfig, impact: &ImpactConfig) -> Vec<String> {
+    let spec = modules.spec(module);
+    let mut effects = Vec::new();
+    for (newtons, direction) in [
+        (spec.forward_thrust, "AHEAD"),
+        (spec.reverse_thrust, "BACK"),
+        (spec.lateral_thrust, "SIDEWAYS"),
+    ] {
+        if newtons > 0.0 {
+            effects.push(format!("{newtons:.0} N {direction}"));
+        }
+    }
+    if spec.gyro_torque > 0.0 {
+        effects.push(format!("{:.0} N·M TO TURN", spec.gyro_torque));
+    }
+    if spec.hold_grams > 0 {
+        effects.push(format!("{:.2} KG OF HOLD", spec.hold_grams as f32 / 1000.0));
+    }
+    match module {
+        Module::Bow(bow) => {
+            let bow = impact.bow_impact(bow);
+            effects.push(format!(
+                "TAKES ×{}, DEALS ×{} HEAD ON",
+                bow.taken, bow.dealt
+            ));
+        }
+        Module::Core(core) => effects.push(format!("SUPPLIES {} POWER", core.power_budget())),
+        Module::Frame | Module::CargoPod | Module::Stern | Module::Engine(_) | Module::Jets(_) => {}
+    }
+    if module.power() > 0 {
+        effects.push(format!("DRAWS {} POWER", module.power()));
+    }
+    effects
+}
+
+/// How a thing is used in a match, and what a module changes about its ship.
+pub(super) fn usage(
+    thing: Thing,
+    buttons: &UseButtons,
+    modules: &ModuleConfig,
+    impact: &ImpactConfig,
+) -> String {
     let item = buttons.item;
     let item_use = |how: &str| {
         format!("{how}. TAP {item} TO USE THE READY ITEM, HOLD IT TO PICK ONE FROM THE ITEM MENU.")
@@ -131,14 +211,43 @@ pub(super) fn usage(thing: Thing, buttons: &UseButtons) -> String {
             buttons.fire, buttons.swap_weapon
         ),
         Thing::Module(module) => {
-            let lost = "PART OF THE SHIP, AND LOST WITH IT.";
-            match (module, module.power()) {
-                (Module::Core(core), _) => {
-                    format!("SUPPLIES {} POWER. {lost}", core.power_budget())
-                }
-                (_, 0) => lost.into(),
-                (_, power) => format!("DRAWS {power} POWER. {lost}"),
+            let effects = module_effects(module, modules, impact);
+            let lost = "LOST WITH THE SHIP.";
+            match effects.is_empty() {
+                true => lost.into(),
+                false => format!("{}. {lost}", effects.join(", ")),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn everything_is_listed_once_by_kind_and_then_price() {
+        let things = things_by_kind_and_price();
+        let count = ItemKind::ALL.len() + WeaponKind::ALL.len() + Module::ALL.len();
+        assert_eq!(things.len(), count);
+        for pair in things.windows(2) {
+            let [before, after] =
+                [pair[0], pair[1]].map(|thing| (ThingKind::of(thing), price(thing)));
+            assert_ne!(pair[0], pair[1]);
+            assert!(before <= after, "{pair:?}");
+        }
+    }
+
+    #[test]
+    fn a_module_says_what_it_changes() {
+        let effects = |module| {
+            module_effects(module, &ModuleConfig::default(), &ImpactConfig::default()).join(", ")
+        };
+        assert_eq!(
+            effects(Module::Engine(Engine::Vectored)),
+            "60 N AHEAD, 20 N BACK, 38 N SIDEWAYS, DRAWS 6 POWER"
+        );
+        assert_eq!(effects(Module::CargoPod), "1.60 KG OF HOLD");
+        assert_eq!(effects(Module::Frame), "");
     }
 }

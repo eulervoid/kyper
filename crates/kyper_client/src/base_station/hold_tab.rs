@@ -14,7 +14,7 @@ use super::configurator::SpineDrafts;
 use super::profiles::Profiles;
 use super::{
     ARROW_WIDTH, CELL_WIDTH, ICON_SIZE, KeyHint, KeyHints, PRICE_WIDTH, PageSet, RowThing,
-    ShownPlayer, cell, icon, list, price_cell, row_name, spawn_list_header, stash_count_text,
+    ShownPlayer, cell, icon, list, price_cell, row_name, spawn_list_header,
 };
 use crate::icons::accent_color;
 use crate::ui::{self, GAP, RowButton, Step, TEXT_SIZE, UiFont, colors};
@@ -121,7 +121,7 @@ enum TradeKind {
     Take,
     /// Into the stash.
     Buy,
-    /// Out of the stash; the hold lets go of it if the stash runs short.
+    /// Out of the stash, but not what the hold or the ship takes.
     Sell,
 }
 
@@ -152,7 +152,7 @@ impl TradeKind {
                 affordable.then_some(ProfileRequest::Buy(thing))
             }
             TradeKind::Sell => {
-                let sells = profile.stash.clone().sell(thing);
+                let sells = profile.spare_count(thing) > 0;
                 sells.then_some(ProfileRequest::Sell(thing))
             }
         }
@@ -381,7 +381,7 @@ fn show_hold(
             let count = carried_count(&profile.loadout.carried, *thing);
             ui::set_text(&mut text, count.to_string());
         } else if let Some(StashCount(thing)) = stash {
-            ui::set_text(&mut text, stash_count_text(&profile.stash, *thing));
+            ui::set_text(&mut text, profile.stash.count(*thing).to_string());
         } else if let Some(Weight(thing)) = weight {
             ui::set_text(&mut text, kilograms(profiles.hold_config.grams(*thing)));
         }
@@ -510,13 +510,9 @@ fn spread() -> Node {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
-    use bevy::camera::NormalizedRenderTarget;
-    use bevy::picking::backend::HitData;
-    use bevy::picking::pointer::{Location, PointerButton, PointerId};
     use bevy::ui_widgets::ButtonPlugin;
 
+    use super::super::click::click;
     use super::*;
 
     fn configs() -> (HoldConfig, ModuleConfig) {
@@ -587,53 +583,15 @@ mod tests {
     }
 
     #[test]
-    fn selling_what_is_taken_lowers_it_once_the_stash_runs_short() {
+    fn what_is_taken_is_put_back_before_it_sells() {
         let mut profile = profile_with(0, vec![ItemKind::RepairKit; 2]);
         make(TradeKind::Take, KIT, &mut profile);
-        let taken = |profile: &Profile| profile.loadout.carried.count(ItemKind::RepairKit);
 
         assert!(make(TradeKind::Sell, KIT, &mut profile));
-        assert_eq!(taken(&profile), 1);
+        assert!(!make(TradeKind::Sell, KIT, &mut profile), "taken");
+        assert!(make(TradeKind::PutBack, KIT, &mut profile));
         assert!(make(TradeKind::Sell, KIT, &mut profile));
-        assert_eq!(taken(&profile), 0);
         assert!(!make(TradeKind::Sell, KIT, &mut profile), "none left");
-    }
-
-    /// Presses, clicks and releases the mouse on `target`, in the order a real click does.
-    fn click(app: &mut App, target: Entity) {
-        let location = Location {
-            target: NormalizedRenderTarget::None {
-                width: 1,
-                height: 1,
-            },
-            position: Vec2::ZERO,
-        };
-        let pointer = Pointer::new(PointerId::Mouse, location);
-        let hit = HitData::new(Entity::PLACEHOLDER, 0.0, None, None);
-        let world = app.world_mut();
-        world.trigger(PointerPress {
-            entity: target,
-            pointer: pointer.clone(),
-            button: PointerButton::Primary,
-            hit: hit.clone(),
-            count: 1,
-        });
-        world.flush();
-        world.trigger(PointerClick {
-            entity: target,
-            pointer: pointer.clone(),
-            button: PointerButton::Primary,
-            hit: hit.clone(),
-            duration: Duration::ZERO,
-            count: 1,
-        });
-        world.trigger(PointerRelease {
-            entity: target,
-            pointer,
-            button: PointerButton::Primary,
-            hit,
-        });
-        world.flush();
     }
 
     /// The row's mouse click and its keys both arrive as [`Activate`].

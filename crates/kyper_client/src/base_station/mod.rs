@@ -1,15 +1,16 @@
 //! The base station, the first screen and the one around every match (`docs/PLAN.md` §11.8):
-//! the local players fit their ships, pack their holds, set the match up and launch.
+//! the local players fit their ships, pack their holds, trade, set the match up and launch.
 //!
 //! One panel that never moves: tabs on top, the open tab's page, and below it the details of
 //! what is focused beside what launching does. The tabs:
 //! - **Ship** ([`configurator`]): what is fitted, the options for each slot, how it flies.
 //! - **Hold** ([`hold_tab`]): the items and spare weapons the ship takes in.
+//! - **Trade** ([`trade_tab`]): the stash to sell from, and everything there is to buy.
 //! - **Match** ([`match_tab`]): who plays, hosting and joining, the match's rules.
 //! - **Settings** (`preferences`): steering, graphics and the controls.
 //!
-//! There is no separate shop: fitting something the stash lacks buys it, and the hold tab's
-//! rows have buttons to buy and sell.
+//! Fitting something the stash lacks buys it too, and the hold tab's rows have buttons to buy
+//! and sell.
 //!
 //! A local player joins by pressing a button on their device ([`join_and_leave`]). With two,
 //! the panel shows one player's ship and hold at a time ([`ShownPlayer`]). Each has their own
@@ -25,10 +26,13 @@
 //! profiles alone.
 
 mod catalog;
+#[cfg(test)]
+mod click;
 mod configurator;
 mod hold_tab;
 mod match_tab;
 mod profiles;
+mod trade_tab;
 
 use bevy::{
     input::InputSystems,
@@ -40,8 +44,10 @@ use bevy::{
     ui::InteractionDisabled,
     ui_widgets::{Activate, Button, TextInput},
 };
-use kyper_net::protocol::{LobbyChannel, Readiness, ServerMatch, ServerRoster, SetReadiness};
-use kyper_profile::{Stash, gear_price, price, sell_price};
+use kyper_net::protocol::{
+    LobbyChannel, ProfileRequest, Readiness, ServerMatch, ServerRoster, SetReadiness,
+};
+use kyper_profile::{gear_price, price, sell_price};
 use kyper_sim::prelude::*;
 use lightyear::prelude::{LocalId, MessageSender};
 
@@ -62,55 +68,60 @@ use profiles::LocalProfiles;
 pub(crate) use profiles::{Profiles, ServerProfile};
 
 pub fn plugin(app: &mut App) {
-    app.add_plugins((configurator::plugin, hold_tab::plugin, match_tab::plugin))
-        .init_resource::<Roster>()
-        .init_resource::<LocalProfiles>()
-        .init_resource::<Tab>()
-        .init_resource::<ShownPlayer>()
-        .add_observer(switch_tab)
-        .add_observer(switch_player)
-        .add_systems(
-            OnEnter(GameState::BaseStation),
-            (fit_loadouts, spawn_base_station).chain(),
-        )
-        .add_systems(
-            PreUpdate,
-            join_and_leave
-                .run_if(in_state(GameState::BaseStation))
-                .after(InputSystems)
-                // So the key that joins doesn't also press the focused button.
-                .before(InputFocusSystems::Dispatch),
-        )
-        .add_systems(Update, profiles::receive_own_profile)
-        .configure_sets(
-            Update,
-            (PageSet::Open, PageSet::Fill, PageSet::Focus, PageSet::Show)
-                .chain()
-                .after(profiles::receive_own_profile)
-                .before(ui::focus_default_item)
-                .run_if(in_state(GameState::BaseStation)),
-        )
-        .add_systems(
-            Update,
+    app.add_plugins((
+        configurator::plugin,
+        hold_tab::plugin,
+        trade_tab::plugin,
+        match_tab::plugin,
+    ))
+    .init_resource::<Roster>()
+    .init_resource::<LocalProfiles>()
+    .init_resource::<Tab>()
+    .init_resource::<ShownPlayer>()
+    .add_observer(switch_tab)
+    .add_observer(switch_player)
+    .add_systems(
+        OnEnter(GameState::BaseStation),
+        (fit_loadouts, spawn_base_station).chain(),
+    )
+    .add_systems(
+        PreUpdate,
+        join_and_leave
+            .run_if(in_state(GameState::BaseStation))
+            .after(InputSystems)
+            // So the key that joins doesn't also press the focused button.
+            .before(InputFocusSystems::Dispatch),
+    )
+    .add_systems(Update, profiles::receive_own_profile)
+    .configure_sets(
+        Update,
+        (PageSet::Open, PageSet::Fill, PageSet::Focus, PageSet::Show)
+            .chain()
+            .after(profiles::receive_own_profile)
+            .before(ui::focus_default_item)
+            .run_if(in_state(GameState::BaseStation)),
+    )
+    .add_systems(
+        Update,
+        (
+            open_page.in_set(PageSet::Open),
+            focus_first_item.in_set(PageSet::Focus),
             (
-                open_page.in_set(PageSet::Open),
-                focus_first_item.in_set(PageSet::Focus),
-                (
-                    show_tab_buttons,
-                    show_players,
-                    show_key_hints,
-                    show_credits,
-                    show_details,
-                    show_launch,
-                    tint_row_icons,
-                )
-                    .in_set(PageSet::Show),
-            ),
-        )
-        .add_systems(
-            OnExit(MatchState::Running),
-            settle_profiles.run_if(resource_exists::<TakenLoadouts>),
-        );
+                show_tab_buttons,
+                show_players,
+                show_key_hints,
+                show_credits,
+                show_details,
+                show_launch,
+                tint_row_icons,
+            )
+                .in_set(PageSet::Show),
+        ),
+    )
+    .add_systems(
+        OnExit(MatchState::Running),
+        settle_profiles.run_if(resource_exists::<TakenLoadouts>),
+    );
 }
 
 /// How the panel is brought up to date each frame.
@@ -182,6 +193,8 @@ pub(crate) enum Tab {
     Ship,
     /// What the ship takes in besides.
     Hold,
+    /// Selling out of the stash and buying into it.
+    Trade,
     /// Who plays, and by which rules.
     Match,
     /// Steering, graphics and the controls.
@@ -189,12 +202,13 @@ pub(crate) enum Tab {
 }
 
 impl Tab {
-    pub(crate) const ALL: [Tab; 4] = [Tab::Ship, Tab::Hold, Tab::Match, Tab::Settings];
+    pub(crate) const ALL: [Tab; 5] = [Tab::Ship, Tab::Hold, Tab::Trade, Tab::Match, Tab::Settings];
 
     pub(crate) fn caption(self) -> &'static str {
         match self {
             Tab::Ship => "SHIP",
             Tab::Hold => "HOLD",
+            Tab::Trade => "TRADE",
             Tab::Match => "MATCH",
             Tab::Settings => "SETTINGS",
         }
@@ -255,6 +269,10 @@ struct PlayerButton(usize);
 #[derive(Component)]
 struct CreditsText;
 
+/// Shows what the shown player's stash is worth (`Stash::worth`), beside the credits.
+#[derive(Component)]
+struct StashWorthText;
+
 /// Names buttons on the shown player's device, a line each.
 #[derive(Component)]
 struct KeyHints(Vec<KeyHint>);
@@ -269,6 +287,12 @@ enum KeyHint {
     Take,
     BuyOne,
     SellOne,
+    /// Sell one of the focused thing, with the button that buys on other rows.
+    SellOnConfirm,
+    /// From the trade tab's stash to what is for sale.
+    ToGoods,
+    /// And back.
+    ToStash,
 }
 
 /// The thing a row lists, for its details.
@@ -387,11 +411,17 @@ fn spawn_header(panel: &mut ChildSpawnerCommands, font: &UiFont) {
                     ..default()
                 },
             ));
-            for tab in Tab::ALL {
-                header
-                    .spawn((TabButton(tab), header_button(font, tab.caption())))
-                    .observe(switch_to_clicked_tab);
-            }
+            header
+                .spawn(Node {
+                    column_gap: px(GAP / 2.0),
+                    ..default()
+                })
+                .with_children(|tabs| {
+                    for tab in Tab::ALL {
+                        tabs.spawn((TabButton(tab), header_button(font, tab.caption())))
+                            .observe(switch_to_clicked_tab);
+                    }
+                });
             header.spawn((
                 KeyHints(vec![KeyHint::SwitchTab]),
                 font.text("", TEXT_SIZE, colors::SECONDARY_TEXT),
@@ -405,7 +435,6 @@ fn spawn_header(panel: &mut ChildSpawnerCommands, font: &UiFont) {
                     ..default()
                 },
             ));
-            header.spawn((CreditsText, font.text("", TEXT_SIZE, colors::TEXT)));
         });
 }
 
@@ -468,6 +497,19 @@ fn spawn_launch(footer: &mut ChildSpawnerCommands, font: &UiFont) {
             ..default()
         })
         .with_children(|launch| {
+            launch.spawn((
+                Node {
+                    justify_content: JustifyContent::SpaceBetween,
+                    ..default()
+                },
+                children![
+                    (CreditsText, font.text("", TEXT_SIZE, colors::TEXT)),
+                    (
+                        StashWorthText,
+                        font.text("", TEXT_SIZE, colors::SECONDARY_TEXT)
+                    ),
+                ],
+            ));
             for (caption, line) in [
                 ("MATCH", LaunchText::Match),
                 ("LOST IF YOUR SHIP IS", LaunchText::AtRisk),
@@ -564,6 +606,7 @@ fn open_page(
         .with_children(|page| match content.tab {
             Tab::Ship => spawn_ship_tab(page, &font, preview.0.clone()),
             Tab::Hold => hold_tab::spawn_hold_tab(page, &font),
+            Tab::Trade => trade_tab::spawn_trade_tab(page, &font),
             Tab::Match => match_tab::spawn_match_tab(page, &font, content.connection),
             Tab::Settings => {
                 page.spawn(Node {
@@ -726,15 +769,6 @@ fn price_cell(font: &UiFont, text: &str) -> impl Bundle {
             ..default()
         },
     )
-}
-
-/// How many of `thing` the stash holds.
-fn stash_count_text(stash: &Stash, thing: Thing) -> String {
-    match thing {
-        Thing::Item(kind) => stash.item_count(kind).to_string(),
-        Thing::Weapon(kind) => stash.weapon_count(kind).to_string(),
-        Thing::Module(module) => stash.module_count(module).to_string(),
-    }
 }
 
 /// Tabs switch round with the shoulder buttons, on the base station.
@@ -932,6 +966,11 @@ fn show_key_hints(
                     label("ENTER", GamepadButton::South)
                 ),
                 KeyHint::SellOne => format!("{sell}: SELL ONE"),
+                KeyHint::SellOnConfirm => {
+                    format!("{}: SELL ONE", label("ENTER", GamepadButton::South))
+                }
+                KeyHint::ToGoods => "RIGHT: TO WHAT IS FOR SALE".into(),
+                KeyHint::ToStash => "LEFT: TO YOUR STASH".into(),
             })
             .collect();
         ui::set_text(&mut text, lines.join("\n"));
@@ -941,13 +980,17 @@ fn show_key_hints(
 fn show_credits(
     player: Res<ShownPlayer>,
     profiles: Profiles,
-    mut credits: Query<&mut Text, With<CreditsText>>,
+    mut credits: Query<&mut Text, (With<CreditsText>, Without<StashWorthText>)>,
+    mut worths: Query<&mut Text, With<StashWorthText>>,
 ) {
+    let stash = profiles.get(player.0).map(|profile| &profile.stash);
     for mut text in &mut credits {
-        let shown = profiles.get(player.0).map_or(String::new(), |profile| {
-            format!("CREDITS {}", profile.stash.credits())
-        });
-        ui::set_text(&mut text, shown);
+        let shown = stash.map(|stash| format!("CREDITS {} CR", stash.credits()));
+        ui::set_text(&mut text, shown.unwrap_or_default());
+    }
+    for mut text in &mut worths {
+        let shown = stash.map(|stash| format!("STASH WORTH {} CR", stash.worth()));
+        ui::set_text(&mut text, shown.unwrap_or_default());
     }
 }
 
@@ -960,6 +1003,7 @@ fn show_details(
     labels: ButtonLabels,
     steering: Res<SteeringByDevice>,
     graphics: Res<GraphicsMode>,
+    impact: Res<ImpactConfig>,
     things: Query<&RowThing>,
     preferences: Query<&Preference>,
     rules: Query<&MatchRule>,
@@ -1015,7 +1059,7 @@ fn show_details(
             (None, DetailsText::Name | DetailsText::Usage | DetailsText::Facts) => String::new(),
             (Some(thing), DetailsText::Name) => ui::thing_name(thing).to_string(),
             (Some(thing), DetailsText::Description) => catalog::description(thing).to_string(),
-            (Some(thing), DetailsText::Usage) => catalog::usage(thing, &buttons),
+            (Some(thing), DetailsText::Usage) => catalog::usage(thing, &buttons, &profiles.modules, &impact),
             (Some(thing), DetailsText::Facts) => {
                 let (buy, sell) = (price(thing), sell_price(thing));
                 let trade = match buy > credits {
@@ -1124,9 +1168,10 @@ fn show_launch(
         },
         ui::clock(settings.duration.as_secs_f64())
     );
-    let at_risk = profiles
-        .get(player.0)
-        .map_or(0, |profile| gear_price(&profile.loadout.gear()));
+    let at_risk = profiles.get(player.0).map_or(0, |profile| {
+        let loadout = drafts.loadout(player.0, profile);
+        gear_price(&loadout.as_ref().unwrap_or(&profile.loadout).gear())
+    });
     for (line, mut text) in &mut texts.p1() {
         let shown = match line {
             LaunchText::Match => summary.clone(),
@@ -1141,10 +1186,13 @@ fn show_launch(
 }
 
 /// Asks the server to mark this game's player the other way. The server takes the loadout
-/// it keeps for them once the match starts.
+/// it keeps for them once the match starts: the ship they drafted, which what they bought
+/// since may have completed.
 fn toggle_ready(
     _: On<Activate>,
     session: Res<net::Session>,
+    mut profiles: Profiles,
+    drafts: Res<SpineDrafts>,
     server_rosters: Query<&ServerRoster>,
     local_ids: Query<&LocalId>,
     mut senders: Query<&mut MessageSender<SetReadiness>>,
@@ -1155,13 +1203,23 @@ fn toggle_ready(
     let Some((_, readiness)) = own_seat(*session, &server_rosters, &local_ids) else {
         return;
     };
+    let completed = profiles.get(0).and_then(|profile| {
+        let loadout = drafts.loadout(0, profile)?;
+        (loadout != profile.loadout).then_some(ProfileRequest::SetLoadout(loadout))
+    });
+    if readiness == Readiness::NotReady
+        && let Some(request) = completed
+    {
+        profiles.change(0, [request]);
+    }
     if let Ok(mut sender) = senders.get_mut(client) {
         sender.send::<LobbyChannel>(SetReadiness(readiness.toggled()));
     }
 }
 
-/// Starts a local game's match: takes the loadout each local player picked out of their stash
-/// and into the match settings, under their ship's name. A game that joined readies up instead
+/// Starts a local game's match: takes the loadout each local player picked, with the ship they
+/// drafted (which what they bought since may have completed), out of their stash and into the
+/// match settings, under their ship's name. A game that joined readies up instead
 /// ([`toggle_ready`]).
 fn start_match(
     _: On<Activate>,
@@ -1171,6 +1229,7 @@ fn start_match(
     roster: Res<Roster>,
     hold_config: Res<HoldConfig>,
     modules: Res<ModuleConfig>,
+    drafts: Res<SpineDrafts>,
     mut profiles: ResMut<LocalProfiles>,
     mut settings: ResMut<MatchSettings>,
     mut next_state: ResMut<NextState<GameState>>,
@@ -1189,6 +1248,9 @@ fn start_match(
     settings.loadouts.clear();
     let mut taken = Vec::new();
     for ((index, local), ship) in profiles.0.iter_mut().enumerate().zip(local_ships) {
+        if let Some(loadout) = drafts.loadout(index, &local.profile) {
+            local.profile.loadout = loadout;
+        }
         let stash = &mut local.profile.stash;
         let loadout = stash.fit(&local.profile.loadout, &hold_config, &modules);
         stash

@@ -2207,7 +2207,6 @@ fn a_drilling_ship_pushes_its_rock() {
 #[test]
 fn a_clamped_ship_turns_and_brakes_its_rock() {
     let (mut app, ship, rock) = pushing_setup(3.0);
-    // Pushed sideways at its rim, the gyros keep it from spinning up as fast as it would.
     steer(
         &mut app,
         ship,

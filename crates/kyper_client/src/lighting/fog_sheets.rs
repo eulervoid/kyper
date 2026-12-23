@@ -39,9 +39,19 @@ use kyper_sim::prelude::*;
 
 use super::fog_material::{FOG_TOP, FogNoise};
 use super::materials::shader;
-use super::media_grid::{GRID_SIZE, GRID_TEXEL_SIZE, GRID_TEXELS, GpuFogClouds, MediaFrame};
+use super::media_grid::{GRID_TEXEL_SIZE, GpuFogClouds, MediaFrame};
 use super::{AMBIENT_COLOR, MediaGrid, MediaSystems, STAR_COLOR, SceneBuffers};
 use crate::camera::{MAX_VIEWS, farthest_seen};
+
+/// Texels along x and y of a view's maps, each the size of a media grid texel.
+const MAP_TEXELS: UVec2 = UVec2::new(928, 576);
+/// World size (m) of a view's maps, 232 × 144 m: all that a view ever sees (`widest_view`),
+/// and around it room for the march towards the star, which reads the fog up to 35 m away
+/// (less at the sides, which only the widest windows show).
+const MAP_SIZE: Vec2 = Vec2::new(
+    MAP_TEXELS.x as f32 * GRID_TEXEL_SIZE,
+    MAP_TEXELS.y as f32 * GRID_TEXEL_SIZE,
+);
 
 const WORKGROUP_SIZE: u32 = 8;
 
@@ -123,12 +133,12 @@ impl FromWorld for FogSheetsMaps {
     }
 }
 
-/// A map laid out as the media grid is: the same texels, toroidal.
+/// A map laid out as the media grid is, toroidal, but larger.
 fn map_image() -> Image {
     let mut image = Image::new_uninit(
         Extent3d {
-            width: GRID_TEXELS,
-            height: GRID_TEXELS,
+            width: MAP_TEXELS.x,
+            height: MAP_TEXELS.y,
             depth_or_array_layers: MAX_VIEWS as u32,
         },
         TextureDimension::D2,
@@ -181,7 +191,7 @@ pub struct FogSheetsMaterial {
 struct FogSheetsParams {
     ambient_color: Vec3,
     star_color: Vec3,
-    size: f32,
+    size: Vec2,
 }
 
 impl FogSheetsMaterial {
@@ -190,7 +200,7 @@ impl FogSheetsMaterial {
             params: FogSheetsParams {
                 ambient_color: AMBIENT_COLOR,
                 star_color: STAR_COLOR,
-                size: GRID_SIZE,
+                size: MAP_SIZE,
             },
             density: maps.density.clone(),
             starlight: maps.starlight.clone(),
@@ -352,7 +362,7 @@ fn prepare_sheets_bind_groups(
             continue;
         }
         let mut uniform = UniformBuffer::from(GpuFogSheetsView {
-            origin_texel: view.origin_texel,
+            origin_texel: view.origin_texel(MAP_TEXELS),
             texel_size: GRID_TEXEL_SIZE,
             layer: index as u32,
             towards_star: frame.towards_star,
@@ -408,10 +418,24 @@ fn draw_sheets_maps(
             label: Some("fog_sheets"),
             timestamp_writes: None,
         });
-    let groups = GRID_TEXELS.div_ceil(WORKGROUP_SIZE);
+    let groups = MAP_TEXELS.map(|texels| texels.div_ceil(WORKGROUP_SIZE));
     for (pipeline, bind_group) in [(fill, &bind_groups.fill), (light, &bind_groups.light)] {
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, bind_group, &[]);
-        pass.dispatch_workgroups(groups, groups, 1);
+        pass.dispatch_workgroups(groups.x, groups.y, 1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::camera::widest_view;
+
+    #[test]
+    fn the_fog_fades_out_past_every_view() {
+        // Where `fog_sheets_material.wesl` starts to fade it.
+        assert!(include_str!("fog_sheets_material.wesl").contains("smoothstep(0.85, 0.91,"));
+        let view = widest_view(FOG_TOP);
+        assert!(view.cmple(0.85 * 0.5 * MAP_SIZE).all(), "{view}");
     }
 }

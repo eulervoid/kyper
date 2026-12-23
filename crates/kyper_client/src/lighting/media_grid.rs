@@ -62,13 +62,18 @@ use super::{MediaSystems, SceneBuffers, slice_rows::MAX_LAMPS};
 use crate::camera::{FollowCamera, MAX_VIEWS};
 use crate::graphics::GraphicsMode;
 
-/// Texels along each side of a view's grid.
-pub(super) const GRID_TEXELS: u32 = 640;
+/// Texels along x and y of a view's grid.
+const GRID_TEXELS: UVec2 = UVec2::new(880, 416);
 /// World size (m) of one texel.
 pub(super) const GRID_TEXEL_SIZE: f32 = 0.25;
-/// World size (m) of a view's grid: a 16:9 view from the follow camera and more (the corner
-/// of a 32:9 view lies about 107 m from its centre, past it, where little is seen).
-pub(super) const GRID_SIZE: f32 = GRID_TEXELS as f32 * GRID_TEXEL_SIZE;
+/// World size (m) of a view's grid, 220 × 104 m: all that a view ever sees (`widest_view`),
+/// as past it the grid repeats. In split-screen a particle may read the other view's grid
+/// (`MediaFrame::view_nearest`) a few metres from its effect's origin, so there is some more
+/// room above and below.
+const GRID_SIZE: Vec2 = Vec2::new(
+    GRID_TEXELS.x as f32 * GRID_TEXEL_SIZE,
+    GRID_TEXELS.y as f32 * GRID_TEXEL_SIZE,
+);
 /// Height (m) of the lowest layer (below the deepest dust motes), and between layers: fine
 /// enough for a cone 1 m up, which lights a slab only a few metres thick. The highest is the
 /// fog's top.
@@ -131,8 +136,8 @@ impl FromWorld for MediaGrid {
     fn from_world(world: &mut World) -> Self {
         let mut image = Image::new_uninit(
             Extent3d {
-                width: GRID_TEXELS,
-                height: GRID_TEXELS,
+                width: GRID_TEXELS.x,
+                height: GRID_TEXELS.y,
                 depth_or_array_layers: MAX_VIEWS as u32 * GRID_LAYERS_PER_VIEW,
             },
             TextureDimension::D2,
@@ -173,31 +178,37 @@ pub(crate) struct MediaFrame {
 pub(super) struct MediaFrameView {
     /// The view's camera, in the main world.
     pub camera: Entity,
-    /// World texel coordinate of the grid's lower-left texel.
-    pub origin_texel: IVec2,
+    /// World texel coordinate of the middle of the grid (and of the fog sheets' maps).
+    center_texel: IVec2,
     /// What the view draws: only these lamps light its grid.
     layers: RenderLayers,
 }
 
 impl MediaFrame {
-    /// The view whose grid is centred nearest `point`: the one to read the light at
-    /// `point` from, whichever view draws it.
+    /// The view whose grid `point` lies deepest in: the one to read the light at `point`
+    /// from, whichever view draws it.
     pub(crate) fn view_nearest(&self, point: Vec2) -> u32 {
         self.views
             .iter()
             .enumerate()
             .min_by(|(_, a), (_, b)| {
-                a.center()
-                    .distance_squared(point)
-                    .total_cmp(&b.center().distance_squared(point))
+                a.share_from_center(point)
+                    .total_cmp(&b.share_from_center(point))
             })
             .map_or(0, |(index, _)| index as u32)
     }
 }
 
 impl MediaFrameView {
-    fn center(&self) -> Vec2 {
-        self.origin_texel.as_vec2() * GRID_TEXEL_SIZE + Vec2::splat(GRID_SIZE / 2.0)
+    /// World texel coordinate of the lower-left texel of a map of `texels` around the view.
+    pub fn origin_texel(&self, texels: UVec2) -> IVec2 {
+        self.center_texel - texels.as_ivec2() / 2
+    }
+
+    /// How far `point` is from the grid's centre: 0 there, 1 at the grid's edge.
+    fn share_from_center(&self, point: Vec2) -> f32 {
+        let offset = point - self.center_texel.as_vec2() * GRID_TEXEL_SIZE;
+        (offset.abs() / (0.5 * GRID_SIZE)).max_element()
     }
 }
 
@@ -282,11 +293,11 @@ fn update_media_frame(
             let center_texel = (transform.translation().truncate() / GRID_TEXEL_SIZE)
                 .floor()
                 .as_ivec2();
-            // On a block corner, so the blocks stay put in the world as the camera moves.
-            let origin_texel = center_texel - IVec2::splat(GRID_TEXELS as i32 / 2);
             MediaFrameView {
                 camera: *entity,
-                origin_texel: origin_texel.div_euclid(IVec2::splat(block)) * block,
+                // On a block corner, and so is the origin (half the grid is whole blocks), so
+                // the blocks stay put in the world as the camera moves.
+                center_texel: center_texel.div_euclid(IVec2::splat(block)) * block,
                 layers: layers.cloned().unwrap_or_default(),
             }
         })
@@ -464,7 +475,7 @@ fn write_media_buffers(
             view_lamps.push(GpuMediaLamp::NONE);
         }
         buffers.views[index].set(GpuMediaGridView {
-            origin_texel: view.origin_texel,
+            origin_texel: view.origin_texel(GRID_TEXELS),
             texel_size: GRID_TEXEL_SIZE,
             view_index: index as u32,
             first_layer: index as u32 * GRID_LAYERS_PER_VIEW,
@@ -581,14 +592,18 @@ fn fill_media_grid(
         });
     pass.set_pipeline(compute_pipeline);
     pass.set_bind_group(0, &bind_group.bind_group, &[bind_group.lights_offset]);
-    let groups = GRID_TEXELS.div_ceil(WORKGROUP_SIZE * frame.mode.media_block());
-    pass.dispatch_workgroups(groups, groups, GRID_LAYERS_PER_VIEW);
+    let group_texels = WORKGROUP_SIZE * frame.mode.media_block();
+    pass.dispatch_workgroups(
+        GRID_TEXELS.x.div_ceil(group_texels),
+        GRID_TEXELS.y.div_ceil(group_texels),
+        GRID_LAYERS_PER_VIEW,
+    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::camera::PlayerView;
+    use crate::camera::{PlayerView, widest_view};
     use crate::lighting::slice_rows::LampShows;
 
     #[test]
@@ -646,6 +661,29 @@ mod tests {
         assert_eq!(drawn(1), vec![0, 2]);
     }
 
+    #[test]
+    fn the_grid_covers_every_view() {
+        // The camera is up to an eco block off the grid's centre, and filtering reads the
+        // next texel.
+        let needed = widest_view(GRID_BOTTOM) + 3.0 * GRID_TEXEL_SIZE;
+        assert!(needed.cmple(0.5 * GRID_SIZE).all(), "{needed}");
+    }
+
+    #[test]
+    fn what_a_split_view_shows_lies_in_the_grid_it_is_lit_from() {
+        let view = |center: Vec2| MediaFrameView {
+            camera: Entity::PLACEHOLDER,
+            center_texel: (center / GRID_TEXEL_SIZE).as_ivec2(),
+            layers: RenderLayers::default(),
+        };
+        // Nearer to the first centre in metres, but past the first grid's edge.
+        let frame = MediaFrame {
+            views: vec![view(Vec2::ZERO), view(Vec2::new(70.0, 60.0))],
+            ..default()
+        };
+        assert_eq!(frame.view_nearest(Vec2::new(8.0, 55.0)), 1);
+    }
+
     /// The value of `const <name>` in `source`, as written.
     fn wgsl_constant<'a>(source: &'a str, name: &str) -> &'a str {
         let declaration = source
@@ -659,7 +697,10 @@ mod tests {
     #[test]
     fn the_shaders_read_the_grid_as_it_is_laid_out() {
         let constant = |name| wgsl_constant(super::super::MEDIA_WGSL, name);
-        assert_eq!(constant("MEDIA_GRID_SIZE").parse(), Ok(GRID_SIZE));
+        assert_eq!(
+            constant("MEDIA_GRID_SIZE"),
+            format!("vec2({:?}, {:?})", GRID_SIZE.x, GRID_SIZE.y)
+        );
         assert_eq!(constant("MEDIA_GRID_BOTTOM").parse(), Ok(GRID_BOTTOM));
         assert_eq!(
             constant("MEDIA_GRID_LAYER_STEP").parse(),

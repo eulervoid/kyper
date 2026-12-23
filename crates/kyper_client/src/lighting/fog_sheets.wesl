@@ -130,7 +130,7 @@ fn star_reach(point: vec2<f32>) -> vec4<f32> {
     }
     let direction = sheets_view.towards_star.xy / horizontal;
     let climb = sheets_view.towards_star.z / horizontal;
-    let map_size = f32(textureDimensions(density_map).x) * sheets_view.texel_size;
+    let map_size = vec2<f32>(textureDimensions(density_map)) * sheets_view.texel_size;
     let low = vec2<f32>(sheets_view.origin_texel) * sheets_view.texel_size;
     var depth = vec4(0.0);
     var along = 0.0;

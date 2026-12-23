@@ -22,9 +22,9 @@ const RADIUS: std::ops::Range<f32> = 0.015..0.025;
 /// Half the side (m) of a mote's quad: room for the soft dot the shader draws, about a pixel
 /// wide even at 720p, in split-screen and in the deepest layer (`GlowMaterial::into_specks`).
 const QUAD_HALF: f32 = 0.18;
-/// Side (m) of the square of motes that repeats over the arena: wider than a view, so no
-/// two copies of a mote are ever on screen together.
-const TILE: f32 = 160.0;
+/// Size (m) of the rectangle of motes that repeats over the arena: larger than any view
+/// (`widest_view`), so no two copies of a mote are ever on screen together.
+const TILE: Vec2 = Vec2::new(256.0, 96.0);
 
 pub fn plugin(app: &mut App) {
     app.register_type::<DustMoteLooks>()
@@ -66,7 +66,7 @@ impl DustMoteLooks {
     /// One tile of motes. A mote keeps its place when the looks change: a higher density only
     /// adds motes, and other heights only move them up or down.
     fn tile_mesh(&self) -> Mesh {
-        let count = (TILE * TILE * self.density) as usize;
+        let count = (TILE.element_product() * self.density) as usize;
         let mut random = decoration_random(0x51f1_5eed);
         let mut positions: Vec<[f32; 3]> = Vec::with_capacity(count * 4);
         let mut uvs: Vec<[f32; 2]> = Vec::with_capacity(count * 4);
@@ -165,4 +165,18 @@ fn apply_looks(
         material.set_lamp_color(looks.lamp_color());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::camera::widest_view;
+
+    #[test]
+    fn no_view_shows_two_copies_of_a_mote() {
+        for height in DustMoteLooks::default().layers {
+            let view = 2.0 * (widest_view(height) + QUAD_HALF);
+            assert!(view.cmplt(TILE).all(), "{view} at {height} m");
+        }
+    }
 }

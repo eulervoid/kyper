@@ -120,15 +120,21 @@ pub fn plugin(app: &mut App) {
 /// the plane: what is laid out over the arena as a backdrop reaches this far, so that its end
 /// is never in view.
 pub fn farthest_seen(arena: &ArenaConfig, height: f32) -> Vec2 {
+    let bounds = arena.bounds();
+    let edge = bounds.max.max(-bounds.min);
+    edge + FARTHEST_OVERSHOOT + widest_view(height)
+}
+
+/// How far (m) from its camera, along x and y, any view ever sees at `height` (m) over the
+/// plane, in windows up to [`WIDEST_WINDOW`].
+pub fn widest_view(height: f32) -> Vec2 {
     let view = |camera_height: f32, aspect_ratio: f32| {
         let half_height = (camera_height - height) * (FIELD_OF_VIEW.to_radians() / 2.0).tan();
         Vec2::new(half_height * aspect_ratio, half_height)
     };
     let single = view(SINGLE_VIEW_HEIGHT, WIDEST_WINDOW);
     let split = view(SPLIT_VIEW_HEIGHT, WIDEST_WINDOW / MAX_VIEWS as f32);
-    let bounds = arena.bounds();
-    let edge = bounds.max.max(-bounds.min);
-    edge + FARTHEST_OVERSHOOT + single.max(split)
+    single.max(split)
 }
 
 /// A camera looking straight down from above `position`, rendering in `order` into an

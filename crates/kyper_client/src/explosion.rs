@@ -489,13 +489,12 @@ fn spawn_explosion(
 pub(crate) struct ReadsMediaGrid;
 
 /// Keep each effect reading the media grid filled around it: with split-screen, the one
-/// whose centre is nearest the effect, in every view. Materials instead read the grid of
+/// whose grid the effect lies deepest in, in every view. Materials instead read the grid of
 /// the view drawing them, which they can do per view in their shader. An effect can't,
 /// because its view is a property set here once for all views. Picking by the effect is
-/// nearly as good: a point on screen is within half a view's diagonal of that view's
-/// camera, inside half a grid, so the grid nearest to the point covers it too; but it holds
-/// the lamps that grid's view draws. Smoke a few metres from the effect's origin stays
-/// inside it as well.
+/// nearly as good: a point on screen lies in that view's grid, so the one it lies deepest
+/// in covers it too; but it holds the lamps that grid's view draws. Smoke a few metres from
+/// the effect's origin stays inside it as well.
 fn follow_light_views(
     frame: Res<MediaFrame>,
     mut effects: Query<(&GlobalTransform, &mut EffectProperties), With<ReadsMediaGrid>>,

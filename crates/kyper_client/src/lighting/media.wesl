@@ -67,7 +67,7 @@ fn media_self_shadow(depth: f32) -> f32 {
 }
 
 // The media grid's layout (`media_grid.rs`; a test checks they match).
-const MEDIA_GRID_SIZE: f32 = 160.0;
+const MEDIA_GRID_SIZE: vec2<f32> = vec2(220.0, 104.0);
 const MEDIA_GRID_BOTTOM: f32 = -2.0;
 const MEDIA_GRID_LAYER_STEP: f32 = 0.5;
 const MEDIA_GRID_HEIGHTS: u32 = 13u;

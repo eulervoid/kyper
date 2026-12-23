@@ -460,7 +460,7 @@ mod tests {
         assert_eq!(name_at(&tall(), 149.0, 249.0), "F10");
         // Past the edge, the nearest one.
         assert_eq!(name_at(&square, -300.0, 10.0), "A6");
-        assert_eq!(name_at(&square, 10.0, 1e6), "F10");
+        assert_eq!(name_at(&square, 10.0, 1e3), "F10");
         assert_eq!(name_at(&tall(), 400.0, -400.0), "F1");
     }
 

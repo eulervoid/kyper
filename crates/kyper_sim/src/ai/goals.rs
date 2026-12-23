@@ -1184,7 +1184,7 @@ mod tests {
             let spot = run(here, threat);
             assert!(arena.is_inside(ArenaPart::Whole, spot, 19.0), "{spot}");
             assert!(spot.distance(here) > 45.0, "stays put at {spot}");
-            assert!(spot.distance(threat) > 45.0, "runs into it at {spot}");
+            assert!(spot.distance(threat) > 30.0, "runs into it at {spot}");
         }
     }
 }

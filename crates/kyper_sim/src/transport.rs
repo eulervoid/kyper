@@ -1066,6 +1066,18 @@ impl Hull<'_, '_, '_> {
             .map_or(distance, |hit| hit.distance)
     }
 
+    /// The obstacles the hull at `position` overlaps, turned to `rotation`.
+    fn overlapped(&self, position: Vec2, rotation: Rotation) -> Vec<Entity> {
+        let half = self.config.half_size;
+        let shape = Collider::rectangle(half.x * 2.0, half.y * 2.0);
+        let filter = SpatialQueryFilter::from_excluded_entities([self.transport]);
+        self.spatial
+            .shape_intersections(&shape, position, rotation, &filter)
+            .into_iter()
+            .filter(|&entity| self.obstacles.contains(entity))
+            .collect()
+    }
+
     /// The heading closest to the direct way out whose path is clear for the lookahead (or
     /// to the edge, if that is nearer). Between equally close ones, the one nearer the
     /// current facing, so the transport doesn't swap sides.
@@ -1084,8 +1096,19 @@ impl Hull<'_, '_, '_> {
                 .into_iter()
                 .take(if sample == 0 { 1 } else { 2 })
         });
+        let touched = self.overlapped(position, rotation);
         for deviation in deviations {
             let heading = Rot2::radians(deviation) * direct;
+            // Beside a rock, turning would swing the long hull into it, which the sweep
+            // below takes for one it leaves behind.
+            let turned = Rotation::radians(Vec2::Y.angle_to(*heading));
+            let swings_into_rock = self
+                .overlapped(position, turned)
+                .iter()
+                .any(|obstacle| !touched.contains(obstacle));
+            if swings_into_rock {
+                continue;
+            }
             let needed = self
                 .config
                 .lookahead

@@ -27,7 +27,7 @@ use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 
-use crate::arena::ArenaConfig;
+use crate::arena::{ArenaConfig, ArenaPart};
 use crate::match_loop::{MatchState, RunningMatch};
 use crate::slice::{CrossSection, ShadowCaster};
 
@@ -397,8 +397,8 @@ mod layout {
 
     use super::Opening;
 
-    /// The spar runs on this far past the arena's edge at either end, so it never seems to
-    /// end: a view at the edge sees about 215 m along the plane at the depth of its deep
+    /// The spar runs on until it is this far off the arena's edge at either end, so it never
+    /// seems to end: a view at the edge sees about 215 m along the plane at the depth of its deep
     /// end, on the widest window.
     pub const PAST_EDGE: f32 = 220.0;
     /// Its line passes this far from the arena's centre, clear of the spawns.
@@ -586,10 +586,22 @@ fn lay_out_spar(seed: u64, arena: &ArenaConfig) -> Vec<PlacedSegment> {
         arena.distance_to_exit(middle, direction)
     };
     let in_arena = -exit(-direction)..exit(direction);
+    // At a slant it takes a longer way to get as far off the edge.
+    let run_on = |edge: f32, step: f32| {
+        let far_enough = |along: f32| {
+            arena.distance_to_edge(ArenaPart::Whole, middle + direction * along) <= -PAST_EDGE
+        };
+        let mut along = edge + step * PAST_EDGE;
+        while !far_enough(along) {
+            along += step * 10.0;
+        }
+        along
+    };
+    let (start, end) = (run_on(in_arena.start, -1.0), run_on(in_arena.end, 1.0));
     // Where the segments lie along the spar, and how much each sags.
     let mut spans = Vec::new();
-    let mut along = in_arena.start - PAST_EDGE;
-    while along < in_arena.end + PAST_EDGE {
+    let mut along = start;
+    while along < end {
         let span = along..along + rng.random_range(SEGMENT_LENGTH);
         let gap = if rng.random_bool(WIDE_GAP_SHARE) {
             WIDE_GAP
@@ -922,7 +934,6 @@ fn truss(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::arena::ArenaPart;
 
     fn slab(center: Vec3, half_size: Vec3) -> Slab {
         Slab {
@@ -1063,9 +1074,9 @@ mod tests {
             let placed = lay_out_spar(seed, &arena);
             for end in [placed.first(), placed.last()] {
                 let past_edge = -arena.distance_to_edge(ArenaPart::Whole, end.unwrap().position);
-                // At a slant, less of its way leads straight off the edge.
+                // Its middle: up to half a segment and a gap short of the end.
                 assert!(
-                    past_edge > layout::PAST_EDGE * 0.6,
+                    past_edge > layout::PAST_EDGE - 70.0,
                     "seed {seed}: ends {past_edge:.0} m past the edge"
                 );
             }

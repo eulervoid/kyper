@@ -18,7 +18,7 @@ use crate::hold::{Hold, HoldConfig};
 use crate::input::{PointHeading, PreviousShipInput, ShipInput, Steering};
 use crate::item::ItemUse;
 use crate::light::{Exposure, Observable, Sight};
-use crate::loadout::{Haul, Loadout};
+use crate::loadout::{Haul, Loadout, TakenIn};
 use crate::match_loop::{DeathRule, MatchSettings, MatchState};
 use crate::obstacle::Obstacles;
 use crate::part_damage::PartConditions;
@@ -60,6 +60,7 @@ use crate::{SimRole, SimSet, SimTick, arena::ArenaConfig, is_authoritative};
     ItemUse,
     Salvage,
     Loadout,
+    TakenIn,
     Haul,
     Tally,
     BeaconCharge,

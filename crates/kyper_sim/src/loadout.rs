@@ -1,6 +1,7 @@
 //! What ships take into a match and what they bring out (`docs/PLAN.md` §11.2). The sim
 //! never sees a player's stash: [`MatchSettings::loadouts`] says what each ship takes in,
-//! and [`MatchResults`](crate::match_loop::MatchResults) returns each ship's [`Haul`].
+//! and [`MatchResults`](crate::match_loop::MatchResults) returns what it took in ([`TakenIn`])
+//! and what it brought out ([`Haul`]).
 //!
 //! There are no stock items, only the [free loadout](Loadout::default): the free ship, which
 //! comes with a cannon fitted. That one cannon belongs to the ship: it is never stashed,
@@ -239,7 +240,15 @@ pub(crate) fn take_first<T: PartialEq>(list: &mut Vec<T>, wanted: &T, count: u32
     taken
 }
 
-/// What a ship brought out of the match, and what it lost of what it took in.
+/// What a ship took into the match out of its owner's stash: the gear of its first run's
+/// [`Loadout`] (an AI ship's starting gear). It stays as it is whatever happens to the ship,
+/// and a respawned ship's free loadout adds nothing to it. Only the authority has it; players
+/// learn it from the match's results.
+#[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Eq)]
+#[reflect(Component)]
+pub struct TakenIn(pub Gear);
+
+/// What a ship brought out of the match, over all its runs.
 #[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 pub struct Haul {
@@ -251,8 +260,6 @@ pub struct Haul {
     /// too, as whole: what the damage costs is up to the stash.
     #[serde(default)]
     pub extracted_parts: Vec<ExtractedPart>,
-    /// What each run that ended destroyed or stranded took out of the stash.
-    pub lost: Gear,
 }
 
 /// An engine, a pair of jets or a cargo pod of an own ship that left on a transport.
@@ -294,16 +301,11 @@ impl Haul {
         });
         *loadout = Loadout::default();
     }
-
-    /// The ship's run ended without extracting: what its loadout took out of the stash is
-    /// lost.
-    pub(crate) fn lose(&mut self, loadout: &mut Loadout) {
-        self.lost.append(std::mem::take(loadout).gear());
-    }
 }
 
 pub(crate) fn plugin(app: &mut App) {
     app.register_type::<Loadout>()
+        .register_type::<TakenIn>()
         .register_type::<Haul>()
         .add_systems(
             FixedUpdate,
@@ -325,7 +327,7 @@ pub(crate) fn plugin(app: &mut App) {
 /// New ships take in their loadout from [`MatchSettings::loadouts`], by name, and are
 /// built from its fitting; ships not listed keep the loadout they were spawned with (AI
 /// ships roll theirs, `ai::spawn_ai_ships`), and own a fitting other than the free one, with
-/// the weapon fitted to it.
+/// the weapon fitted to it. Either way, the loadout's gear is what they took in.
 fn outfit_ships(
     settings: Res<MatchSettings>,
     mut ships: Query<
@@ -334,6 +336,7 @@ fn outfit_ships(
             &Name,
             &Fitting,
             &mut Loadout,
+            &mut TakenIn,
             &mut Hold,
             &mut Weapons,
         ),
@@ -341,32 +344,35 @@ fn outfit_ships(
     >,
     mut commands: Commands,
 ) {
-    for (ship, name, fitting, mut loadout, mut hold, mut weapons) in &mut ships {
-        let Some(taken_in) = settings.loadouts.get(name.as_str()) else {
+    for (ship, name, fitting, mut loadout, mut taken_in, mut hold, mut weapons) in &mut ships {
+        let Some(listed) = settings.loadouts.get(name.as_str()) else {
             if *fitting != Fitting::default() {
                 loadout.fitting = LoadoutFitting::Owned(fitting.clone());
                 loadout.weapon = weapons.fitted();
             }
+            taken_in.0 = loadout.gear();
             continue;
         };
         // Fitted to the hold of its fitting before the match (`Stash::fit`).
-        hold.put_gear(&taken_in.carried);
-        weapons.fit(taken_in.weapon);
-        let taken_in_fitting = taken_in.fitting.fitting();
-        if *fitting != taken_in_fitting {
-            commands.entity(ship).insert(taken_in_fitting);
+        hold.put_gear(&listed.carried);
+        weapons.fit(listed.weapon);
+        let listed_fitting = listed.fitting.fitting();
+        if *fitting != listed_fitting {
+            commands.entity(ship).insert(listed_fitting);
         }
-        *loadout = taken_in.clone();
+        *loadout = listed.clone();
+        taken_in.0 = listed.gear();
     }
 }
 
+/// A destroyed ship's loadout is gone: it comes back (in a respawn match) with the free one.
 pub(crate) fn lose_loadouts_of_destroyed_ships(
     mut destroyed: MessageReader<Destroyed>,
-    mut ships: Query<(&mut Loadout, &mut Haul), With<Ship>>,
+    mut loadouts: Query<&mut Loadout, With<Ship>>,
 ) {
     for event in destroyed.read() {
-        if let Ok((mut loadout, mut haul)) = ships.get_mut(event.entity) {
-            haul.lose(&mut loadout);
+        if let Ok(mut loadout) = loadouts.get_mut(event.entity) {
+            *loadout = Loadout::default();
         }
     }
 }

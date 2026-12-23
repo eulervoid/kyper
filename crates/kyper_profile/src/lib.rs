@@ -7,7 +7,8 @@
 //!
 //! A match settles a profile in two steps: the loadout leaves the stash when the match
 //! starts ([`Stash::take`]), and the haul comes in when it ends ([`Stash::bank`]). A match
-//! left early, without results, gives the loadout back ([`Stash::put`]).
+//! left early, without results, gives the loadout back ([`Stash::put`]). What the match did to
+//! the stash's worth is its [`MatchBalance`].
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -17,6 +18,7 @@ use kyper_sim::fitting::{Bow, Core, Engine, Jets, Module};
 use kyper_sim::hold::{HoldConfig, Thing};
 use kyper_sim::item::ItemKind;
 use kyper_sim::loadout::{Gear, Haul, Loadout, LoadoutFitting};
+use kyper_sim::match_loop::ShipResult;
 use kyper_sim::ship_stats::{ModuleConfig, ShipStats};
 use kyper_sim::weapon::WeaponKind;
 use serde::{Deserialize, Serialize};
@@ -56,6 +58,48 @@ pub fn gear_price(gear: &Gear) -> u64 {
     gear.entries()
         .map(|(thing, count)| price(thing) * u64::from(count))
         .sum()
+}
+
+/// What all of `gear` would sell for.
+pub fn gear_worth(gear: &Gear) -> u64 {
+    gear.entries()
+        .map(|(thing, count)| sell_price(thing) * u64::from(count))
+        .sum()
+}
+
+/// What a match did to the stash a ship was outfitted from: what the ship took in against what
+/// it brought out, kind by kind. Things of a kind are all alike, so one used up and another
+/// like it found cancel out.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct MatchBalance {
+    /// Brought out beyond what was taken in.
+    pub found: Gear,
+    /// Taken in and brought out again.
+    pub kept: Gear,
+    /// Taken in and not brought out: used up, thrown out, swapped for something else or lost
+    /// with the ship.
+    pub expenses: Gear,
+}
+
+impl MatchBalance {
+    pub fn of(ship: &ShipResult) -> Self {
+        let mut balance = Self {
+            expenses: ship.taken_in.clone(),
+            ..Self::default()
+        };
+        for (thing, count) in ship.haul.extracted.entries() {
+            let kept = balance.expenses.take(thing, count);
+            balance.kept.add(thing, kept);
+            balance.found.add(thing, count - kept);
+        }
+        balance
+    }
+
+    /// How much more what was found would sell for than what was spent; negative after a loss.
+    /// Exactly how much the match changed the stash's worth ([`Stash::worth`]).
+    pub fn value_gained(&self) -> i64 {
+        gear_worth(&self.found) as i64 - gear_worth(&self.expenses) as i64
+    }
 }
 
 /// What a module costs at the base station, until crafting makes them (`docs/PLAN.md`
@@ -376,6 +420,7 @@ mod tests {
     use super::*;
     use kyper_sim::crystal::Crystals;
     use kyper_sim::fitting::StockFitting;
+    use kyper_sim::match_loop::ShipFate;
 
     fn gear(items: &[ItemKind], weapons: &[WeaponKind]) -> Gear {
         Gear {
@@ -545,7 +590,7 @@ mod tests {
     }
 
     #[test]
-    fn modules_are_banked_when_extracted_and_not_when_lost() {
+    fn extracted_modules_are_banked() {
         let mut stash = Stash::default();
         stash.bank(&Haul {
             extracted: Gear {
@@ -553,13 +598,8 @@ mod tests {
                 ..Gear::default()
             },
             extracted_parts: Vec::new(),
-            lost: Gear {
-                modules: vec![Module::CargoPod],
-                ..Gear::default()
-            },
         });
         assert_eq!(stash.module_count(Module::Frame), 2);
-        assert_eq!(stash.module_count(Module::CargoPod), 0);
     }
 
     #[test]
@@ -640,7 +680,7 @@ mod tests {
     }
 
     #[test]
-    fn a_haul_goes_into_the_stash_unsold_but_not_what_was_lost() {
+    fn a_haul_goes_into_the_stash_unsold() {
         let mut stash = Stash::default();
         stash.bank(&Haul {
             extracted: Gear {
@@ -648,17 +688,11 @@ mod tests {
                 ..gear(&[ItemKind::ShieldCharge], &[WeaponKind::GrenadeLauncher])
             },
             extracted_parts: Vec::new(),
-            lost: Gear {
-                crystals: Crystals::of(CrystalKind::Rare, 5),
-                ..gear(&[ItemKind::RepairKit], &[])
-            },
         });
         assert_eq!(stash.credits(), 0);
         assert_eq!(stash.crystal_count(CrystalKind::Common), 40);
-        assert_eq!(stash.crystal_count(CrystalKind::Rare), 0);
         assert_eq!(stash.item_count(ItemKind::ShieldCharge), 1);
         assert_eq!(stash.weapon_count(WeaponKind::GrenadeLauncher), 1);
-        assert_eq!(stash.item_count(ItemKind::RepairKit), 0);
     }
 
     #[test]
@@ -692,7 +726,6 @@ mod tests {
                 ..gear(&[ItemKind::RepairKit], &[WeaponKind::ChargeCannon])
             },
             extracted_parts: Vec::new(),
-            lost: Gear::default(),
         });
         profile.loadout = Loadout {
             fitting: LoadoutFitting::Owned(StockFitting::Heavy.fitting()),
@@ -864,5 +897,124 @@ mod tests {
         assert_eq!(profile.stash.worth(), worth);
         profile.loadout = loadout;
         assert_eq!(profile.stash.worth(), worth, "fitted or not");
+    }
+
+    /// So many of each thing.
+    fn counted(things: &[(Thing, u32)]) -> Gear {
+        let mut gear = Gear::default();
+        for &(thing, count) in things {
+            gear.add(thing, count);
+        }
+        gear
+    }
+
+    /// A match in which `loadout` was taken in and `extracted` brought out.
+    fn ship_result(loadout: &Loadout, extracted: Gear) -> ShipResult {
+        ShipResult {
+            name: "P1".into(),
+            taken_in: loadout.gear(),
+            haul: Haul {
+                extracted,
+                ..Haul::default()
+            },
+            fate: ShipFate::Extracted,
+            kills: 0,
+            drilled: Crystals::NONE,
+        }
+    }
+
+    const ROCKET: Thing = Thing::Item(ItemKind::Rocket);
+    const CHARGE_CANNON: Thing = Thing::Weapon(WeaponKind::ChargeCannon);
+    const FRAME: Thing = Thing::Module(Module::Frame);
+
+    /// Per kind of thing: more came out, the rest is found; less came out, the rest is an
+    /// expense.
+    #[test]
+    fn the_balance_compares_each_kind_of_thing() {
+        let loadout = Loadout {
+            carried: counted(&[(COMMON, 30), (ROCKET, 2), (CHARGE_CANNON, 1)]),
+            ..Loadout::default()
+        };
+        // Both rockets fired and one found.
+        let extracted = counted(&[(COMMON, 50), (ROCKET, 1), (CHARGE_CANNON, 2), (FRAME, 1)]);
+        let balance = MatchBalance::of(&ship_result(&loadout, extracted));
+        assert_eq!(
+            balance,
+            MatchBalance {
+                found: counted(&[(COMMON, 20), (CHARGE_CANNON, 1), (FRAME, 1)]),
+                kept: counted(&[(COMMON, 30), (ROCKET, 1), (CHARGE_CANNON, 1)]),
+                expenses: counted(&[(ROCKET, 1)]),
+            }
+        );
+        let found = 20 * sell_price(COMMON) + sell_price(CHARGE_CANNON) + sell_price(FRAME);
+        assert_eq!(
+            balance.value_gained(),
+            (found - sell_price(ROCKET)) as i64,
+            "at what it sells for"
+        );
+    }
+
+    #[test]
+    fn everything_not_brought_back_is_an_expense() {
+        let loadout = Loadout {
+            fitting: owned_light(),
+            weapon: WeaponKind::ChargeCannon,
+            carried: counted(&[(COMMON, 30), (ROCKET, 2)]),
+        };
+        let lost = MatchBalance::of(&ship_result(&loadout, Gear::default()));
+        assert_eq!(lost.expenses, loadout.gear());
+        assert_eq!(lost.value_gained(), -(gear_worth(&loadout.gear()) as i64));
+
+        // Banked in a canister before the ship was lost.
+        let rare = Thing::Crystal(CrystalKind::Rare);
+        let banked = MatchBalance::of(&ship_result(&loadout, counted(&[(rare, 5)])));
+        assert_eq!(banked.expenses, loadout.gear());
+        assert_eq!(banked.found, counted(&[(rare, 5)]));
+        assert_eq!(
+            banked.value_gained() - lost.value_gained(),
+            5 * sell_price(rare) as i64
+        );
+    }
+
+    #[test]
+    fn the_free_ship_and_its_cannon_are_no_expense() {
+        let lost = MatchBalance::of(&ship_result(&Loadout::default(), Gear::default()));
+        assert_eq!(lost, MatchBalance::default());
+        assert_eq!(lost.value_gained(), 0);
+    }
+
+    /// From before the loadout leaves the stash to after the haul is in it.
+    #[test]
+    fn the_value_gained_is_what_the_match_changed_the_stash_worth_by() {
+        let own_ship = Loadout {
+            fitting: owned_light(),
+            weapon: WeaponKind::Cannon,
+            carried: counted(&[(COMMON, 7), (ROCKET, 2), (Thing::Item(ItemKind::Flare), 1)]),
+        };
+        let mut more = own_ship.gear();
+        more.append(counted(&[(FRAME, 1), (COMMON, 41)]));
+        for (loadout, extracted) in [
+            (Loadout::default(), Gear::default()),
+            (Loadout::default(), counted(&[(CHARGE_CANNON, 1)])),
+            (own_ship.clone(), Gear::default()),
+            (own_ship.clone(), counted(&[(ROCKET, 3), (COMMON, 2)])),
+            (own_ship.clone(), own_ship.gear()),
+            (own_ship, more),
+        ] {
+            let mut stash = stash_of(100);
+            stash.put(&loadout.gear());
+            stash.put(&counted(&[(ROCKET, 4), (FRAME, 1)]));
+            let worth_before = stash.worth() as i64;
+
+            let ship = ship_result(&loadout, extracted);
+            stash.take(&loadout.gear()).unwrap();
+            stash.bank(&ship.haul);
+            assert_eq!(
+                stash.worth() as i64 - worth_before,
+                MatchBalance::of(&ship).value_gained(),
+                "{ship:?}"
+            );
+            assert_eq!(stash.credits(), 100);
+        }
     }
 }

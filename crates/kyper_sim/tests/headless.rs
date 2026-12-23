@@ -12058,6 +12058,11 @@ fn spawn_outfitted_ship(app: &mut App, position: Vec2) -> Entity {
     ship
 }
 
+/// What `ship` took into the match.
+fn taken_in(app: &App, ship: Entity) -> Gear {
+    app.world().get::<TakenIn>(ship).unwrap().0.clone()
+}
+
 /// Flies the free loadout: the cannon, an empty hold, the free fitting (once it is
 /// built again).
 fn is_free(app: &App, ship: Entity) -> bool {
@@ -12134,10 +12139,10 @@ fn an_extracted_ship_brings_its_loadout_out_and_comes_back_free() {
                 ..test_loadout().gear()
             },
             extracted_parts: haul_parts,
-            lost: Gear::default(),
         })
     );
     assert!(is_free(&app, ship), "it left everything in the haul");
+    assert_eq!(taken_in(&app, ship), test_loadout().gear());
 
     app.world_mut()
         .entity_mut(ship)
@@ -12156,6 +12161,13 @@ fn an_extracted_ship_brings_its_loadout_out_and_comes_back_free() {
         Some(&Fitting::default()),
         "and the free fitting: its own modules went into the haul"
     );
+
+    // Its next run takes nothing in and, lost, takes nothing away.
+    destroy_ship(&mut app, ship);
+    assert_eq!(taken_in(&app, ship), test_loadout().gear());
+    let extracted = &app.world().get::<Haul>(ship).unwrap().extracted;
+    assert_eq!(extracted.crystals, common(7));
+    assert_eq!(extracted.count(ItemKind::ShieldCharge), 1);
 }
 
 #[test]
@@ -12163,13 +12175,8 @@ fn a_destroyed_ship_loses_its_loadout() {
     let mut app = empty_app();
     let ship = spawn_outfitted_ship(&mut app, Vec2::ZERO);
     destroy_ship(&mut app, ship);
-    assert_eq!(
-        app.world().get::<Haul>(ship),
-        Some(&Haul {
-            lost: test_loadout().gear(),
-            ..default()
-        })
-    );
+    assert_eq!(app.world().get::<Haul>(ship), Some(&Haul::default()));
+    assert_eq!(taken_in(&app, ship), test_loadout().gear());
     assert!(is_free(&app, ship));
     let mut dropped = app.world_mut().query::<&Pickup>();
     let mut dropped: Vec<Pickup> = dropped.iter(app.world()).cloned().collect();
@@ -12196,9 +12203,9 @@ fn a_destroyed_ship_loses_its_loadout() {
     });
     destroy_ship(&mut app, ship);
     assert_eq!(
-        app.world().get::<Haul>(ship).unwrap().lost,
+        taken_in(&app, ship),
         test_loadout().gear(),
-        "nothing more is lost"
+        "taken in once, for the first run"
     );
 }
 
@@ -12223,6 +12230,7 @@ fn the_free_loadout_drops_nothing() {
     destroy_ship(&mut app, ship);
     assert_eq!(pickups(&mut app), []);
     assert_eq!(app.world().get::<Haul>(ship), Some(&Haul::default()));
+    assert!(taken_in(&app, ship).is_empty());
 }
 
 /// Of two cannons aboard the free ship one is the ship's own; the found one is real.
@@ -12234,7 +12242,7 @@ fn a_cannon_found_with_the_free_ship_drops() {
     give_spare(&mut app, ship, WeaponKind::Cannon);
     destroy_ship(&mut app, ship);
     assert_eq!(pickups(&mut app), [Pickup::Weapon(WeaponKind::Cannon)]);
-    assert!(app.world().get::<Haul>(ship).unwrap().lost.is_empty());
+    assert!(taken_in(&app, ship).is_empty());
 }
 
 /// What the free ship at (0, -12) banks when it leaves on a transport with `spares`.
@@ -12353,6 +12361,7 @@ fn an_ai_ship_starts_with_gear_of_its_own_and_drops_it() {
     assert_eq!(loadout.fitting, LoadoutFitting::Owned(fitting.clone()));
     assert_eq!(loadout.carried.items, [ItemKind::MiningRig]);
     assert_eq!(item_count(&app, ship, ItemKind::MiningRig), 1);
+    assert_eq!(taken_in(&app, ship), loadout.gear());
     // The spare goes into the hold the fitting sized, not one without room.
     let hold_config = app.world().resource::<HoldConfig>().clone();
     let hold = app.world().get::<Hold>(ship).unwrap();
@@ -12416,7 +12425,7 @@ fn an_extracted_ship_brings_out_the_modules_it_found() {
         own.modules.len(),
         "and its own modules"
     );
-    assert!(haul.lost.is_empty());
+    assert_eq!(taken_in(&app, ship), test_loadout().gear());
     assert!(app.world().get::<Hold>(ship).unwrap().modules().is_empty());
 }
 
@@ -12426,9 +12435,9 @@ fn a_destroyed_ship_drops_the_modules_it_found_for_others() {
     let ship = spawn_outfitted_ship_with_found_pod(&mut app, Vec2::ZERO);
     destroy_ship(&mut app, ship);
     assert_eq!(
-        app.world().get::<Haul>(ship).unwrap().lost,
+        taken_in(&app, ship),
         test_loadout().gear(),
-        "the pod was never the player's, so it isn't lost"
+        "the pod was never the player's, so it is no loss"
     );
     let pods: Vec<Entity> = app
         .world_mut()
@@ -12481,8 +12490,7 @@ fn crystals_taken_in_are_in_the_hold_and_lost_with_the_ship() {
 
     destroy_ship(&mut app, ship);
     let haul = app.world().get::<Haul>(ship).unwrap();
-    assert_eq!(haul.lost, loadout.gear());
-    assert_eq!(haul.lost.crystals, common(20));
+    assert_eq!(taken_in(&app, ship).crystals, common(20));
     assert!(haul.extracted.is_empty());
     let loose: Vec<Crystals> = canisters(&mut app)
         .into_iter()
@@ -12492,7 +12500,7 @@ fn crystals_taken_in_are_in_the_hold_and_lost_with_the_ship() {
 }
 
 #[test]
-fn the_results_carry_each_ships_haul_and_a_stranded_ship_loses_its_loadout() {
+fn the_results_say_what_a_stranded_ship_took_in_and_that_nothing_came_out() {
     let mut app = empty_app();
     app.world_mut().resource_mut::<RunningMatch>().end_tick = tick(&app) + 4;
     spawn_outfitted_ship(&mut app, Vec2::ZERO);
@@ -12500,13 +12508,8 @@ fn the_results_carry_each_ships_haul_and_a_stranded_ship_loses_its_loadout() {
     let results = app.world().resource::<MatchResults>();
     let result = results.ships.iter().find(|ship| ship.name == "P1").unwrap();
     assert_eq!(result.fate, ShipFate::Stranded);
-    assert_eq!(
-        result.haul,
-        Haul {
-            lost: test_loadout().gear(),
-            ..default()
-        }
-    );
+    assert_eq!(result.taken_in, test_loadout().gear());
+    assert_eq!(result.haul, Haul::default());
 }
 
 // --- Guards ----------------------------------------------------------------------------

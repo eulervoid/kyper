@@ -13570,3 +13570,64 @@ fn the_assist_is_for_players_ships_before_obstacles_and_can_be_switched_off() {
         Some(&CollisionAssist::Off)
     );
 }
+
+#[test]
+fn the_assist_brakes_before_everything_solid_and_unmoving() {
+    use kyper_sim::salvage::Loot;
+    let ahead = Vec2::Y * 14.0;
+    for kind in ["wreck", "nest", "megastructure"] {
+        let mut app = empty_app();
+        let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+        let obstacle = match kind {
+            "wreck" => spawn_test_derelict(&mut app, DerelictKind::Wreck, ahead, Loot::Nothing),
+            "nest" => {
+                let config = app.world().resource::<ScavengerConfig>().clone();
+                app.world_mut()
+                    .spawn(kyper_sim::scavenger::nest_bundle(&config, ahead))
+                    .id()
+            }
+            _ => app
+                .world_mut()
+                .spawn((
+                    MegastructureSegment {
+                        slabs: vec![Slab {
+                            center: Vec3::ZERO,
+                            half_size: Vec3::new(6.0, 2.0, 3.0),
+                            rotation: Quat::IDENTITY,
+                            kind: SlabKind::Girder,
+                        }],
+                    },
+                    avian2d::prelude::Position(ahead),
+                    Transform::from_translation(ahead.extend(0.0)),
+                ))
+                .id(),
+        };
+        app.update();
+        set_velocity(&mut app, ship, Vec2::Y * 6.0);
+        let closest = closest_gap(&mut app, ship, obstacle, 64 * 5);
+        // It glides past the wreck's slanted side, a corner closer than it would stop.
+        assert!((0.1..0.6).contains(&closest), "{kind}: {closest}");
+    }
+}
+
+/// The caller docks by its centre, which a long ship's nose keeps far off: it must get to
+/// touch the transport.
+#[test]
+fn the_assist_does_not_keep_a_long_ship_from_docking() {
+    let mut app = small_arena_app();
+    let ship = spawn_test_ship_of(
+        &mut app,
+        StockFitting::Heavy.fitting(),
+        Vec2::new(-12.0, 0.0),
+    );
+    spawn_test_transport(&mut app, ship, Vec2::ZERO);
+    app.update();
+    thrust_along_hull(&mut app, ship, Vec2::X * 0.3);
+    run_until(&mut app, 64 * 6, |app| {
+        app.world().get::<ShipInactive>(ship).is_some()
+    });
+    assert_eq!(
+        app.world().get::<ShipInactive>(ship),
+        Some(&ShipInactive::Aboard)
+    );
+}

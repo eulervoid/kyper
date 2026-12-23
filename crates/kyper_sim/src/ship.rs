@@ -96,7 +96,8 @@ impl Turret {
 #[derive(Component, Reflect, Debug, Default, Clone, Copy, PartialEq)]
 #[reflect(Component)]
 pub struct Propulsion {
-    /// Thrust plus brake (the collision assist's too), in world space, length `<= 1` (1 is the ship's forward thrust).
+    /// Thrust plus brake (the collision assist's too), in world space, length `<= 1` (1 is
+    /// the ship's forward thrust).
     pub linear: Vec2,
     /// Turning by the gyros and manoeuvring jets, in `-1..=1` (1 is the ship's turning
     /// torque, counter-clockwise).

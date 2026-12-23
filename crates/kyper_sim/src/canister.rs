@@ -20,6 +20,7 @@ use rand::RngExt;
 use crate::arena::ArenaConfig;
 use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::beam::TractorBeam;
+use crate::breakup::Breakable;
 use crate::canister_mount::CanisterMounts;
 use crate::crystal::{CrystalConfig, CrystalKind, Crystals, Spill, spawn_crystal_pickups};
 use crate::extraction_zone::ExtractionZone;
@@ -73,7 +74,7 @@ impl Default for CanisterConfig {
 
 #[derive(Component, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
-#[require(crate::light::Observable, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
+#[require(crate::light::Observable, Breakable = Breakable::Canister, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 pub struct Canister {
     pub crystals: Crystals,
 }

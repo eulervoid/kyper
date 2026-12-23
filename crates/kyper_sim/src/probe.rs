@@ -19,6 +19,7 @@ use bevy::{ecs::entity::MapEntities, prelude::*};
 use serde::{Deserialize, Serialize};
 
 use crate::asteroid::Asteroid;
+use crate::breakup::Breakable;
 use crate::decoy::Decoy;
 use crate::health::{Destroyed, Health};
 use crate::hold::Hold;
@@ -103,7 +104,7 @@ impl ProbeConfig {
 #[derive(Component, Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 #[component(map_entities)]
-#[require(Observable, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
+#[require(Observable, Breakable = Breakable::Probe, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 pub struct Probe {
     /// The ship that launched it, which its pings go to.
     pub owner: Entity,

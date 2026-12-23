@@ -214,9 +214,39 @@ enum FadingKind {
 #[derive(Component)]
 struct Shown;
 
-/// The render layers of the views a sim `Explosion`'s effect has been shown in.
+/// The render layers of the views the effect of a sim `Explosion` or `Breakup` has been shown
+/// in.
 #[derive(Component)]
-struct ShownIn(RenderLayers);
+pub(crate) struct ShownIn(RenderLayers);
+
+impl ShownIn {
+    /// The views that see `entity` (`seeing`) but haven't been shown its effect yet, if any,
+    /// which from now on count as shown.
+    pub(crate) fn show_in_new_views(
+        shown_in: Option<Mut<ShownIn>>,
+        entity: Entity,
+        seeing: RenderLayers,
+        commands: &mut Commands,
+    ) -> Option<RenderLayers> {
+        let unshown = match &shown_in {
+            Some(shown_in) => shown_in
+                .0
+                .iter()
+                .fold(seeing, |rest, layer| rest.without(layer)),
+            None => seeing,
+        };
+        if unshown == RenderLayers::none() {
+            return None;
+        }
+        match shown_in {
+            Some(mut shown_in) => shown_in.0 = shown_in.0.union(&unshown),
+            None => {
+                commands.entity(entity).insert(ShownIn(unshown.clone()));
+            }
+        }
+        Some(unshown)
+    }
+}
 
 /// A shard (or dust cloud) drifting off, slowing down.
 #[derive(Component)]
@@ -272,22 +302,10 @@ fn show_sim_explosions(
 ) {
     for (entity, explosion, position, shown_in) in &mut explosions {
         let seeing = sight.layers_drawing(entity);
-        let unshown = match &shown_in {
-            Some(shown_in) => shown_in
-                .0
-                .iter()
-                .fold(seeing.clone(), |rest, layer| rest.without(layer)),
-            None => seeing.clone(),
-        };
-        if unshown == RenderLayers::none() {
+        let Some(unshown) = ShownIn::show_in_new_views(shown_in, entity, seeing, &mut commands)
+        else {
             continue;
-        }
-        match shown_in {
-            Some(mut shown_in) => shown_in.0 = shown_in.0.union(&unshown),
-            None => {
-                commands.entity(entity).insert(ShownIn(unshown.clone()));
-            }
-        }
+        };
         let seed = entity.to_bits() as u32;
         match explosion.burst {
             Burst::Blast(blast) => spawn_explosion(
@@ -1140,5 +1158,35 @@ pub(crate) fn xorshift(seed: u32) -> impl FnMut() -> f32 {
         state ^= state >> 17;
         state ^= state << 5;
         state as f32 / u32::MAX as f32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+
+    use super::*;
+
+    /// Split-screen: each view is shown an effect once, whenever its player comes to see it.
+    #[test]
+    fn each_view_is_shown_an_effect_once() {
+        let mut world = World::new();
+        let effect = world.spawn_empty().id();
+        let mut newly_shown = |seeing: RenderLayers| {
+            world
+                .run_system_once(
+                    move |mut shown: Query<Option<&mut ShownIn>>, mut commands: Commands| {
+                        let shown_in = shown.get_mut(effect).unwrap();
+                        ShownIn::show_in_new_views(shown_in, effect, seeing.clone(), &mut commands)
+                    },
+                )
+                .unwrap()
+        };
+        let [first, second] = [0, 1].map(PlayerView::own_layer).map(RenderLayers::layer);
+        assert_eq!(newly_shown(RenderLayers::none()), None);
+        assert_eq!(newly_shown(first.clone()), Some(first.clone()));
+        assert_eq!(newly_shown(first.clone()), None);
+        assert_eq!(newly_shown(first.union(&second)), Some(second));
+        assert_eq!(newly_shown(first), None);
     }
 }

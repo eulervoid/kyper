@@ -22,6 +22,7 @@ pub mod arena;
 pub mod asteroid;
 pub mod asteroid_model;
 pub mod beam;
+pub mod breakup;
 pub mod canister;
 pub mod canister_mount;
 pub mod concealment;
@@ -79,6 +80,7 @@ pub mod prelude {
     pub use crate::asteroid::{Asteroid, AsteroidShape, AsteroidSource, Cut};
     pub use crate::asteroid_model::{AsteroidModel, AsteroidModelId, AsteroidModels};
     pub use crate::beam::{BeamConfig, ThrownBy, TractorBeam};
+    pub use crate::breakup::{Breakable, Breakup};
     pub use crate::canister::{Canister, CanisterConfig, CanisterTransfer};
     pub use crate::canister_mount::{CanisterMounts, MountedCanister};
     pub use crate::concealment::{ConcealmentConfig, Cover, Optics, Surroundings};
@@ -287,7 +289,7 @@ impl Plugin for SimPlugin {
             .register_type::<SimTick>()
             .add_plugins((
                 input::plugin,
-                health::plugin,
+                (health::plugin, breakup::plugin),
                 impact::plugin,
                 ship::plugin,
                 weapon::plugin,

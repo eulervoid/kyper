@@ -77,6 +77,10 @@
 //! `KYPER_GUARD_SCOUT=<dx>,<dy>[,<secs>]` puts a Guard scout that far (m) from the first
 //! local ship, once, `secs` (default 0) into the match, to look at its signal (local
 //! matches only; with `KYPER_SCREENSHOT_SECS` a little later, as the signal lasts 1.5 s).
+//! `KYPER_BREAKUPS=grappler,scavenger` keeps breaking up one of each of those in front of the
+//! first local ship, a row for each: the next one along every 0.15 s, so one screenshot shows a
+//! burst at every age (`nest`, `canister`, `mining_rig`, `probe`, `decoy`, `guard_probe`,
+//! `guard_scout`; local matches only).
 //! `KYPER_NOTICES=1` keeps the longest notices showing in every view's notice area, and
 //! the longest salvage and canister prompts in its prompt slot, to check that nothing in
 //! the HUD draws over anything else.
@@ -128,6 +132,7 @@ use bevy::{
 use bevy_egui::{EguiGlobalSettings, EguiPlugin, PrimaryEguiContext};
 use bevy_inspector_egui::quick::WorldInspectorPlugin;
 use kyper_sim::asteroid::{AsteroidFieldConfig, asteroid_bundle};
+use kyper_sim::breakup::BREAKUP_TICKS;
 use kyper_sim::canister::canister_bundle;
 use kyper_sim::crystal::VeinSpot;
 use kyper_sim::grappler::grappler_bundle;
@@ -263,6 +268,7 @@ pub fn plugin(app: &mut App) {
             move_ships_once.run_if(|| std::env::var_os("KYPER_SHIP_AT").is_some()),
             set_rig_once.run_if(|| std::env::var_os("KYPER_RIG").is_some()),
             drop_guard_probe_once.run_if(|| std::env::var_os("KYPER_GUARD_PROBE_AT").is_some()),
+            line_up_breakups.run_if(|| std::env::var_os("KYPER_BREAKUPS").is_some()),
             spawn_scout_once.run_if(|| std::env::var_os("KYPER_GUARD_SCOUT").is_some()),
         )
             .chain()
@@ -1052,6 +1058,53 @@ fn spawn_scout_once(
     let towards = Dir2::new(-offset).unwrap_or(Dir2::Y);
     commands.spawn(guard_scout_bundle(&config, at, towards, at));
     info!("KYPER_GUARD_SCOUT: a scout at {at}");
+}
+
+/// `KYPER_BREAKUPS`, see the module docs.
+fn line_up_breakups(
+    mut commands: Commands,
+    mut last_step: Local<u64>,
+    tick: Res<SimTick>,
+    local_ships: Res<LocalShips>,
+    ships: Query<&Position, With<Ship>>,
+) {
+    const STEP_TICKS: u64 = 10;
+    const PER_ROW: u64 = 12;
+    const SPACING: Vec2 = Vec2::new(4.0, 6.0);
+    let step = tick.0 / STEP_TICKS;
+    let Some(ship) = local_ships.0.first().and_then(|&ship| ships.get(ship).ok()) else {
+        return;
+    };
+    if std::mem::replace(&mut *last_step, step) == step {
+        return;
+    }
+    let slot = (step % PER_ROW) as f32 - (PER_ROW - 1) as f32 / 2.0;
+    let value = std::env::var("KYPER_BREAKUPS").unwrap_or_default();
+    for (row, name) in value.split(',').enumerate() {
+        let (of, radius) = match name.trim() {
+            "grappler" => (Breakable::Grappler, 0.45),
+            "scavenger" => (Breakable::Scavenger, 0.5),
+            "nest" => (Breakable::Nest, 1.6),
+            "canister" => (Breakable::Canister, 0.63),
+            "mining_rig" => (Breakable::MiningRig, 0.8),
+            "probe" => (Breakable::Probe, 0.25),
+            "decoy" => (Breakable::Decoy, 0.3),
+            "guard_probe" => (Breakable::GuardProbe, 0.55),
+            "guard_scout" => (Breakable::GuardScout, 0.5),
+            _ => continue,
+        };
+        let until_tick = tick.0 + BREAKUP_TICKS;
+        commands.spawn((
+            Breakup {
+                of,
+                velocity: Vec2::ZERO,
+                radius,
+                until_tick,
+            },
+            Exposure { until_tick },
+            Position(ship.0 + SPACING * Vec2::new(slot, row as f32 + 1.0)),
+        ));
+    }
 }
 
 /// `KYPER_RIG`, see the module docs.

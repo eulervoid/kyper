@@ -24,6 +24,7 @@ use super::intel::{GuardContact, GuardIntel, IntelSource};
 use super::{ARRIVAL_TRIES, GuardArrivals, GuardConfig, GuardShip, ZONE_CLEARANCE, roam_waypoint};
 use crate::ai::{Airspace, Craft, FlightCourse};
 use crate::arena::ArenaConfig;
+use crate::breakup::Breakable;
 use crate::concealment::Optics;
 use crate::extraction_zone::{ExtractionZone, clear_of_zones};
 use crate::health::{Destroyed, Health};
@@ -96,7 +97,7 @@ impl Default for GuardScoutConfig {
 #[derive(Component, Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 #[component(map_entities)]
-#[require(Sight, Exposure, Observable, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
+#[require(Sight, Exposure, Observable, Breakable = Breakable::GuardScout, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 pub enum GuardScout {
     /// Nothing seen or heard: sweeping inwards, towards `waypoint`.
     Roaming { waypoint: Vec2 },

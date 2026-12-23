@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::arena::ArenaConfig;
 use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::beam::{BeamInput, TractorBeam};
+use crate::breakup::Breakable;
 use crate::canister::Canister;
 use crate::crystal::{CrystalConfig, Spill, spawn_crystal_pickups};
 use crate::crystal::{CrystalKind, Crystals};
@@ -95,7 +96,7 @@ impl Default for ScavengerConfig {
 /// Where scavengers bring their loot. Destroying it spills the store.
 #[derive(Component, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
-#[require(Observable, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
+#[require(Observable, Breakable = Breakable::Nest, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 pub struct Nest {
     /// Crystals in store.
     pub crystals: Crystals,
@@ -104,7 +105,7 @@ pub struct Nest {
 #[derive(Component, Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 #[component(map_entities)]
-#[require(TractorBeam, Exposure, Observable, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
+#[require(TractorBeam, Exposure, Observable, Breakable = Breakable::Scavenger, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 pub struct Scavenger {
     /// Its nest. Without one (shot down), the drone just waits where it is.
     pub nest: Entity,

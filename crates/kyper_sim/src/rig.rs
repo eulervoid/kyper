@@ -16,6 +16,7 @@ use bevy::{ecs::entity::MapEntities, prelude::*};
 use serde::{Deserialize, Serialize};
 
 use crate::asteroid::{Asteroid, AsteroidShape};
+use crate::breakup::Breakable;
 use crate::canister::{Canister, CanisterConfig, canister_bundle};
 use crate::crystal::{
     CrystalConfig, CrystalDeposit, Crystals, Spill, VeinAim, VeinRocks, VeinSpot, aim_at_vein,
@@ -81,7 +82,7 @@ impl Default for RigConfig {
 #[derive(Component, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 #[component(map_entities)]
-#[require(crate::light::Observable, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
+#[require(crate::light::Observable, Breakable = Breakable::MiningRig, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 pub struct MiningRig {
     pub state: RigState,
     pub store: Crystals,

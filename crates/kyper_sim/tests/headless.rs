@@ -8558,6 +8558,172 @@ fn shooting_a_grappler_destroys_it() {
     );
 }
 
+/// The break-ups there are, oldest first.
+fn breakups(app: &mut App) -> Vec<(Breakup, Vec2)> {
+    let world = app.world_mut();
+    let mut found: Vec<_> = world
+        .query::<(Entity, &Breakup, &avian2d::prelude::Position)>()
+        .iter(world)
+        .map(|(entity, breakup, position)| (entity, *breakup, position.0))
+        .collect();
+    found.sort_by_key(|(entity, ..)| *entity);
+    found
+        .into_iter()
+        .map(|(_, breakup, at)| (breakup, at))
+        .collect()
+}
+
+/// The one entity there is with `C`.
+fn only<C: Component>(app: &mut App) -> Entity {
+    let world = app.world_mut();
+    world
+        .query_filtered::<Entity, With<C>>()
+        .single(world)
+        .expect("one of them")
+}
+
+/// A drone shot down leaves one break-up where it was, with its motion and size, and that is
+/// gone again soon.
+#[test]
+fn a_drone_shot_down_breaks_up_once() {
+    let mut app = empty_app();
+    let at = Vec2::new(0.0, 25.0);
+    let velocity = Vec2::new(3.0, -1.0);
+    let drone = spawn_test_grappler(&mut app, at);
+    app.world_mut()
+        .entity_mut(drone)
+        .insert(avian2d::prelude::LinearVelocity(velocity));
+    app.update();
+    assert!(breakups(&mut app).is_empty(), "nothing broke yet");
+    // Two killing hits at once break it once.
+    hit(&mut app, drone, 1000.0);
+    hit(&mut app, drone, 1000.0);
+    app.update();
+    assert!(app.world().get_entity(drone).is_err());
+    let broken = breakups(&mut app);
+    assert_eq!(broken.len(), 1);
+    let (breakup, spot) = broken[0];
+    assert_eq!(breakup.of, Breakable::Grappler);
+    assert!(spot.distance(at) < 0.2, "{spot}");
+    assert!(breakup.velocity.distance(velocity) < 0.1, "{breakup:?}");
+    let radius = app.world().resource::<GrapplerConfig>().radius;
+    assert!((breakup.radius - radius).abs() < 0.01, "{breakup:?}");
+
+    for _ in 0..=kyper_sim::breakup::BREAKUP_TICKS {
+        app.update();
+    }
+    assert!(breakups(&mut app).is_empty());
+}
+
+/// Each kind breaks up as what it is; what explodes doesn't get a break-up on top.
+#[test]
+fn everything_small_breaks_up_as_what_it_is_unless_it_explodes() {
+    use kyper_sim::mine::mine_bundle;
+    use kyper_sim::seeker::seeker_bundle;
+    let mut app = empty_app();
+    let owner = spawn_test_ship(&mut app, Vec2::new(0.0, -60.0));
+    let (nest, scavenger) = spawn_test_nest(&mut app, Vec2::new(0.0, 30.0));
+    let guards = app.world().resource::<GuardConfig>().clone();
+    let scout = app
+        .world_mut()
+        .spawn(guard_scout_bundle(
+            &guards,
+            Vec2::new(40.0, 0.0),
+            Dir2::X,
+            Vec2::new(60.0, 0.0),
+        ))
+        .id();
+    let guard_probe = spawn_guard_probe(
+        &mut app.world_mut().commands(),
+        &guards,
+        Vec2::new(-40.0, 0.0),
+        0,
+    );
+    app.world_mut().flush();
+    give_items(&mut app, owner, ItemKind::Decoy, 1);
+    give_items(&mut app, owner, ItemKind::BasicProbe, 1);
+    launch_item(&mut app, owner, ItemKind::Decoy, Vec2::NEG_X);
+    launch_item(&mut app, owner, ItemKind::BasicProbe, Vec2::X);
+    let decoy = only::<Decoy>(&mut app);
+    let probe = only::<Probe>(&mut app);
+    let rigs = app.world().resource::<RigConfig>().clone();
+    let rig = app
+        .world_mut()
+        .spawn((
+            MiningRig {
+                state: RigState::Loose,
+                store: Crystals::NONE,
+            },
+            kyper_sim::rig::rig_physics(&rigs),
+            Health::new(rigs.max_health),
+            avian2d::prelude::Position(Vec2::new(-20.0, 20.0)),
+        ))
+        .id();
+    app.update();
+    for (target, kind) in [
+        (nest, Breakable::Nest),
+        (scavenger, Breakable::Scavenger),
+        (scout, Breakable::GuardScout),
+        (guard_probe, Breakable::GuardProbe),
+        (decoy, Breakable::Decoy),
+        (probe, Breakable::Probe),
+        (rig, Breakable::MiningRig),
+    ] {
+        let before = breakups(&mut app).len();
+        hit(&mut app, target, 1000.0);
+        app.update();
+        let broken = breakups(&mut app);
+        assert_eq!(broken.len(), before + 1, "{kind:?}");
+        assert!(broken.iter().any(|(breakup, _)| breakup.of == kind));
+    }
+    let before = breakups(&mut app).len();
+    let mines = app.world().resource::<MineConfig>().clone();
+    let seekers = app.world().resource::<SeekerConfig>().clone();
+    let mine = app
+        .world_mut()
+        .spawn(mine_bundle(&mines, MineKind::Field, Vec2::new(-20.0, 40.0)))
+        .id();
+    let seeker = app
+        .world_mut()
+        .spawn(seeker_bundle(&seekers, Vec2::new(20.0, 40.0)))
+        .id();
+    app.update();
+    hit(&mut app, mine, 1000.0);
+    hit(&mut app, seeker, 1000.0);
+    app.update();
+    assert!(app.world().get_entity(mine).is_err());
+    assert!(app.world().get_entity(seeker).is_err());
+    assert!(breakups(&mut app).len() <= before);
+}
+
+/// What goes without being destroyed leaves no break-up: a flat battery, or the match's end.
+#[test]
+fn nothing_breaks_up_by_just_going() {
+    let mut app = empty_app();
+    let owner = spawn_test_ship(&mut app, Vec2::ZERO);
+    spawn_test_grappler(&mut app, Vec2::new(0.0, 80.0));
+    app.world_mut().resource_mut::<DecoyConfig>().battery_ticks = 10;
+    give_items(&mut app, owner, ItemKind::Decoy, 1);
+    launch_item(&mut app, owner, ItemKind::Decoy, Vec2::NEG_X);
+    let decoy = only::<Decoy>(&mut app);
+    for _ in 0..12 {
+        app.update();
+        assert!(breakups(&mut app).is_empty());
+    }
+    assert!(
+        app.world().get_entity(decoy).is_err(),
+        "its battery is flat"
+    );
+
+    app.world_mut()
+        .resource_mut::<NextState<MatchState>>()
+        .set(MatchState::Idle);
+    for _ in 0..3 {
+        app.update();
+        assert!(breakups(&mut app).is_empty());
+    }
+}
+
 fn spawn_test_nest(app: &mut App, position: Vec2) -> (Entity, Entity) {
     use kyper_sim::scavenger::{nest_bundle, scavenger_bundle};
     let config = app.world().resource::<ScavengerConfig>().clone();
@@ -13040,6 +13206,9 @@ fn a_hit_knocks_a_mounted_canister_loose_or_spills_it() {
     app.update();
     assert_eq!(mounts(&app, ship).get(0), None);
     assert_eq!(canisters(&mut app).len(), 1);
+    let broken = breakups(&mut app);
+    assert_eq!(broken.len(), 1);
+    assert_eq!(broken[0].0.of, Breakable::Canister);
     // Loose, or already drawn into the ship's hold beside them.
     let hold_units = app.world().get::<Hold>(ship).unwrap().crystals().units();
     assert_eq!(loose_units(&mut app) + hold_units, 10);

@@ -65,7 +65,7 @@ const DUST_SECS: f32 = 0.3;
 const BEACON_SPIN: f32 = 4.5;
 /// How far (m) out from the beacon its light falls, on the side it faces.
 const BEACON_LIGHT_REACH: f32 = 3.0;
-const BEACON_LIGHT: LightPool = LightPool {
+pub(crate) const BEACON_LIGHT: LightPool = LightPool {
     radius: 9.0,
     brightness: 3.0,
     color: LinearRgba::rgb(2.0, 0.95, 0.2),

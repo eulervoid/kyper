@@ -2386,8 +2386,6 @@ fn a_hit_on_a_small_rock_crumbles_it() {
 /// that is just removed leaves none.
 #[test]
 fn a_tiny_rock_shot_to_nothing_leaves_dust_once() {
-    use avian2d::prelude::Position;
-
     let mut app = empty_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     let removed = spawn_test_asteroid(&mut app, Vec2::new(30.0, 0.0), 0.7);
@@ -2400,15 +2398,15 @@ fn a_tiny_rock_shot_to_nothing_leaves_dust_once() {
         ..default()
     });
 
-    let mut query = app.world_mut().query::<(Entity, &RockDust, &Position)>();
+    let mut query = app.world_mut().query::<(Entity, &RockDust)>();
     let mut seen = std::collections::HashSet::new();
     for _ in 0..120 {
         app.update();
-        for (entity, dust, position) in query.iter(app.world()) {
+        for (entity, dust) in query.iter(app.world()) {
             if seen.insert(entity) {
                 assert!((dust.area - area).abs() < 1e-2);
                 assert!(dust.shot_direction.y > 0.9, "the shot flew up");
-                assert!(position.distance(Vec2::new(0.0, 12.0)) < 0.5);
+                assert!(dust.position.distance(Vec2::new(0.0, 12.0)) < 0.5);
             }
         }
     }

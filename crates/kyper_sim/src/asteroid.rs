@@ -229,11 +229,11 @@ impl AsteroidShape {
     }
 }
 
-/// How long (ticks) a [`RockDust`] stays around: long enough to replicate and be shown.
-pub const ROCK_DUST_TICKS: u64 = 16;
+/// How long (ticks) a [`RockDust`] stays around: long enough to replicate and be shown, also
+/// by a client that stutters.
+pub const ROCK_DUST_TICKS: u64 = 64;
 
-/// Where a breaking asteroid, or the part of it that left no fragment, turned to dust, at
-/// the `Position` of that part's centroid. One per broken rock at most. Left by the
+/// Where a breaking asteroid, or the part of it that left no fragment, turned to dust. One per broken rock at most. Left by the
 /// authoritative sim only and short-lived, like a [`ProjectileHit`](crate::weapon::ProjectileHit),
 /// so clients show it once from replicated state, and never for a rock that is gone for
 /// another reason. Nothing in the sim reacts to it.
@@ -241,6 +241,9 @@ pub const ROCK_DUST_TICKS: u64 = 16;
 #[reflect(Component)]
 #[require(DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 pub struct RockDust {
+    /// The centroid of what turned to dust. Here rather than in a `Position`, which is only
+    /// replicated for rigid bodies.
+    pub position: Vec2,
     /// How much of the rock turned to dust (m²).
     pub area: f32,
     /// How that part of the rock was moving (m/s).
@@ -783,18 +786,16 @@ pub(crate) fn split_asteroids(
 
         if dust_area > 0.0 {
             let dust_centroid = dust_moment / dust_area;
-            let at = position.0 + *rotation * dust_centroid;
             let spin_velocity = ang_vel.0 * (*rotation * (dust_centroid - centroid)).perp();
             commands.spawn((
                 Name::new("Rock dust"),
                 RockDust {
+                    position: position.0 + *rotation * dust_centroid,
                     area: dust_area,
                     velocity: lin_vel.0 + spin_velocity,
                     shot_direction: Dir2::new(*rotation * local_dir).unwrap_or(Dir2::X),
                     until_tick: tick.0 + ROCK_DUST_TICKS,
                 },
-                Position(at),
-                Transform::from_translation(at.extend(0.0)),
             ));
         }
     }

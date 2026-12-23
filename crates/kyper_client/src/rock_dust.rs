@@ -34,6 +34,9 @@ const MOTION_PROPERTY: &str = "motion";
 const SHOT_DIRECTION_PROPERTY: &str = "shot_direction";
 /// How much of its own speed a particle gets along the shot, on top of flying off all round.
 const SHOT_LEAN: f32 = 0.4;
+/// How far (m) past the rock's edge the cloud surely spreads: enough to show from behind a
+/// surviving piece.
+const CLOUD_SPREAD: f32 = 1.0;
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<RockDustAssets>()
@@ -129,10 +132,10 @@ impl FromWorld for RockDustAssets {
 }
 
 /// Each burst once, as it arrives, in the views whose ship has line of sight to where the
-/// rock was: to its middle or to either side of it, as a surviving piece may hide the
-/// middle.
+/// rock was: to its middle or to where the cloud spreads on either side, as a surviving piece
+/// right in front may hide the middle.
 fn show_rock_dust(
-    bursts: Query<(Entity, &RockDust, &Position), Added<RockDust>>,
+    bursts: Query<(Entity, &RockDust), Added<RockDust>>,
     sight: LocalSight,
     ships: Query<&Position>,
     spatial: SpatialQuery,
@@ -140,12 +143,12 @@ fn show_rock_dust(
     assets: Res<RockDustAssets>,
     mut commands: Commands,
 ) {
-    for (entity, dust, position) in &bursts {
-        let at = position.0;
+    for (entity, dust) in &bursts {
+        let at = dust.position;
         let radius = (dust.area / std::f32::consts::PI).sqrt();
         let seeing = sight.layers_where(|view: &PlayerView| {
             ships.get(view.ship).is_ok_and(|ship| {
-                let side = (at - ship.0).normalize_or_zero().perp() * radius;
+                let side = (at - ship.0).normalize_or_zero().perp() * (radius + CLOUD_SPREAD);
                 [Vec2::ZERO, side, -side].into_iter().any(|offset| {
                     !blocked_by_cross_section(
                         &spatial,

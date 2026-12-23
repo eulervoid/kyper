@@ -6,7 +6,8 @@
 //! the match prints, per kind of body, how far (m) each frame's step was off the body's
 //! velocity (`jitter`), the main thread's work per frame, and the rollbacks. A local match
 //! (`KYPER_QUICKSTART`) gives the values a networked one (`KYPER_JOIN`) should reach.
-//! `KYPER_LATENCY=<ms>` delays what the server sends by that much.
+//! `KYPER_LATENCY=<ms>` delays what the server sends by that much. With `KYPER_AIM` on a rock and
+//! `KYPER_HOLD=beam@0-1.9,drill@1-1.3`, the ship clamps onto it and pushes it around instead.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -68,6 +69,8 @@ enum BodyKind {
     OtherPlayer,
     AiShip,
     Rock,
+    /// The one the own ship is clamped to.
+    ClampedRock,
     Derelict,
 }
 
@@ -83,13 +86,20 @@ struct MotionReport {
     frame_ms: Vec<f32>,
 }
 
+/// Holds still while it warms up, so a beam can catch a rock.
 fn fly(
     time: Res<Time<Real>>,
+    report: Option<Res<MotionReport>>,
     mut ships: Query<(&mut ShipInput, Option<&mut ActionState<ShipInput>>), With<LocalShip>>,
 ) {
     let leg = (time.elapsed_secs() / LEG_SECS) as usize % LEGS.len();
+    let warming_up = report.is_some_and(|report| report.match_time < WARM_UP);
     let steering = Steering::Absolute {
-        thrust: Vec2::from_angle(LEGS[leg]),
+        thrust: if warming_up {
+            Vec2::ZERO
+        } else {
+            Vec2::from_angle(LEGS[leg])
+        },
     };
     for (mut input, action) in &mut ships {
         input.steering = steering;
@@ -114,6 +124,7 @@ fn sample(
     time: Res<Time<Real>>,
     mut report: ResMut<MotionReport>,
     bodies: Query<DrawnBody, Without<ShipInactive>>,
+    own_clamps: Query<&Clamp, With<LocalShip>>,
 ) {
     let frame = time.delta();
     report.match_time += frame;
@@ -130,6 +141,13 @@ fn sample(
             (true, ..) => BodyKind::OwnShip,
             (false, true, true, ..) => BodyKind::OtherPlayer,
             (false, false, true, ..) => BodyKind::AiShip,
+            (.., true, _)
+                if own_clamps
+                    .iter()
+                    .any(|clamp| clamp.is_welded() && clamp.rock() == Some(entity)) =>
+            {
+                BodyKind::ClampedRock
+            }
             (.., true, _) => BodyKind::Rock,
             (.., true) => BodyKind::Derelict,
             _ => continue,
@@ -159,6 +177,7 @@ fn print_report(
         BodyKind::OtherPlayer,
         BodyKind::AiShip,
         BodyKind::Rock,
+        BodyKind::ClampedRock,
         BodyKind::Derelict,
     ] {
         if let Some(jitter) = report.jitter.get(&kind) {

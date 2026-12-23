@@ -375,8 +375,7 @@ mod tests {
             .apply(&mut broke, &config.0, &config.1);
         assert_eq!(broke, Profile::default());
 
-        // Selling both kits: the loadout lets go of the one it took, and a third sells for
-        // nothing.
+        // One of the two kits sells; the loadout takes the other.
         let credits = profile.stash.credits();
         for _ in 0..3 {
             ProfileRequest::Sell(Thing::Item(ItemKind::RepairKit)).apply(
@@ -385,10 +384,10 @@ mod tests {
                 &config.1,
             );
         }
-        assert_eq!(profile.stash.item_count(ItemKind::RepairKit), 0);
-        assert_eq!(profile.loadout.carried.count(ItemKind::RepairKit), 0);
+        assert_eq!(profile.stash.item_count(ItemKind::RepairKit), 1);
+        assert_eq!(profile.loadout.carried.count(ItemKind::RepairKit), 1);
         let sell_price = kyper_profile::sell_price(Thing::Item(ItemKind::RepairKit));
-        assert_eq!(profile.stash.credits(), credits + 2 * sell_price);
+        assert_eq!(profile.stash.credits(), credits + sell_price);
     }
 
     /// A joiner's own ship: buying its modules and its weapon, then picking it, in that order.

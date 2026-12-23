@@ -571,20 +571,9 @@ fn spares(thing: Thing, draft: &FittingDraft, profile: &Profile) -> u32 {
     let mut drafted = draft.gear(stash);
     drafted.append(loadout.carried.clone());
     let picked = loadout.gear();
-    let (owned, used) = match thing {
-        Thing::Item(kind) => (stash.item_count(kind), picked.count(kind)),
-        Thing::Weapon(kind) => (
-            stash.weapon_count(kind),
-            drafted.weapon_count(kind).max(picked.weapon_count(kind)),
-        ),
-        Thing::Module(module) => (
-            stash.module_count(module),
-            drafted
-                .module_count(module)
-                .max(picked.module_count(module)),
-        ),
-    };
-    owned.saturating_sub(used)
+    let count = |gear: &Gear| gear.things().filter(|&own| own == thing).count() as u32;
+    let used = count(&drafted).max(count(&picked));
+    stash.count(thing).saturating_sub(used)
 }
 
 fn slot_caption(slot: FittedSlot) -> &'static str {
@@ -734,7 +723,7 @@ fn option_lines(slot: FittedSlot, draft: &FittingDraft, profile: &Profile) -> Ve
                 },
                 stash: match option.is_fitted(draft, &profile.stash) {
                     true => "FITTED".into(),
-                    false => super::stash_count_text(&profile.stash, thing),
+                    false => profile.stash.count(thing).to_string(),
                 },
                 buy: match option {
                     LoadoutOption::Weapon(kind) if draft.is_free_cannon(kind) => "FREE".into(),

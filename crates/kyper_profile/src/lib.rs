@@ -117,6 +117,29 @@ impl Stash {
         self.modules.get(&module).copied().unwrap_or(0)
     }
 
+    /// How many of `thing` it holds.
+    pub fn count(&self, thing: Thing) -> u32 {
+        match thing {
+            Thing::Item(kind) => self.item_count(kind),
+            Thing::Weapon(kind) => self.weapon_count(kind),
+            Thing::Module(module) => self.module_count(module),
+        }
+    }
+
+    /// What everything in it would sell for ([`sell_price`]), without the credits. What the
+    /// picked loadout takes counts too: it stays in the stash until the match starts.
+    pub fn worth(&self) -> u64 {
+        fn sum<K: Copy>(counts: &BTreeMap<K, u32>, thing: impl Fn(K) -> Thing) -> u64 {
+            counts
+                .iter()
+                .map(|(&kind, &count)| sell_price(thing(kind)) * u64::from(count))
+                .sum()
+        }
+        sum(&self.items, Thing::Item)
+            + sum(&self.weapons, Thing::Weapon)
+            + sum(&self.modules, Thing::Module)
+    }
+
     /// What of `gear` the stash lacks.
     pub fn missing(&self, gear: &Gear) -> Gear {
         let mut rest = self.clone();
@@ -210,8 +233,9 @@ impl Stash {
         true
     }
 
-    /// Sells one `thing` for its [`sell_price`]; returns whether the stash held one.
-    pub fn sell(&mut self, thing: Thing) -> bool {
+    /// Sells one `thing` for its [`sell_price`]; returns whether the stash held one. Players
+    /// sell through [`Profile::sell`], which spares their loadout.
+    fn sell(&mut self, thing: Thing) -> bool {
         if self.take_thing(thing).is_err() {
             return false;
         }
@@ -255,14 +279,19 @@ pub enum ProfileError {
 }
 
 impl Profile {
-    /// Sells one `thing` out of the stash ([`Stash::sell`]); the loadout lets go of what
-    /// the stash no longer holds.
-    pub fn sell(&mut self, thing: Thing, hold: &HoldConfig, modules: &ModuleConfig) -> bool {
-        let sold = self.stash.sell(thing);
-        if sold {
-            self.loadout = self.stash.fit(&self.loadout, hold, modules);
-        }
-        sold
+    /// How many of `thing` the stash holds beyond what the picked loadout takes: what can be
+    /// sold.
+    pub fn spare_count(&self, thing: Thing) -> u32 {
+        let taken = self.loadout.gear();
+        let taken_count = taken.things().filter(|&own| own == thing).count() as u32;
+        self.stash.count(thing).saturating_sub(taken_count)
+    }
+
+    /// Sells one spare `thing` for its [`sell_price`]; returns whether there was one
+    /// ([`Self::spare_count`]). What the loadout takes can't be sold: without one of its
+    /// modules the player would be back on the free ship.
+    pub fn sell(&mut self, thing: Thing) -> bool {
+        self.spare_count(thing) > 0 && self.stash.sell(thing)
     }
 
     /// Loads the profile at `path`; a new one if there is no file yet.
@@ -466,7 +495,7 @@ mod tests {
             Loadout::default(),
             "no free spares"
         );
-        assert!(!profile.sell(cannon, &hold, &modules), "nor to sell");
+        assert!(!profile.sell(cannon), "nor to sell");
 
         profile.stash.bank(&Haul {
             crystals: Crystals::of(CrystalKind::Common, price(cannon) as u32),
@@ -480,9 +509,11 @@ mod tests {
         );
         assert_eq!(profile.loadout.gear(), gear(&[], &[WeaponKind::Cannon]));
 
-        assert!(profile.sell(cannon, &hold, &modules));
+        assert!(!profile.sell(cannon), "the loadout carries it");
+        profile.loadout = Loadout::default();
+        assert!(profile.sell(cannon));
         assert_eq!(profile.stash.credits(), sell_price(cannon));
-        assert_eq!(profile.loadout, Loadout::default());
+        assert!(!profile.sell(cannon), "the free ship's is not for sale");
     }
 
     #[test]
@@ -670,28 +701,77 @@ mod tests {
         );
     }
 
+    /// Items, weapons and modules alike.
     #[test]
-    fn selling_pays_half_the_price_and_the_loadout_lets_go_of_it() {
-        let config = (HoldConfig::default(), ModuleConfig::default());
+    fn every_kind_of_thing_is_bought_and_sold() {
+        for thing in [
+            Thing::Item(ItemKind::RepairKit),
+            Thing::Weapon(WeaponKind::ChargeCannon),
+            Thing::Module(Module::Engine(Engine::Vectored)),
+        ] {
+            let mut profile = Profile::default();
+            assert!(!profile.stash.buy(thing), "no credits");
+            assert!(!profile.sell(thing), "none there");
+            profile.stash.credits = price(thing);
+
+            assert!(profile.stash.buy(thing));
+            assert_eq!(profile.stash.credits(), 0);
+            assert_eq!(profile.spare_count(thing), 1);
+            assert_eq!(profile.stash.worth(), sell_price(thing));
+            assert_eq!(profile.loadout, Loadout::default(), "only into the stash");
+
+            assert!(profile.sell(thing));
+            assert_eq!(profile.stash.credits(), price(thing) / 2);
+            assert_eq!(profile.spare_count(thing), 0);
+            assert_eq!(profile.stash.worth(), 0);
+            assert!(!profile.sell(thing), "none left");
+        }
+    }
+
+    #[test]
+    fn what_the_loadout_takes_is_not_for_sale() {
+        let loadout = Loadout {
+            fitting: owned_light(),
+            weapon: WeaponKind::ChargeCannon,
+            carried: gear(&[ItemKind::RepairKit], &[]),
+        };
+        let mut profile = Profile {
+            loadout: loadout.clone(),
+            ..Profile::default()
+        };
+        profile.stash.put(&loadout.gear());
+        let before = profile.clone();
+        for thing in loadout.gear().things() {
+            assert_eq!(profile.spare_count(thing), 0);
+            assert!(!profile.sell(thing), "{thing:?}");
+        }
+        assert_eq!(profile, before);
+
+        let jets = Thing::Module(Module::Jets(Jets::Basic));
+        profile.stash.put_thing(jets);
+        assert_eq!(profile.spare_count(jets), 1, "both fitted pairs stay");
+        assert!(profile.sell(jets));
+        assert!(!profile.sell(jets));
+        assert_eq!(profile.loadout, loadout);
+        assert!(profile.stash.holds(&loadout.gear()));
+    }
+
+    #[test]
+    fn the_worth_of_the_stash_leaves_out_credits_and_ignores_the_loadout() {
+        let loadout = Loadout {
+            fitting: owned_light(),
+            ..Loadout::default()
+        };
         let mut profile = Profile::default();
-        profile
-            .stash
-            .put(&gear(&[ItemKind::RepairKit], &[WeaponKind::ChargeCannon]));
-        profile.loadout.weapon = WeaponKind::ChargeCannon;
-        profile
-            .loadout
-            .carried
-            .push(Thing::Item(ItemKind::RepairKit));
+        profile.stash.credits = 500;
+        assert_eq!(profile.stash.worth(), 0);
 
-        let charge_cannon = Thing::Weapon(WeaponKind::ChargeCannon);
-        assert!(profile.sell(charge_cannon, &config.0, &config.1));
-        assert_eq!(profile.stash.credits(), price(charge_cannon) / 2);
-        assert_eq!(profile.loadout.weapon, Loadout::FREE_WEAPON);
-        assert_eq!(profile.loadout.carried.count(ItemKind::RepairKit), 1);
-
-        assert!(
-            !profile.sell(charge_cannon, &config.0, &config.1),
-            "none left"
-        );
+        profile.stash.put(&loadout.gear());
+        profile.stash.put(&gear(&[ItemKind::RepairKit; 2], &[]));
+        let sold_for: u64 = loadout.gear().things().map(sell_price).sum();
+        let worth = sold_for + 2 * sell_price(Thing::Item(ItemKind::RepairKit));
+        assert_eq!(profile.stash.worth(), worth);
+        profile.loadout = loadout;
+        assert_eq!(profile.stash.worth(), worth, "fitted or not");
     }
 }

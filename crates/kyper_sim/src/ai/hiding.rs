@@ -24,6 +24,26 @@ pub struct Suspicion {
     pub until_tick: u64,
 }
 
+/// Drops the suspicions that ran out and adds the enemies `noticed` just now, each in place
+/// of what it knew of an enemy about there.
+pub(super) fn update_suspicions(
+    suspicions: &mut Vec<Suspicion>,
+    noticed: impl Iterator<Item = Vec2>,
+    tick: SimTick,
+    config: &AiConfig,
+) {
+    /// As far (m) as an enemy gets between two times a pilot notices it.
+    const SAME_ENEMY: f32 = 25.0;
+    suspicions.retain(|suspicion| tick.0 < suspicion.until_tick);
+    for position in noticed {
+        suspicions.retain(|known| known.position.distance(position) > SAME_ENEMY);
+        suspicions.push(Suspicion {
+            position,
+            until_tick: tick.0 + config.suspicion_ticks as u64,
+        });
+    }
+}
+
 /// The way a pilot takes to `to`, planned until `until_tick`: by `via` if that keeps it out
 /// of the light.
 #[derive(Reflect, Debug, Clone, Copy, PartialEq)]
@@ -117,6 +137,13 @@ impl HidingPlaces<'_, '_> {
         points_between(from, to).any(|point| self.could_see(observer, point, false))
     }
 
+    /// Whether none of the enemies a pilot `minds` could see it at `point`.
+    pub fn is_hidden_from_all(&self, minds: &[Suspicion], point: Vec2, exposed: bool) -> bool {
+        !minds
+            .iter()
+            .any(|suspicion| self.could_see(suspicion.position, point, exposed))
+    }
+
     /// Whether something stands between two points.
     pub fn blocked(&self, from: Vec2, to: Vec2) -> bool {
         self.surroundings
@@ -141,16 +168,49 @@ impl HidingPlaces<'_, '_> {
             .collect()
     }
 
+    /// Where a ship lost at `lead`, flying at `heading`, may be hiding from a pilot at
+    /// `here`: the likeliest place that isn't near one of those `searched`. Dark places and
+    /// the far sides of rocks near the lead, those along its course and near the pilot first.
+    pub fn next_place_to_search(
+        &self,
+        here: Vec2,
+        lead: Vec2,
+        heading: Vec2,
+        searched: &[Vec2],
+    ) -> Option<Vec2> {
+        /// A look at one place takes in this much (m) around it.
+        const LOOKED_AT: f32 = 10.0;
+        /// How far ahead (s) of the lead it may have got, at its old speed.
+        const LEAD_SECS: f32 = 1.5;
+        let range = self.config.search_radius;
+        let far_sides = self.cover().filter_map(|(rock, radius)| {
+            let out = (rock - here).normalize_or_zero();
+            let spot = rock + out * (radius + self.config.hide_standoff);
+            (spot.distance(lead) <= range).then_some(spot)
+        });
+        let expected = lead + heading * LEAD_SECS;
+        let cost = |spot: Vec2| spot.distance(expected) + 0.5 * spot.distance(here);
+        self.dark_spots(lead, range)
+            .into_iter()
+            .chain(far_sides)
+            .filter(|spot| {
+                searched
+                    .iter()
+                    .all(|place| place.distance(*spot) > LOOKED_AT)
+            })
+            .min_by(|a, b| cost(*a).total_cmp(&cost(*b)))
+    }
+
     /// Plans the way from `here` to `to`: by a place to the side if the way through it is
     /// darker by enough to make up for its length. A lit metre counts as `light_cost` more
-    /// metres, one that an enemy at one of `watchers` could see the pilot on, twice that on
+    /// metres, one that one of the `watchers` could see the pilot on, twice that on
     /// top. `last` is the way it took so far, which it keeps to unless another is clearly
     /// better.
     pub fn quiet_way(
         &self,
         here: Vec2,
         to: Vec2,
-        watchers: &[Vec2],
+        watchers: &[Suspicion],
         light_cost: f32,
         last: Option<QuietWay>,
     ) -> QuietWay {
@@ -164,7 +224,7 @@ impl HidingPlaces<'_, '_> {
                 .map(|point| {
                     let watched = watchers
                         .iter()
-                        .any(|&watcher| self.could_see(watcher, point, false));
+                        .any(|watcher| self.could_see(watcher.position, point, false));
                     1.0 - self.concealment_at(point) + if watched { 2.0 } else { 0.0 }
                 })
                 .sum();

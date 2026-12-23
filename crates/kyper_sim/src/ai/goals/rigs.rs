@@ -48,8 +48,8 @@ fn drills_on(rig: &MiningRig, rock: Entity) -> bool {
 }
 
 /// Whether `source` is the rig the pilot set itself.
-pub(super) fn is_own_rig(situation: &Situation, world: &GoalWorld, source: Entity) -> bool {
-    situation.rig.is_some_and(|own| {
+pub(super) fn is_own_rig(own_rig: Option<OwnRig>, world: &GoalWorld, source: Entity) -> bool {
+    own_rig.is_some_and(|own| {
         world
             .rigs
             .get(source)

@@ -285,6 +285,12 @@ impl Hold {
         (self.load_grams(config) as f32 / self.capacity_grams.max(1) as f32).min(1.0)
     }
 
+    /// The share of the hold that crystals fill (0..1).
+    pub fn crystal_share(&self, config: &HoldConfig) -> f32 {
+        let crystal_grams = self.crystals.units() * config.crystal_grams;
+        (crystal_grams as f32 / self.capacity_grams.max(1) as f32).min(1.0)
+    }
+
     /// How many more crystal units fit.
     pub fn room_for_crystals(&self, config: &HoldConfig) -> u32 {
         self.free_grams(config) / config.crystal_grams.max(1)

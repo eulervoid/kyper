@@ -1503,6 +1503,7 @@ mod tests {
     use kyper_sim::fitting::{Bow, Engine};
 
     use super::super::click::click;
+    use super::super::color_swatches::paint_ship;
     use super::super::loadout_draft::tests::{KIT, bare_draft};
     use super::super::profiles::LocalProfiles;
     use super::*;
@@ -1762,6 +1763,37 @@ mod tests {
         bench.confirm(engine);
         let engine_slot = bench.slot(ShipSlot::SternEngine);
         assert_eq!(bench.hints(engine_slot), [Confirm("FIT")]);
+    }
+
+    /// Whichever ship it is, and without touching the loadout.
+    #[test]
+    fn a_swatch_paints_the_ship() {
+        let mut bench = Bench::new(&[KIT]);
+        let kit = bench.row(KIT);
+        bench.confirm(kit);
+        let loadout = bench.loadout().clone();
+        let mut swatch = |color| {
+            let swatch = (ColorSwatch(color), ui::MenuItem);
+            let mut swatch = bench.app.world_mut().spawn(swatch);
+            swatch.observe(paint_ship).id()
+        };
+        let (cyan, pink, lime) = (
+            swatch(ShipColor::Cyan),
+            swatch(ShipColor::Pink),
+            swatch(ShipColor::Lime),
+        );
+        let color = |bench: &Bench| {
+            let profiles = bench.app.world().resource::<LocalProfiles>();
+            profiles.0[0].profile.ship_color
+        };
+        assert_eq!(bench.hints(cyan), [], "it is cyan already");
+        assert_eq!(bench.hints(pink), [KeyHint::Confirm("PAINT")]);
+        bench.confirm(pink);
+        assert_eq!(color(&bench), ShipColor::Pink);
+        assert_eq!(bench.hints(pink), []);
+        bench.click(lime);
+        assert_eq!(color(&bench), ShipColor::Lime);
+        assert_eq!(bench.loadout(), &loadout);
     }
 
     /// Only while the credits pay for it.

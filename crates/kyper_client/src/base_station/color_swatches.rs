@@ -2,7 +2,10 @@
 //! (`docs/PLAN.md` §11.8). Confirming on one or clicking it paints the shown player's ship, the
 //! free one and their own alike: their profile keeps it (`ProfileRequest::SetShipColor`).
 
-use bevy::{picking::hover::Hovered, prelude::*, ui::InteractionDisabled, ui_widgets::Activate};
+use bevy::{
+    input_focus::InputFocus, picking::hover::Hovered, prelude::*, ui::InteractionDisabled,
+    ui_widgets::Activate,
+};
 use kyper_net::protocol::ProfileRequest;
 use kyper_sim::prelude::*;
 
@@ -65,7 +68,7 @@ fn color_swatch(color: ShipColor) -> impl Bundle {
     )
 }
 
-fn paint_ship(
+pub(super) fn paint_ship(
     activate: On<Activate>,
     swatches: Query<&ColorSwatch>,
     player: Res<ShownPlayer>,
@@ -80,7 +83,7 @@ fn paint_ship(
 /// twice.
 pub(super) fn show_color_swatches(
     mut commands: Commands,
-    focus: Res<bevy::input_focus::InputFocus>,
+    focus: Res<InputFocus>,
     player: Res<ShownPlayer>,
     profiles: Profiles,
     mut swatches: Query<(

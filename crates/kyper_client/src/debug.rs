@@ -122,6 +122,7 @@
 //!
 //! `KYPER_AUDIO_DEVICE=<name>` plays the sound on the first output device whose name
 //! contains `<name>` (e.g. `BlackHole`, to run the game without hearing it).
+//! `KYPER_SCREENSHOT` runs play on `BlackHole` unless it names another device.
 
 use avian2d::prelude::*;
 use bevy::{
@@ -448,13 +449,16 @@ fn fly_drifters(mut drifters: Query<(&Drifter, &mut LinearVelocity)>) {
 }
 
 /// Picks the output device named in `KYPER_AUDIO_DEVICE`, before the audio stream starts.
+/// Screenshot runs default to BlackHole, as they run in the background.
 fn select_audio_device(app: &mut App) {
     use bevy_seedling::platform::{
         AudioStreamConfig,
         cpal::{CpalConfig, CpalOutputConfig, default_host_enumerator},
     };
-    let Ok(wanted) = std::env::var("KYPER_AUDIO_DEVICE") else {
-        return;
+    let wanted = match std::env::var("KYPER_AUDIO_DEVICE") {
+        Ok(name) => name,
+        Err(_) if screenshot_requested() => "BlackHole".into(),
+        Err(_) => return,
     };
     let devices = default_host_enumerator().output_devices();
     let Some(device) = devices.into_iter().find(|device| {
@@ -463,10 +467,10 @@ fn select_audio_device(app: &mut App) {
             .as_ref()
             .is_some_and(|name| name.contains(&wanted))
     }) else {
-        warn!("KYPER_AUDIO_DEVICE: no output device named like {wanted:?}, using the default");
+        warn!("Audio: no output device named like {wanted:?}, using the default");
         return;
     };
-    info!("KYPER_AUDIO_DEVICE: playing on {:?}", device.name);
+    info!("Audio: playing on {:?}", device.name);
     app.insert_resource(AudioStreamConfig(CpalConfig {
         output: CpalOutputConfig {
             device_id: Some(device.id),

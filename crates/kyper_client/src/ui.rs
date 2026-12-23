@@ -11,7 +11,7 @@
 //! navigation moves the focus between [`MenuItem`]s; Enter/Space (the `bevy_ui_widgets`
 //! button) or the gamepad's South button activates it. Left/right change a [`Stepper`].
 //! On the base station the shoulder buttons (Q/E) [`SwitchTab`], North (P) [`SwitchPlayer`]
-//! and West (X) [`SellFocused`].
+//! and West (X) [`QuickMove`]s what is focused.
 
 use bevy::{
     input_focus::{
@@ -200,6 +200,10 @@ pub fn scale_bar(node: Node, share: f32, color: Color, fill: impl Bundle) -> imp
 #[require(Button, AutoDirectionalNavigation, TabIndex(0))]
 pub struct MenuItem;
 
+/// A [`MenuItem`] that shows by itself whether it is focused, instead of being filled.
+#[derive(Component)]
+pub struct OwnHighlight;
+
 /// Where the focus goes when nothing is focused, e.g. when a screen opens.
 #[derive(Component)]
 pub struct DefaultFocus;
@@ -235,21 +239,22 @@ pub struct SwitchTab {
 #[derive(Event, Debug, Clone, Copy)]
 pub struct SwitchPlayer;
 
-/// Sell what the focused row `entity` lists; how many is up to the row.
+/// Move what the focused `entity` shows without picking a place for it: between the stash and
+/// the hold, off the ship, or all of it from the stash to the trader.
 #[derive(EntityEvent, Debug, Clone, Copy)]
-pub struct SellFocused {
+pub struct QuickMove {
     pub entity: Entity,
 }
 
-/// The gamepad buttons and keys that [`SwitchTab`], [`SwitchPlayer`] and [`SellFocused`].
+/// The gamepad buttons and keys that [`SwitchTab`], [`SwitchPlayer`] and [`QuickMove`].
 pub const PREVIOUS_TAB_BUTTON: GamepadButton = GamepadButton::LeftTrigger;
 pub const PREVIOUS_TAB_KEY: &str = "Q";
 pub const NEXT_TAB_BUTTON: GamepadButton = GamepadButton::RightTrigger;
 pub const NEXT_TAB_KEY: &str = "E";
 pub const SWITCH_PLAYER_BUTTON: GamepadButton = GamepadButton::North;
 pub const SWITCH_PLAYER_KEY: &str = "P";
-pub const SELL_BUTTON: GamepadButton = GamepadButton::West;
-pub const SELL_KEY: &str = "X";
+pub const QUICK_MOVE_BUTTON: GamepadButton = GamepadButton::West;
+pub const QUICK_MOVE_KEY: &str = "X";
 
 /// Left/right arrow next to a stepper's value, for the mouse: steps its parent row `0`.
 #[derive(Component)]
@@ -366,7 +371,7 @@ struct NextPlayer;
 
 #[derive(InputAction)]
 #[action_output(bool)]
-struct Sell;
+struct MoveQuickly;
 
 /// One menu controller per local player, on their device. Despawned during the match,
 /// where the ship controllers take over.
@@ -427,10 +432,10 @@ pub fn spawn_menu_controller<'a>(
             ~Press::default()
             Bindings [ Binding(SWITCH_PLAYER_BUTTON) -- Binding(KeyCode::KeyP) ]
             --
-            Action::<Sell>::new()
+            Action::<MoveQuickly>::new()
             ActionSettings { require_reset: true }
             ~Press::default()
-            Bindings [ Binding(SELL_BUTTON) -- Binding(KeyCode::KeyX) ]
+            Bindings [ Binding(QUICK_MOVE_BUTTON) -- Binding(KeyCode::KeyX) ]
         ]
     });
     controller.insert((device, gamepad_filter(device)));
@@ -446,7 +451,7 @@ fn navigate_menus(
     previous_tab: Query<&TriggerState, With<Action<PreviousTab>>>,
     next_tab: Query<&TriggerState, With<Action<NextTab>>>,
     next_player: Query<&TriggerState, With<Action<NextPlayer>>>,
-    sell: Query<&TriggerState, With<Action<Sell>>>,
+    quick_move: Query<&TriggerState, With<Action<MoveQuickly>>>,
     mut steppers: Query<&mut Stepper>,
     text_inputs: Query<(), With<TextInput>>,
     disabled: Query<(), With<InteractionDisabled>>,
@@ -512,10 +517,10 @@ fn navigate_menus(
         if fired(actions, &next_player) {
             commands.trigger(SwitchPlayer);
         }
-        if fired(actions, &sell)
+        if fired(actions, &quick_move)
             && let Some(focused) = focus
         {
-            commands.trigger(SellFocused { entity: focused });
+            commands.trigger(QuickMove { entity: focused });
         }
     }
 }
@@ -592,7 +597,7 @@ fn highlight_menu_items(
             Has<InteractionDisabled>,
             Option<&Stepper>,
         ),
-        With<MenuItem>,
+        (With<MenuItem>, Without<OwnHighlight>),
     >,
     mut texts: Query<&mut TextColor>,
 ) {

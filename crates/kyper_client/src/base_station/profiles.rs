@@ -56,6 +56,17 @@ impl Default for LocalProfiles {
     }
 }
 
+#[cfg(test)]
+impl LocalProfiles {
+    /// One player's, which no file keeps.
+    pub(super) fn unsaved(profile: Profile) -> Self {
+        Self(vec![LocalProfile {
+            path: None,
+            profile,
+        }])
+    }
+}
+
 impl LocalProfile {
     pub(super) fn save(&self) {
         if let Some(path) = &self.path

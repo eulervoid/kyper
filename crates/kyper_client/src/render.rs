@@ -2788,7 +2788,7 @@ fn add_ship_visuals(
         } else {
             insert_ship_model(
                 &mut hull,
-                stats,
+                &stats.into(),
                 &modules,
                 &ship_models,
                 Some(&materials.hull_paint),
@@ -2851,7 +2851,7 @@ fn rebuild_ship_models(
         }
         insert_ship_model(
             &mut commands.entity(ship),
-            stats,
+            &stats.into(),
             &modules,
             &ship_models,
             Some(&materials.hull_paint),

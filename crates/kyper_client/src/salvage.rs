@@ -176,7 +176,7 @@ fn add_derelict_visuals(
             let stats = ShipStats::new(fitting, &modules);
             insert_ship_model(
                 &mut entity,
-                &stats,
+                &(&stats).into(),
                 &modules,
                 &ship_models,
                 None,

@@ -104,9 +104,6 @@ pub enum ProfileRequest {
     /// Sell up to `count` of a thing from the stash for half its price each
     /// (`kyper_profile::sell_price`), as far as it holds more of them than the loadout takes.
     Sell { thing: Thing, count: u32 },
-    /// Buy all these modules for their prices, or none if the credits aren't enough
-    /// (`Stash::buy_modules`).
-    BuyModules(Vec<Module>),
 }
 
 impl ProfileRequest {
@@ -122,9 +119,6 @@ impl ProfileRequest {
             }
             ProfileRequest::Sell { thing, count } => {
                 profile.sell(thing, count);
-            }
-            ProfileRequest::BuyModules(modules) => {
-                profile.stash.buy_modules(&modules);
             }
         }
     }

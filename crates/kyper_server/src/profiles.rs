@@ -411,8 +411,10 @@ mod tests {
         ProfileRequest::SetLoadout(owned.clone()).apply(&mut profile, &config.0, &config.1);
         assert_eq!(profile.loadout.fitting, LoadoutFitting::Free, "not stashed");
 
-        let modules = light.spine().modules();
-        ProfileRequest::BuyModules(modules).apply(&mut profile, &config.0, &config.1);
+        for module in light.spine().modules() {
+            let part = Thing::Module(module);
+            ProfileRequest::Buy(part).apply(&mut profile, &config.0, &config.1);
+        }
         ProfileRequest::SetLoadout(owned.clone()).apply(&mut profile, &config.0, &config.1);
         assert_eq!(profile.loadout.fitting, LoadoutFitting::Free, "no weapon");
 

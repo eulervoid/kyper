@@ -302,20 +302,6 @@ impl Stash {
         self.credits += sell_price(thing) * u64::from(sold);
         sold
     }
-
-    /// Buys all of `modules` for their [`module_price`]s, or none if the credits aren't
-    /// enough; returns whether it bought them.
-    pub fn buy_modules(&mut self, modules: &[Module]) -> bool {
-        let cost = modules.iter().map(|&module| module_price(module)).sum();
-        let Some(credits) = self.credits.checked_sub(cost) else {
-            return false;
-        };
-        self.credits = credits;
-        for &module in modules {
-            *self.modules.entry(module).or_default() += 1;
-        }
-        true
-    }
 }
 
 fn take_up_to<K: Ord>(counts: &mut BTreeMap<K, u32>, kind: K, count: u32) -> u32 {
@@ -600,21 +586,6 @@ mod tests {
             extracted_parts: Vec::new(),
         });
         assert_eq!(stash.module_count(Module::Frame), 2);
-    }
-
-    #[test]
-    fn buying_modules_is_all_or_nothing() {
-        let wanted = [Module::Frame, Module::Engine(Engine::Small)];
-        let cost: u64 = wanted.iter().map(|&module| module_price(module)).sum();
-        let mut stash = stash_of(cost - 1);
-        let before = stash.clone();
-        assert!(!stash.buy_modules(&wanted));
-        assert_eq!(stash, before);
-
-        stash.credits += 1;
-        assert!(stash.buy_modules(&wanted));
-        assert_eq!(stash.credits(), 0);
-        assert!(wanted.iter().all(|&module| stash.module_count(module) == 1));
     }
 
     #[test]

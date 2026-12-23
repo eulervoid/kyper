@@ -22,6 +22,7 @@ use kyper_sim::{geometry::convex_hull, prelude::*};
 use lightyear::prelude::ConfirmedHistory;
 
 use crate::confirmed::confirmed_state;
+use crate::docking::DockingStep;
 use crate::explosion::xorshift;
 use crate::hit::{
     DamageLayer, HitAssets, ShotLanded, UnseenBoltDamage, detect_landed_shots, spawn_shield_sparks,
@@ -153,14 +154,25 @@ impl ShieldOutline {
         Self::around(&stats.outline(modules), Self::SHIP_MARGIN, 0.14, 0.5)
     }
 
-    fn transport(config: &TransportConfig) -> Self {
-        let half = config.half_size;
-        let corners = [
-            half,
-            -half,
-            half * Vec2::new(1.0, -1.0),
-            half * Vec2::new(-1.0, 1.0),
-        ];
+    /// Round the hull, and the ship in its berth.
+    fn transport(config: &TransportConfig, berthed: Option<&ShipStats>) -> Self {
+        let hull = Rect::from_center_half_size(Vec2::ZERO, config.half_size);
+        let berthed = berthed.map(|ship| {
+            let (place, bounds) = (config.berth_place(ship), ship.bounds());
+            Rect::from_corners(place + bounds.min, place + bounds.max)
+        });
+        let corners: Vec<Vec2> = [Some(hull), berthed]
+            .into_iter()
+            .flatten()
+            .flat_map(|area| {
+                [
+                    area.min,
+                    area.max,
+                    Vec2::new(area.min.x, area.max.y),
+                    Vec2::new(area.max.x, area.min.y),
+                ]
+            })
+            .collect();
         Self::around(&corners, Self::TRANSPORT_MARGIN, 0.55, 0.5)
     }
 
@@ -409,12 +421,23 @@ impl ShieldBubble {
     }
 }
 
-/// Gives every shield its outline and bubble, and a ship that is refitted a new outline.
+/// Gives every shield its outline and bubble, and a ship that is refitted a new outline, as
+/// well as a transport that takes its caller in or lets it go.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn outline_shields(
     shielded: Query<
-        (Entity, Option<&ShipStats>, Option<&ShieldBubble>),
-        (With<Shield>, Or<(Added<Shield>, Changed<ShipStats>)>),
+        (
+            Entity,
+            Option<&ShipStats>,
+            Option<(&Transport, &DockingStep)>,
+            Option<&ShieldBubble>,
+        ),
+        (
+            With<Shield>,
+            Or<(Added<Shield>, Changed<ShipStats>, Changed<DockingStep>)>,
+        ),
     >,
+    ships: Query<&ShipStats>,
     modules: Res<ModuleConfig>,
     transports: Res<TransportConfig>,
     scene_buffers: Res<SceneBuffers>,
@@ -422,11 +445,16 @@ fn outline_shields(
     mut materials: ResMut<Assets<ShieldMaterial>>,
     mut commands: Commands,
 ) {
-    for (entity, ship, bubble) in &shielded {
+    for (entity, ship, docking, bubble) in &shielded {
         let outline = match ship {
             Some(stats) => ShieldOutline::ship(stats, &modules),
             // The only other shielded body.
-            None => ShieldOutline::transport(&transports),
+            None => {
+                let berthed = docking
+                    .filter(|(_, step)| step.holds_ship())
+                    .and_then(|(transport, _)| ships.get(transport.caller).ok());
+                ShieldOutline::transport(&transports, berthed)
+            }
         };
         let growth = BurstLook::of(ship.is_some()).growth;
         let mut material = ShieldMaterial::new(&scene_buffers);
@@ -713,7 +741,7 @@ mod tests {
         let config = TransportConfig::default();
         let half = config.half_size;
         let corners = vec![half, -half, half * Vec2::new(-1.0, 1.0)];
-        for (outline, corners) in [(ship, hull), (ShieldOutline::transport(&config), corners)] {
+        for (outline, corners) in [(ship, hull), (ShieldOutline::transport(&config, None), corners)] {
             for corner in corners {
                 let distance = outline.signed_distance(corner);
                 assert!(

@@ -454,6 +454,14 @@ pub enum DockingStep {
 }
 
 impl DockingStep {
+    /// Whether the ship is in the transport's arms for good, and part of it.
+    pub fn holds_ship(self) -> bool {
+        match self {
+            DockingStep::Gripped | DockingStep::Seated => true,
+            DockingStep::Apart | DockingStep::ReelingIn | DockingStep::Gripping => false,
+        }
+    }
+
     fn of(state: TransportState) -> Self {
         match state {
             TransportState::Docking { stage, .. } => match stage {

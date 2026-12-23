@@ -298,7 +298,6 @@ pub fn plugin(app: &mut App) {
     .add_systems(
         Update,
         (
-            move_ships_once.run_if(|| std::env::var_os("KYPER_SHIP_AT").is_some()),
             set_rig_once.run_if(|| std::env::var_os("KYPER_RIG").is_some()),
             drop_guard_probe_once.run_if(|| std::env::var_os("KYPER_GUARD_PROBE_AT").is_some()),
             line_up_breakups.run_if(|| std::env::var_os("KYPER_BREAKUPS").is_some()),
@@ -323,6 +322,11 @@ pub fn plugin(app: &mut App) {
             .after(PlaceWorld)
             .run_if(is_authoritative)
             .run_if(|| std::env::var_os("KYPER_DRIFTER").is_some()),
+    )
+    // In a tick: between ticks, drawing puts positions back to where the last one left them.
+    .add_systems(
+        FixedUpdate,
+        move_ships_once.run_if(|| std::env::var_os("KYPER_SHIP_AT").is_some()),
     )
     .add_systems(
         Update,

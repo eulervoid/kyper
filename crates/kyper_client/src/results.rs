@@ -19,7 +19,8 @@ use crate::{GameState, LocalPilots, net};
 
 /// The panel with one report, and with two side by side.
 const PANEL_WIDTH: f32 = 800.0;
-const SPLIT_PANEL_WIDTH: f32 = 1140.0;
+/// Wide enough for five digits beside `DESTROYED` in the wider headline font (M42).
+const SPLIT_PANEL_WIDTH: f32 = 1240.0;
 /// The bars comparing the values the ships gained.
 const VALUE_BAR_WIDTH: f32 = 180.0;
 const ICON_SIZE: f32 = 16.0;

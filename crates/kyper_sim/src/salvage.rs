@@ -458,6 +458,12 @@ impl HatchContents {
         self.revealed(spot).unwrap_or(Loot::Nothing)
     }
 
+    /// Whether anything is, or may be, left: a spot nobody has searched, or something in an
+    /// open one.
+    pub fn may_hold_loot(&self) -> bool {
+        self.0.iter().any(|loot| *loot != Some(Loot::Nothing))
+    }
+
     /// What the spot `spot` holds, or `None` while that isn't known.
     pub fn revealed(&self, spot: usize) -> Option<Loot> {
         self.0.get(spot).copied().flatten()

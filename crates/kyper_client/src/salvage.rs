@@ -8,6 +8,7 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use avian2d::prelude::{Position, SpatialQuery, SpatialQueryFilter};
 use bevy::prelude::*;
 use kyper_sim::prelude::*;
+use kyper_sim::salvage::HatchContents;
 
 use crate::button_labels::ButtonLabels;
 use crate::camera::PlayerView;
@@ -319,8 +320,9 @@ fn spawn_prompts(
     }
 }
 
-/// "Hold LT to salvage" while the view's ship aims its beam at a derelict with sealed
-/// hatches, with the button of the view's player; "SALVAGING" while the beam works one.
+/// "LT to salvage" while the view's ship aims its beam at a derelict with something left
+/// in it (a press catches it, `crate::input`), with the button of the view's player;
+/// "SALVAGING" while the beam works a hatch.
 fn update_prompt(
     beam_config: Res<BeamConfig>,
     labels: ButtonLabels,
@@ -328,7 +330,7 @@ fn update_prompt(
     views: Query<&PlayerView>,
     controllers: Query<(&InputDevice, &ControlledShip)>,
     ships: Query<(Entity, &Position, &Turret, &TractorBeam, &Salvage), Without<ShipInactive>>,
-    derelicts: Query<&Derelict>,
+    derelicts: Query<&HatchContents, With<Derelict>>,
     mut prompts: Query<(&mut Text, &ComputedUiTargetCamera), With<SalvagePrompt>>,
 ) {
     for (mut text, camera) in &mut prompts {
@@ -355,7 +357,7 @@ fn update_prompt(
                     Some(
                         derelicts
                             .get(hit.entity)
-                            .is_ok_and(Derelict::has_sealed_spots),
+                            .is_ok_and(HatchContents::may_hold_loot),
                     )
                 };
                 let ready = match beam {
@@ -365,7 +367,7 @@ fn update_prompt(
                 match device {
                     Some(device) if ready && aimed_at_derelict() == Some(true) => {
                         format!(
-                            "HOLD {} TO SALVAGE",
+                            "{} TO SALVAGE",
                             labels.label(device, "RMB", GamepadButton::LeftTrigger2)
                         )
                     }

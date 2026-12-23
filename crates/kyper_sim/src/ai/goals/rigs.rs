@@ -12,10 +12,11 @@ use crate::item::ItemKind;
 use crate::light::Sight;
 use crate::rig::{MiningRig, RigConfig, RigState};
 
-/// How many units a pilot reckons a vein of `kind` holds: how much is left doesn't show.
-pub(super) fn expected_reserve(config: &CrystalConfig, kind: CrystalKind) -> u32 {
+/// How many units a pilot reckons it gets out of a vein of `kind`, mining it at
+/// `efficiency`: how much is left doesn't show.
+pub(super) fn expected_units(config: &CrystalConfig, kind: CrystalKind, efficiency: f32) -> u32 {
     let reserve = config.reserve(kind);
-    (reserve.start() + reserve.end()) / 2
+    ((reserve.start() + reserve.end()) as f32 / 2.0 * efficiency) as u32
 }
 
 /// The units a pilot waits for before it comes back to a rig on a vein of `kind`.
@@ -25,8 +26,11 @@ fn units_per_visit(
     crystal_config: &CrystalConfig,
     kind: CrystalKind,
 ) -> u32 {
-    (config.rig_canisters_per_visit * rig_config.canister_units)
-        .min(expected_reserve(crystal_config, kind))
+    (config.rig_canisters_per_visit * rig_config.canister_units).min(expected_units(
+        crystal_config,
+        kind,
+        rig_config.efficiency,
+    ))
 }
 
 /// How long (ticks) a rig on a vein of `kind` takes to push out what a visit is worth.
@@ -106,7 +110,7 @@ fn canister_in_sight(rock: Vec2, here: Vec2, sight: &Sight, world: &GoalWorld) -
 /// The veins in reach for the rig the pilot carries, one rig at a time, while it knows of no
 /// enemy about and there is time to come back for the canisters. The rig drills by itself, so
 /// it costs only the way there and the visit. The vein that pays best it keeps for its own
-/// drill, which is faster: a rig on the only vein in reach leaves the pilot without work.
+/// drill, so both work at once: a rig on the only vein in reach leaves the pilot idle.
 pub(super) fn settings(
     situation: &Situation,
     world: &GoalWorld,
@@ -192,7 +196,11 @@ pub(super) fn visit(situation: &Situation, world: &GoalWorld, tick: u64) -> Opti
         deposit.kind,
     )
     .saturating_add(more_canisters.saturating_mul(canister_units))
-    .min(expected_reserve(&world.crystal_config, deposit.kind));
+    .min(expected_units(
+        &world.crystal_config,
+        deposit.kind,
+        world.rig_config.efficiency,
+    ));
     let free_mounts = situation
         .mounts
         .slots()

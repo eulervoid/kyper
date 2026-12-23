@@ -420,7 +420,9 @@ fn veins(
                 approach_secs(situation, world, position.0, config.mining_standoff)
                     + config.drill_setup_secs
             };
-            let units = (rigs::expected_reserve(&world.crystal_config, deposit.kind) as f32)
+            let vein_units =
+                rigs::expected_units(&world.crystal_config, deposit.kind, drill_config.efficiency);
+            let units = (vein_units as f32)
                 .min(situation.crystal_room as f32)
                 .min((spare_secs - setup) / unit_secs);
             let job = Job {

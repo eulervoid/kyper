@@ -2,10 +2,15 @@
 //!
 //! A few rocks hold a [`CrystalDeposit`]: a reserve of one [`CrystalKind`] inside, which
 //! shows on the surface as a vein, a stretch of the outline. Ships drill it out (see
-//! [`crate::drill`]), or set a mining rig on the vein. Shooting a rock doesn't knock
-//! crystals off; breaking one spills a little of its reserve as [`Pickup`]s and shares the
-//! rest between the fragments the vein runs on. Ships collect pickups into their hold (see
+//! [`crate::drill`]), or set a mining rig on the vein ([`crate::rig`]). Shooting chips off
+//! a rock or breaking it spills a little as [`Pickup`]s; a broken rock's fragments the vein
+//! runs on share what is left. Ships collect pickups into their hold (see
 //! [`crate::pickup`]).
+//!
+//! No way of mining gets out all of the reserve it uses up. Its **efficiency** is the share
+//! it does: blasting's is the lowest ([`CrystalConfig::blasting_efficiency`]), a ship's
+//! drill does better ([`crate::drill::DrillConfig::efficiency`]) and a rig best
+//! ([`crate::rig::RigConfig::efficiency`]).
 
 use std::f32::consts::TAU;
 use std::ops::RangeInclusive;
@@ -172,16 +177,19 @@ pub struct CrystalConfig {
     /// Rocks smaller than this radius (m) hold no deposit: they break too easily.
     pub min_deposit_radius: f32,
     /// Units in a deposit of each kind, both inclusive: the rarer, the fewer, but each worth
-    /// more in all.
+    /// more in all. Mining gets out only a share of them (its efficiency).
     pub common_reserve: RangeInclusive<u32>,
     pub rare_reserve: RangeInclusive<u32>,
     pub exotic_reserve: RangeInclusive<u32>,
     /// How long (m) a vein runs along the outline, and how far apart its points are.
     pub vein_length: RangeInclusive<f32>,
     pub vein_spacing: f32,
-    /// Share of the reserve that spills out when a rock breaks; the rest is shared
-    /// between the fragments the vein runs on, by area.
+    /// Share of the reserve that shots and explosions blast out when a rock breaks; the rest
+    /// is shared between the fragments the vein runs on, by area.
     pub break_release: f32,
+    /// Share of the reserve blasted out, by a break or in a chip that turns to dust, that
+    /// spills as pickups; the rest is lost.
+    pub blasting_efficiency: f32,
     /// Speed (m/s) at which spilled crystals fly off.
     pub spill_speed: f32,
     /// Maximum units per pickup; larger amounts are split into several.
@@ -197,12 +205,13 @@ impl Default for CrystalConfig {
             rare_min_distance: 0.35,
             exotic_min_distance: 0.6,
             min_deposit_radius: 4.0,
-            common_reserve: 80..=140,
-            rare_reserve: 36..=60,
-            exotic_reserve: 16..=28,
+            common_reserve: 160..=280,
+            rare_reserve: 72..=120,
+            exotic_reserve: 32..=56,
             vein_length: 3.0..=6.0,
             vein_spacing: 0.5,
             break_release: 0.15,
+            blasting_efficiency: 0.2,
             spill_speed: 3.0,
             units_per_pickup: 5,
         }
@@ -332,11 +341,17 @@ impl CrystalDeposit {
             .min_by(|a, b| a.1.total_cmp(&b.1))
     }
 
-    /// Gives out up to `units` of the reserve; returns them.
-    pub fn extract(&mut self, units: u32) -> Crystals {
-        let taken = units.min(self.reserve);
-        self.reserve -= taken;
-        Crystals::of(self.kind, taken)
+    /// Mines one unit, if any is left, and uses up as much of the reserve as that takes at
+    /// `efficiency` (above 0, at most 1): 2 units at 0.5. Where that isn't a whole number it
+    /// varies from unit to unit, so that a vein mined dry gives its exact share, rounded up.
+    pub fn mine_unit(&mut self, efficiency: f32) -> Crystals {
+        if self.reserve == 0 {
+            return Crystals::NONE;
+        }
+        let units_left = (self.reserve as f32 * efficiency).ceil();
+        let reserve_after = ((units_left - 1.0) / efficiency) as u32;
+        self.reserve = reserve_after.min(self.reserve - 1);
+        Crystals::of(self.kind, 1)
     }
 }
 
@@ -505,8 +520,9 @@ pub(crate) fn spawn_crystal_pickups(
     }
 }
 
-/// Breaking a rock spills part of its reserve (`break_release`), from the crack on the side
-/// the killing shot came from. Fragments get the rest in `split_asteroids`.
+/// Breaking a rock blasts out part of its reserve (`break_release`) and spills what blasting
+/// gets out of that, from the crack on the side the killing shot came from. Fragments get the
+/// rest in `split_asteroids`.
 fn spill_broken_deposits(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
@@ -519,7 +535,10 @@ fn spill_broken_deposits(
         let Ok((deposit, lin_vel)) = asteroids.get(event.entity) else {
             continue;
         };
-        let spilled = whole_units(&mut rng, deposit.reserve as f32 * config.break_release);
+        let spilled = whole_units(
+            &mut rng,
+            deposit.reserve as f32 * config.break_release * config.blasting_efficiency,
+        );
         let back = -event.direction.normalize_or(Vec2::X);
         spawn_crystal_pickups(
             &mut commands,
@@ -536,7 +555,7 @@ fn spill_broken_deposits(
     }
 }
 
-/// The units a broken rock's fragments share: what didn't spill.
+/// The units a broken rock's fragments share: what wasn't blasted out.
 pub(crate) fn kept_after_break(deposit: &CrystalDeposit, config: &CrystalConfig) -> f32 {
     deposit.reserve as f32 * (1.0 - config.break_release)
 }
@@ -545,6 +564,29 @@ pub(crate) fn kept_after_break(deposit: &CrystalDeposit, config: &CrystalConfig)
 mod tests {
     use super::*;
     use crate::asteroid::AsteroidShape;
+
+    /// Mined dry, a vein gives the share of its reserve that the efficiency says.
+    #[test]
+    fn a_vein_mined_dry_gives_its_efficiencys_share() {
+        for (efficiency, reserve, expected) in
+            [(0.5, 100, 50), (0.8, 100, 80), (0.8, 7, 6), (1.0, 9, 9)]
+        {
+            let mut deposit = CrystalDeposit {
+                kind: CrystalKind::Rare,
+                vein: vec![Vec2::ZERO],
+                reserve,
+            };
+            let mut mined = Crystals::NONE;
+            while deposit.reserve > 0 {
+                mined.add(deposit.mine_unit(efficiency));
+            }
+            assert_eq!(
+                mined,
+                Crystals::of(CrystalKind::Rare, expected),
+                "{reserve} at {efficiency}"
+            );
+        }
+    }
 
     /// A vein lies on the outline, its points `vein_spacing` apart along it.
     #[test]

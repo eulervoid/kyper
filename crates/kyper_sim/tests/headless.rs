@@ -1924,7 +1924,8 @@ fn drilling_approaches_the_vein_clamps_on_and_fills_the_hold() {
     }
     let hold = app.world().get::<Hold>(ship).unwrap().crystals();
     assert_eq!(hold, Crystals::of(CrystalKind::Rare, units));
-    assert_eq!(reserve(&app, rock), 100 - units);
+    let used = units as f32 / config.efficiency;
+    assert_eq!(reserve(&app, rock), 100 - used as u32);
     assert!(
         pos(&app, ship).distance(clamped_at) < 0.1,
         "clamped: {} from {clamped_at}",
@@ -2048,7 +2049,7 @@ fn the_drill_needs_the_beam_on_a_vein_and_room_in_the_hold() {
 /// The drill stops when the vein runs dry, and pulls out.
 #[test]
 fn the_drill_stops_when_the_vein_runs_dry() {
-    let (mut app, ship, rock) = drilling_setup(CrystalKind::Exotic, 2);
+    let (mut app, ship, rock) = drilling_setup(CrystalKind::Exotic, 4);
     let config = app.world().resource::<DrillConfig>().clone();
     beam_and_press_drill(&mut app, ship, Steering::default());
     approach_until_clamped(&mut app, ship);
@@ -2058,7 +2059,7 @@ fn the_drill_stops_when_the_vein_runs_dry() {
     assert_eq!(reserve(&app, rock), 0);
     assert_eq!(
         app.world().get::<Hold>(ship).unwrap().crystals(),
-        Crystals::of(CrystalKind::Exotic, 2)
+        Crystals::of(CrystalKind::Exotic, (4.0 * config.efficiency) as u32)
     );
     assert!(!matches!(drill(&app, ship), Drill::Drilling { .. }));
 }
@@ -2232,15 +2233,15 @@ fn a_chip_under_a_rig_knocks_it_loose() {
     assert_eq!(weld_joints(&mut app), 0, "a loose rig has no joint");
 }
 
-/// A broken rock spills a share of its reserve; its fragments keep the rest where the vein
-/// runs on them.
+/// A broken rock spills what blasting gets out of a share of its reserve; its fragments keep
+/// the rest where the vein runs on them.
 #[test]
 fn breaking_an_asteroid_spills_a_share_of_its_reserve() {
     use kyper_sim::health::Damage;
     let mut app = empty_app();
     let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 10.0), 2.0);
     app.update();
-    set_vein(&mut app, rock, CrystalKind::Common, 40);
+    set_vein(&mut app, rock, CrystalKind::Common, 200);
     app.update();
     app.world_mut().write_message(Damage {
         target: rock,
@@ -2252,15 +2253,49 @@ fn breaking_an_asteroid_spills_a_share_of_its_reserve() {
     for _ in 0..3 {
         app.update();
     }
-    let release = app.world().resource::<CrystalConfig>().break_release;
+    let config = app.world().resource::<CrystalConfig>().clone();
+    let blasted_out = 200.0 * config.break_release;
     let spilled = loose_units(&mut app);
     assert!(
-        (spilled as f32 - 40.0 * release).abs() <= 1.0,
+        (spilled as f32 - blasted_out * config.blasting_efficiency).abs() <= 1.0,
         "{spilled} spilled"
     );
     let mut q = app.world_mut().query::<&CrystalDeposit>();
     let kept: u32 = q.iter(app.world()).map(|deposit| deposit.reserve).sum();
-    assert!(kept + spilled <= 40, "nothing made up: {kept} + {spilled}");
+    assert!(
+        kept as f32 <= 200.0 - blasted_out + 1.0,
+        "the rest of what was blasted out is lost: {kept} kept"
+    );
+}
+
+/// Shooting at a vein knocks a few crystals out, far fewer than the reserve it costs.
+#[test]
+fn shooting_a_vein_gets_little_out_of_it() {
+    use kyper_sim::health::Damage;
+    let mut app = empty_app();
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 10.0), 4.0);
+    app.update();
+    set_vein(&mut app, rock, CrystalKind::Common, 10_000);
+    app.update();
+    for _ in 0..5 {
+        app.world_mut().write_message(Damage {
+            target: rock,
+            amount: 5.0,
+            point: Vec2::new(0.0, 6.0),
+            direction: Vec2::Y,
+            source: None,
+        });
+        app.update();
+    }
+    app.update();
+    let used = 10_000 - reserve(&app, rock);
+    let spilled = loose_units(&mut app);
+    let efficiency = app.world().resource::<CrystalConfig>().blasting_efficiency;
+    assert!(spilled > 0, "{used} used up");
+    assert!(
+        (spilled as f32 - used as f32 * efficiency).abs() <= 5.0,
+        "{spilled} spilled of {used}"
+    );
 }
 
 #[test]
@@ -10594,7 +10629,7 @@ fn ai_sets_its_rig_on_the_vein_that_pays_best() {
     assert_eq!(own_rig_rock(&app, ai), Some(rare));
 }
 
-/// Its own drill is faster, so a pilot doesn't give the only vein in reach to its rig.
+/// A pilot doesn't give the only vein in reach to its rig: that would leave it idle.
 #[test]
 fn ai_keeps_the_only_vein_for_its_own_drill() {
     let (mut app, ai, RigSceneRocks { for_rig, for_drill }) = rig_scene();

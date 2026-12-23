@@ -640,7 +640,10 @@ mod tests {
         assert!(gathers(leaving, edge - 5.0 * DEPARTURE_BUILD_UP_SECS - 1.0).is_none());
         let (charge, at) = gathers(leaving, edge - 5.0).unwrap();
         assert!((charge - 0.5).abs() < 0.01, "charge {charge}");
-        assert!((at - edge).abs() < 0.01, "tears at {at}, the edge is at {edge}");
+        assert!(
+            (at - edge).abs() < 0.01,
+            "tears at {at}, the edge is at {edge}"
+        );
         // Past the edge it is about to go, wherever it is.
         assert_eq!(gathers(leaving, edge + 0.5), Some((1.0, edge + 0.5)));
         let waiting = TransportState::Waiting { departs_tick: 100 };

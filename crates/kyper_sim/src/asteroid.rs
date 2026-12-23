@@ -233,10 +233,10 @@ impl AsteroidShape {
 /// by a client that stutters.
 pub const ROCK_DUST_TICKS: u64 = 64;
 
-/// Where a breaking asteroid, or the part of it that left no fragment, turned to dust. One per broken rock at most. Left by the
-/// authoritative sim only and short-lived, like a [`ProjectileHit`](crate::weapon::ProjectileHit),
-/// so clients show it once from replicated state, and never for a rock that is gone for
-/// another reason. Nothing in the sim reacts to it.
+/// Where a breaking asteroid, or the part of it that left no fragment, turned to dust. One
+/// per broken rock at most. Left by the authoritative sim only and short-lived, like a
+/// [`ProjectileHit`](crate::weapon::ProjectileHit), so clients show it once from replicated
+/// state, and never for a rock that is gone for another reason. Nothing in the sim reacts to it.
 #[derive(Component, Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 #[require(DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]

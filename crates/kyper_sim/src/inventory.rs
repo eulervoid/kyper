@@ -84,8 +84,23 @@ pub fn within_reach(
     beam.target() == Some(pickup) || ship_position.distance(pickup_position) <= config.take_radius
 }
 
-/// Of `pickups` (entity, pickup, position), the nearest item, weapon or module a ship at
-/// `ship_position` with this beam and hold can take now: within reach, and it fits.
+/// Whether a ship at `ship_position` with this beam and hold can take `pickup` (entity,
+/// pickup, position) now: an item, weapon or module, within reach, and it fits.
+pub fn can_take(
+    config: &InventoryConfig,
+    hold_config: &HoldConfig,
+    ship_position: Vec2,
+    beam: &TractorBeam,
+    hold: &Hold,
+    (entity, pickup, position): (Entity, &Pickup, Vec2),
+) -> bool {
+    pickup
+        .thing()
+        .is_some_and(|thing| hold.fits(thing, hold_config))
+        && within_reach(config, ship_position, beam, entity, position)
+}
+
+/// Of `pickups` (entity, pickup, position), the nearest one the ship [`can_take`] now.
 pub fn nearest_takeable<'a>(
     config: &InventoryConfig,
     hold_config: &HoldConfig,
@@ -95,12 +110,7 @@ pub fn nearest_takeable<'a>(
     pickups: impl Iterator<Item = (Entity, &'a Pickup, Vec2)>,
 ) -> Option<Entity> {
     pickups
-        .filter(|(entity, pickup, position)| {
-            pickup
-                .thing()
-                .is_some_and(|thing| hold.fits(thing, hold_config))
-                && within_reach(config, ship_position, beam, *entity, *position)
-        })
+        .filter(|pickup| can_take(config, hold_config, ship_position, beam, hold, *pickup))
         .map(|(entity, _, position)| (entity, position.distance(ship_position)))
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(entity, _)| entity)

@@ -8,6 +8,7 @@
 //! The bindings are also the controls page of the in-match menu: every action carries
 //! the [`ControlName`] the page lists it by, and [`ShipControls`] names its bindings.
 
+use avian2d::prelude::{SpatialQuery, SpatialQueryFilter};
 use bevy::{
     ecs::system::SystemParam,
     input::{InputSystems, keyboard::KeyboardFocusLost},
@@ -17,6 +18,8 @@ use bevy::{
 use bevy_enhanced_input::prelude::*;
 // The ship's hold, not the input condition.
 use kyper_sim::hold::Hold;
+use kyper_sim::inventory::{can_take, nearest_takeable, within_reach};
+use kyper_sim::light::blocked_by_cross_section;
 use kyper_sim::prelude::*;
 use kyper_sim::salvage::HatchContents;
 use lightyear::prelude::PredictionSystems;
@@ -107,7 +110,8 @@ struct ToggleLights;
 #[action_output(f32)]
 struct SwapWeapon;
 
-/// Takes the nearest pickup the ship can take (the one whose callout says TAKE).
+/// Takes the nearest pickup the ship can take (the one whose callout says TAKE). On the
+/// keyboard it shares its key with [`ReelIn`] ([`TakeButton`]).
 #[derive(InputAction)]
 #[action_output(f32)]
 struct Take;
@@ -146,8 +150,9 @@ pub const INVENTORY_BUTTON: GamepadButton = GamepadButton::Select;
 pub const HOLD_HEADING_KEY_LABEL: &str = "SHIFT";
 pub const HOLD_HEADING_BUTTON: GamepadButton = GamepadButton::East;
 
-/// The take button, for prompts: T, or the left bumper, which is free while flying.
-pub const TAKE_KEY: &str = "T";
+/// The take button, for prompts: E, which also reels in ([`TakeButton`]), or the left
+/// bumper, which is free while flying.
+pub const TAKE_KEY: &str = "E";
 pub const TAKE_BUTTON: GamepadButton = GamepadButton::LeftTrigger;
 
 /// How long (s) an inventory action or an item's use stays pressed in the ship's input: a
@@ -238,6 +243,16 @@ impl InventoryPress {
             InventoryPress::Pressing { then: None, .. } | InventoryPress::Idle => None,
         }
     }
+}
+
+/// What the take button does until it is let go, settled as it goes down: one press takes
+/// one pickup. On the keyboard the same key reels in, unless the press took something.
+#[derive(Component, Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum TakeButton {
+    #[default]
+    Up,
+    Took,
+    FoundNothing,
 }
 
 /// The item a controller's ship is using, held in its input until `until_secs` (elapsed),
@@ -804,7 +819,7 @@ fn spawn_ship_actions<'a>(commands: &'a mut Commands, device: InputDevice) -> En
                 ControlName(ControlGroup::Collect, "TAKE")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
-                    Binding(KeyCode::KeyT)
+                    Binding(KeyCode::KeyE)
                     --
                     Binding(TAKE_BUTTON)
                 ]
@@ -887,6 +902,7 @@ pub fn spawn_local_controller(
             ControllerCamera(camera),
             LightSwitch::default(),
             InventoryPress::default(),
+            TakeButton::default(),
             InventoryOverlay::default(),
             ItemPress::default(),
             ItemMenu::default(),
@@ -1045,6 +1061,7 @@ fn write_ship_input(
         (
             &mut LightSwitch,
             &mut InventoryPress,
+            &mut TakeButton,
             &mut InventoryOverlay,
             &mut ItemPress,
             &mut ItemMenu,
@@ -1083,6 +1100,7 @@ fn write_ship_input(
         (
             mut lights,
             mut inventory_press,
+            mut take_button,
             mut overlay,
             mut item_press,
             mut menu,
@@ -1275,6 +1293,10 @@ fn write_ship_input(
         if buttons && lights_pressed && !menu_open {
             lights.on = !lights.on;
         }
+        let take_pressed = pressed(ctrl_actions, &actions.take);
+        if !take_pressed {
+            *take_button = TakeButton::Up;
+        }
         // Taking the pickup the callout offers, equipping the next spare weapon, or what
         // the overlay does: a press, or two in turn.
         let press = match overlay_command {
@@ -1282,10 +1304,13 @@ fn write_ship_input(
             OverlayCommand::Press(action) => Some((action, None)),
             OverlayCommand::PressInTurn(action, then) => Some((action, Some(then))),
             OverlayCommand::None | OverlayCommand::Hold(_) | OverlayCommand::UseItem(_) => {
-                if pressed(ctrl_actions, &actions.take) {
-                    world
-                        .takeable(ship_position, beam, hold)
-                        .map(|pickup| (InventoryAction::Take(pickup), None))
+                if take_pressed && *take_button == TakeButton::Up {
+                    let offer = world.take_offer(*device, ship_position, beam, hold);
+                    *take_button = match offer {
+                        Some(_) => TakeButton::Took,
+                        None => TakeButton::FoundNothing,
+                    };
+                    offer.map(|pickup| (InventoryAction::Take(pickup), None))
                 } else if swap_pressed && !spent.swap_weapon {
                     hold.weapons()
                         .first()
@@ -1297,7 +1322,11 @@ fn write_ship_input(
             }
         };
         if let Some((action, then)) = press
-            && !matches!(*inventory_press, InventoryPress::Pressing { action: held, .. } if held == action)
+            && !matches!(
+                *inventory_press,
+                InventoryPress::Pressing { action: held, until_secs, .. }
+                    if held == action && now < until_secs
+            )
         {
             *inventory_press = InventoryPress::Pressing {
                 action,
@@ -1330,7 +1359,9 @@ fn write_ship_input(
         let reel = if spent.reel {
             0.0
         } else {
-            pressed(ctrl_actions, &actions.reel_in) as i32 as f32
+            let key_took =
+                *device == InputDevice::KeyboardMouse && *take_button == TakeButton::Took;
+            (pressed(ctrl_actions, &actions.reel_in) && !key_took) as i32 as f32
                 - pressed(ctrl_actions, &actions.reel_out) as i32 as f32
         };
 
@@ -1388,20 +1419,105 @@ pub struct InventoryWorld<'w, 's> {
     pickups: Query<'w, 's, (Entity, &'static Pickup, &'static GlobalTransform)>,
     derelicts: Query<'w, 's, (&'static Derelict, &'static HatchContents)>,
     canisters: Query<'w, 's, &'static Canister>,
+    spatial: SpatialQuery<'w, 's>,
+    sections: Query<'w, 's, (), With<CrossSection>>,
 }
 
 impl InventoryWorld<'_, '_> {
-    /// The pickup the take button takes: the nearest the ship can take now.
-    pub fn takeable(&self, ship_position: Vec2, beam: &TractorBeam, hold: &Hold) -> Option<Entity> {
-        kyper_sim::inventory::nearest_takeable(
+    /// Distance (m) from the ship within which it can take pickups.
+    pub fn take_radius(&self) -> f32 {
+        self.config.take_radius
+    }
+
+    /// Whether a ship at `ship_position` has a line of sight to a pickup at
+    /// `pickup_position`, so its player sees it.
+    pub fn sees_pickup(&self, ship_position: Vec2, pickup_position: Vec2) -> bool {
+        let filter = SpatialQueryFilter::default();
+        !blocked_by_cross_section(
+            &self.spatial,
+            &self.sections,
+            ship_position,
+            pickup_position,
+            &filter,
+        )
+    }
+
+    /// The positions of the items, weapons and modules within `range` (m) of the ship that
+    /// its player sees.
+    pub fn things_in_sight(
+        &self,
+        ship_position: Vec2,
+        range: f32,
+    ) -> impl Iterator<Item = Vec2> + '_ {
+        self.pickups
+            .iter()
+            .filter(|(_, pickup, _)| pickup.thing().is_some())
+            .map(|(.., transform)| transform.translation().truncate())
+            .filter(move |position| {
+                position.distance(ship_position) <= range
+                    && self.sees_pickup(ship_position, *position)
+            })
+    }
+
+    /// The pickups the ship can take now, by the sim's rule, and that its player sees: what
+    /// lies behind a rock is never taken unseen.
+    pub fn takeable<'a>(
+        &'a self,
+        ship_position: Vec2,
+        beam: &'a TractorBeam,
+        hold: &'a Hold,
+    ) -> impl Iterator<Item = (Entity, &'a Pickup, Vec2)> + 'a {
+        self.pickups
+            .iter()
+            .map(|(entity, pickup, transform)| (entity, pickup, transform.translation().truncate()))
+            .filter(move |pickup| {
+                can_take(
+                    &self.config,
+                    &self.hold_config,
+                    ship_position,
+                    beam,
+                    hold,
+                    *pickup,
+                ) && self.sees_pickup(ship_position, pickup.2)
+            })
+    }
+
+    /// Whether a press of the take button on `device` can take pickups. On the keyboard it
+    /// is also Reel in, which goes first while the beam holds anything that can't be taken.
+    pub fn take_button_takes(
+        &self,
+        device: InputDevice,
+        ship_position: Vec2,
+        beam: &TractorBeam,
+        hold: &Hold,
+    ) -> bool {
+        match (device, beam.target()) {
+            (InputDevice::Gamepad(_), _) | (InputDevice::KeyboardMouse, None) => true,
+            (InputDevice::KeyboardMouse, Some(target)) => self
+                .takeable(ship_position, beam, hold)
+                .any(|(entity, ..)| entity == target),
+        }
+    }
+
+    /// The pickup the next press of the take button on `device` takes, if any: the nearest
+    /// of the [`takeable`](Self::takeable) ones.
+    pub fn take_offer(
+        &self,
+        device: InputDevice,
+        ship_position: Vec2,
+        beam: &TractorBeam,
+        hold: &Hold,
+    ) -> Option<Entity> {
+        if !self.take_button_takes(device, ship_position, beam, hold) {
+            return None;
+        }
+        nearest_takeable(
             &self.config,
             &self.hold_config,
             ship_position,
             beam,
             hold,
-            self.pickups.iter().map(|(entity, pickup, transform)| {
-                (entity, pickup, transform.translation().truncate())
-            }),
+            self.takeable(ship_position, beam, hold),
         )
     }
 
@@ -1428,14 +1544,8 @@ impl InventoryWorld<'_, '_> {
             .filter_map(|(entity, pickup, transform)| {
                 let position = transform.translation().truncate();
                 let thing = pickup.thing()?;
-                kyper_sim::inventory::within_reach(
-                    &self.config,
-                    ship_position,
-                    beam,
-                    entity,
-                    position,
-                )
-                .then(|| (entity, thing, position.distance(ship_position)))
+                within_reach(&self.config, ship_position, beam, entity, position)
+                    .then(|| (entity, thing, position.distance(ship_position)))
             })
             .collect();
         pickups.sort_by(|a, b| a.2.total_cmp(&b.2));
@@ -1650,6 +1760,7 @@ mod tests {
         mouse::MouseButtonInput,
     };
 
+    use avian2d::prelude::{Collider, PhysicsPlugins, Position, RigidBody};
     use bevy::time::TimeUpdateStrategy;
     use kyper_sim::salvage::{Loot, SalvageSpot};
 
@@ -1658,6 +1769,15 @@ mod tests {
 
     /// An app with a local player of `device` driving a ship; returns the ship.
     fn app_with_player(device: impl FnOnce(&mut App) -> InputDevice) -> (App, Entity) {
+        let mut app = unfinished_app();
+        app.finish();
+        let device = device(&mut app);
+        let ship = spawn_player(&mut app, device);
+        (app, ship)
+    }
+
+    /// An app that reads input, to add more plugins to before it finishes.
+    fn unfinished_app() -> App {
         let mut app = App::new();
         app.add_plugins((
             MinimalPlugins,
@@ -1668,11 +1788,9 @@ mod tests {
         ))
         .init_resource::<InventoryConfig>()
         .init_resource::<HoldConfig>()
-        .init_resource::<CanisterConfig>();
-        app.finish();
-        let device = device(&mut app);
-        let ship = spawn_player(&mut app, device);
-        (app, ship)
+        .init_resource::<CanisterConfig>()
+        .init_resource::<avian2d::collider_tree::ColliderTrees>();
+        app
     }
 
     /// A local player of `device`; returns their ship.
@@ -1805,6 +1923,159 @@ mod tests {
         app.update();
         app.update();
         assert_eq!(input(&app, ship).inventory, None, "a press, not a hold");
+    }
+
+    /// A keyboard player's app with their ship, whose beam can be set.
+    fn app_with_keyboard_player() -> (App, Entity) {
+        let (mut app, ship) = app_with_player(|_| InputDevice::KeyboardMouse);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(100),
+        ));
+        (app, ship)
+    }
+
+    fn spawn_pickup(app: &mut App, kind: ItemKind, x: f32) -> Entity {
+        app.world_mut()
+            .spawn((Pickup::Item(kind), GlobalTransform::from_xyz(x, 0.0, 0.0)))
+            .id()
+    }
+
+    #[test]
+    fn e_reels_in_with_nothing_to_take() {
+        let (mut app, ship) = app_with_keyboard_player();
+        spawn_pickup(&mut app, ItemKind::Flare, 30.0);
+        set_key(&mut app, KeyCode::KeyE, ButtonState::Pressed);
+        assert_eq!(input(&app, ship).reel, 1.0);
+        assert_eq!(input(&app, ship).inventory, None);
+        spawn_pickup(&mut app, ItemKind::Smoke, 2.0);
+        app.update();
+        assert_eq!(input(&app, ship).reel, 1.0, "the press goes on reeling");
+        assert_eq!(input(&app, ship).inventory, None);
+    }
+
+    /// A press of E takes one pickup; held, it neither reels in nor takes the next one.
+    #[test]
+    fn e_held_after_a_take_does_nothing_more() {
+        let (mut app, ship) = app_with_keyboard_player();
+        let near = spawn_pickup(&mut app, ItemKind::Flare, 2.0);
+        let next = spawn_pickup(&mut app, ItemKind::Smoke, 3.0);
+        set_key(&mut app, KeyCode::KeyE, ButtonState::Pressed);
+        let take = |pickup| Some(InventoryAction::Take(pickup));
+        assert_eq!(input(&app, ship).inventory, take(near));
+        assert_eq!(input(&app, ship).reel, 0.0);
+        app.world_mut().despawn(near);
+        let rock = app.world_mut().spawn_empty().id();
+        for beam_target in [None, Some(rock)] {
+            if let Some(target) = beam_target {
+                attach_beam(&mut app, ship, target);
+            }
+            app.update();
+            assert_eq!(input(&app, ship).inventory, None);
+            assert_eq!(input(&app, ship).reel, 0.0);
+        }
+        *app.world_mut().get_mut::<TractorBeam>(ship).unwrap() = TractorBeam::Idle;
+        set_key(&mut app, KeyCode::KeyE, ButtonState::Released);
+        set_key(&mut app, KeyCode::KeyE, ButtonState::Pressed);
+        assert_eq!(input(&app, ship).inventory, take(next));
+    }
+
+    /// A take the sim refused (just out of reach) can be pressed again.
+    #[test]
+    fn e_takes_the_same_pickup_again() {
+        let (mut app, ship) = app_with_keyboard_player();
+        let near = spawn_pickup(&mut app, ItemKind::Flare, 2.0);
+        for _ in 0..2 {
+            set_key(&mut app, KeyCode::KeyE, ButtonState::Pressed);
+            assert_eq!(
+                input(&app, ship).inventory,
+                Some(InventoryAction::Take(near))
+            );
+            set_key(&mut app, KeyCode::KeyE, ButtonState::Released);
+            assert_eq!(input(&app, ship).inventory, None);
+        }
+    }
+
+    /// Towing a rock, E reels in though a pickup is in reach; a pickup on the beam is taken
+    /// however long the rope, unless the hold has no room for it.
+    #[test]
+    fn e_reels_in_what_the_beam_tows_unless_it_can_be_taken() {
+        let (mut app, ship) = app_with_keyboard_player();
+        let rock = app.world_mut().spawn_empty().id();
+        let near = spawn_pickup(&mut app, ItemKind::Flare, 2.0);
+        attach_beam(&mut app, ship, rock);
+        set_key(&mut app, KeyCode::KeyE, ButtonState::Pressed);
+        assert_eq!(input(&app, ship).reel, 1.0);
+        assert_eq!(input(&app, ship).inventory, None);
+        set_key(&mut app, KeyCode::KeyE, ButtonState::Released);
+
+        app.world_mut().despawn(near);
+        let towed = spawn_pickup(&mut app, ItemKind::Smoke, 10.0);
+        attach_beam(&mut app, ship, towed);
+        set_key(&mut app, KeyCode::KeyE, ButtonState::Pressed);
+        assert_eq!(
+            input(&app, ship).inventory,
+            Some(InventoryAction::Take(towed))
+        );
+        assert_eq!(input(&app, ship).reel, 0.0);
+        set_key(&mut app, KeyCode::KeyE, ButtonState::Released);
+
+        app.world_mut()
+            .entity_mut(ship)
+            .insert(Hold::with_capacity(0));
+        set_key(&mut app, KeyCode::KeyE, ButtonState::Pressed);
+        assert_eq!(input(&app, ship).inventory, None);
+        assert_eq!(input(&app, ship).reel, 1.0);
+    }
+
+    /// A pickup behind a rock isn't taken unseen: the next one in sight is.
+    #[test]
+    fn e_takes_only_what_the_player_sees() {
+        let mut app = unfinished_app();
+        app.add_plugins((TransformPlugin, PhysicsPlugins::default()))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(100),
+            ));
+        app.finish();
+        let ship = spawn_player(&mut app, InputDevice::KeyboardMouse);
+        let hidden = spawn_pickup(&mut app, ItemKind::Flare, 2.0);
+        let seen = spawn_pickup(&mut app, ItemKind::Smoke, -3.0);
+        let rock = app
+            .world_mut()
+            .spawn((
+                RigidBody::Static,
+                Collider::circle(0.3),
+                Position(Vec2::X),
+                CrossSection::convex(&[Vec2::ZERO, Vec2::X, Vec2::Y]),
+            ))
+            .id();
+        app.update();
+        app.update();
+        set_key(&mut app, KeyCode::KeyE, ButtonState::Pressed);
+        let take = |pickup| Some(InventoryAction::Take(pickup));
+        assert_eq!(input(&app, ship).inventory, take(seen));
+        set_key(&mut app, KeyCode::KeyE, ButtonState::Released);
+        app.world_mut().despawn(rock);
+        app.update();
+        set_key(&mut app, KeyCode::KeyE, ButtonState::Pressed);
+        assert_eq!(input(&app, ship).inventory, take(hidden));
+    }
+
+    /// The gamepad has a button for each: LB takes while the beam tows a rock, and held
+    /// after that it doesn't stop the d-pad from reeling.
+    #[test]
+    fn the_gamepad_takes_and_reels_on_separate_buttons() {
+        let (mut app, ship) = app_with_player(connect_gamepad);
+        let gamepad = only_gamepad(&mut app);
+        let rock = app.world_mut().spawn_empty().id();
+        let near = spawn_pickup(&mut app, ItemKind::Flare, 2.0);
+        attach_beam(&mut app, ship, rock);
+        set_trigger(&mut app, gamepad, TAKE_BUTTON, 1.0);
+        assert_eq!(
+            input(&app, ship).inventory,
+            Some(InventoryAction::Take(near))
+        );
+        set_trigger(&mut app, gamepad, GamepadButton::DPadUp, 1.0);
+        assert_eq!(input(&app, ship).reel, 1.0);
     }
 
     /// The overlay's button opens it; then South takes the focused pickup instead of
@@ -2151,6 +2422,7 @@ mod tests {
             .unwrap();
         assert!(input_of(&rows, "THRUST / TURN") == Some("WASD"));
         assert!(input_of(&rows, "AIM") == Some("MOUSE"));
+        assert!(input_of(&rows, "TAKE") == Some(TAKE_KEY));
         let (mut app, _) = app_with_player(|_| InputDevice::Gamepad(Entity::PLACEHOLDER));
         let pad = InputDevice::Gamepad(Entity::PLACEHOLDER);
         let rows = app

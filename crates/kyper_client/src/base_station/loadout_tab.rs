@@ -1305,7 +1305,7 @@ fn show_captions(
     }
     let (note, color) = match draft.ship {
         ShipChoice::Free => (
-            "ALWAYS THERE, AND NOT LOST WITH YOU. ONLY ITS WEAPON CAN BE CHANGED.",
+            "ALWAYS THERE, AND NEVER LOST. ONLY ITS WEAPON CAN BE CHANGED.",
             colors::SECONDARY_TEXT,
         ),
         ShipChoice::Own if draft.has_stand_ins() => (

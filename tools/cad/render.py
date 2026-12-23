@@ -6,7 +6,7 @@ Each model gets `<name>_top.png` (orthographic, as the game camera sees it) and
 `<name>_34.png` (three-quarter view). A transport's breached containers (`breach.*`) are
 hidden in those, as in the game until they are shot open, and shown in
 `<name>_breached_top.png`. Materials are recognised by name (see
-`kyper_cad/style.py`): lamps emit light, the rest get a finish.
+`kyper_cad/style.py`): lamps emit light. The finishes are the models' own.
 """
 
 import math
@@ -22,7 +22,7 @@ EMISSION = {"lamp.glow": 12.0, "lamp.nav_red": 8.0, "lamp.nav_green": 8.0, "lamp
 EMISSION.update({f"lamp.chase.{n}": 8.0 for n in range(6)})
 
 
-def finish_materials():
+def light_lamps():
     for material in bpy.data.materials:
         if not material.use_nodes:
             continue
@@ -32,14 +32,9 @@ def finish_materials():
         # Blender numbers a second model's materials: `lamp.glow.001`.
         name = re.sub(r"\.\d{3}$", "", material.name)
         color = bsdf.inputs["Base Color"].default_value
-        bsdf.inputs["Metallic"].default_value = 0.0
-        bsdf.inputs["Roughness"].default_value = 0.55
         if name in EMISSION:
             bsdf.inputs["Emission Color"].default_value = color
             bsdf.inputs["Emission Strength"].default_value = EMISSION[name]
-        elif name == "glass":
-            bsdf.inputs["Roughness"].default_value = 0.08
-            bsdf.inputs["Specular IOR Level"].default_value = 0.9
 
 
 def setup_scene():
@@ -93,7 +88,7 @@ def main():
         before = set(bpy.data.objects)
         bpy.ops.import_scene.gltf(filepath=str(model))
         imported = [o for o in bpy.data.objects if o not in before]
-        finish_materials()
+        light_lamps()
         low, high = bounds(imported)
         center = (low + high) / 2
         size = max(high.x - low.x, high.y - low.y, high.z - low.z)

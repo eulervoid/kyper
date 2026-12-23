@@ -164,6 +164,8 @@ struct Situation<'a> {
     /// How much of its thrust the ship has left (0..1), and of that forwards.
     thrust_left: f32,
     forward_left: f32,
+    /// Whether it can clamp onto a rock to drill it.
+    can_clamp: bool,
     fitting: &'a Fitting,
     /// Fights like a [`StationaryFighter`].
     stationary: bool,
@@ -340,13 +342,17 @@ pub(crate) fn choose_goals(
         {
             pilot.searched.push(point);
         }
-        let (thrust_left, forward_left) =
+        let (thrust_left, forward_left, can_clamp) =
             world
                 .outputs
                 .get(ship)
-                .map_or((1.0, 1.0), |(stats, output)| {
+                .map_or((1.0, 1.0, true), |(stats, output)| {
                     let forward = output.forward.force / stats.whole.forward.force.max(1e-6);
-                    (output.thrust_left(&stats.whole), forward.min(1.0))
+                    (
+                        output.thrust_left(&stats.whole),
+                        forward.min(1.0),
+                        output.can_strafe(&stats.whole),
+                    )
                 });
         let situation = Situation {
             ship,
@@ -361,6 +367,7 @@ pub(crate) fn choose_goals(
             item_use,
             thrust_left,
             forward_left,
+            can_clamp,
             fitting,
             stationary,
             sense: LootSense {

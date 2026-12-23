@@ -90,7 +90,7 @@ pub mod prelude {
     pub use crate::breakup::{Breakable, Breakup};
     pub use crate::canister::{Canister, CanisterConfig, CanisterTransfer};
     pub use crate::canister_mount::{CanisterMounts, MountedCanister};
-    pub use crate::clamp::{Clamp, ClampConfig, ClampRocks, ClampStage, clamp_spot};
+    pub use crate::clamp::{Clamp, ClampConfig, ClampRefusal, ClampRocks, ClampStage, clamp_spot};
     pub use crate::collision_assist::{CollisionAssist, CollisionAssistConfig};
     pub use crate::concealment::{ConcealmentConfig, Cover, Optics, Surroundings};
     pub use crate::crystal::{CrystalConfig, CrystalDeposit, CrystalKind, Crystals};

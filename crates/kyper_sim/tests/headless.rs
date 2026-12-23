@@ -15215,25 +15215,15 @@ fn a_damaged_part_works_worse_until_it_breaks() {
     assert_eq!(broken, 1, "one part broke, once");
 }
 
-/// The drill flies a ship without its engine in too, on its jets.
+/// Without its engine, a ship flies itself in to clamp on with its jets.
 #[test]
-fn a_crippled_ship_still_clamps_onto_a_vein() {
-    assert_crippled_ship_clamps(is_engine);
-}
-
-#[test]
-#[ignore = "works from about half of all starting points only: #vv4mwa"]
-fn a_ship_on_its_engine_alone_clamps_onto_a_vein() {
-    assert_crippled_ship_clamps(is_jets);
-}
-
-fn assert_crippled_ship_clamps(broken: fn(Module) -> bool) {
+fn a_ship_without_its_engine_still_clamps_onto_a_vein() {
     for offset in [-1.0, -0.3, 0.0, 0.3, 1.0] {
         let (mut app, ship, _) = drilling_setup(CrystalKind::Common, 40);
         app.world_mut()
             .entity_mut(ship)
             .insert(avian2d::prelude::Position(Vec2::new(offset, 0.0)));
-        damage_parts(&mut app, ship, 1.0, broken);
+        damage_parts(&mut app, ship, 1.0, is_engine);
         beam_and_press_drill(&mut app, ship, Steering::default());
         run_until(&mut app, 64 * 12, |app| clamp(app, ship).is_welded());
         assert!(
@@ -15243,6 +15233,52 @@ fn assert_crippled_ship_clamps(broken: fn(Module) -> bool) {
             pos(&app, ship)
         );
     }
+}
+
+/// Without its jets a ship can't settle on a spot: a press of drill starts no approach, and
+/// one under way ends as they break. A ship clamped on already stays on.
+#[test]
+fn a_ship_without_its_jets_clamps_onto_no_rock() {
+    let (mut app, ship, _) = drilling_setup(CrystalKind::Common, 40);
+    damage_parts(&mut app, ship, 1.0, is_jets);
+    beam_and_press_drill(&mut app, ship, Steering::default());
+    assert!(
+        app.world()
+            .get::<TractorBeam>(ship)
+            .unwrap()
+            .target()
+            .is_some()
+    );
+    assert_eq!(clamp(&app, ship), Clamp::Open, "pressed without jets");
+
+    let (mut app, ship, _) = drilling_setup(CrystalKind::Common, 40);
+    beam_and_press_drill(&mut app, ship, Steering::default());
+    assert!(matches!(clamp(&app, ship), Clamp::Approaching { .. }));
+    damage_parts(&mut app, ship, 1.0, is_jets);
+    assert_eq!(clamp(&app, ship), Clamp::Open, "jets broken on the way");
+
+    let (mut app, ship, _) = drilling_setup(CrystalKind::Common, 40);
+    beam_and_press_drill(&mut app, ship, Steering::default());
+    approach_until_clamped(&mut app, ship);
+    damage_parts(&mut app, ship, 1.0, is_jets);
+    run_ticks(&mut app, 64);
+    assert!(clamp(&app, ship).is_welded(), "jets broken once on");
+}
+
+/// A pilot whose jets are broken goes for no rock it can't clamp onto.
+#[test]
+fn ai_without_jets_mines_no_rock() {
+    let mut app = empty_app();
+    let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 3.0);
+    app.update();
+    set_deposit(&mut app, rock, CrystalKind::Common, 40);
+    run_until(&mut app, 32, |_| false);
+    assert_eq!(ai_goal(&app, ai), AiGoal::Mine { asteroid: rock });
+    damage_parts(&mut app, ai, 1.0, is_jets);
+    run_until(&mut app, 32, |_| false);
+    let goal = ai_goal(&app, ai);
+    assert!(!matches!(goal, AiGoal::Mine { .. }), "goal: {goal:?}");
 }
 
 /// Clamped on, a ship pushes its rock with what is left of its engines, and one without any

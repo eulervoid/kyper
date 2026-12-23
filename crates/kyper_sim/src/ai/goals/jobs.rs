@@ -455,7 +455,7 @@ pub(super) fn best_rock_to_drill(
 
 /// Rocks to drill until the hold is full, the rock dry (as much as one of its kind holds on
 /// average) or the pilot has to leave, in `spare_secs`, each with its rock. The one its own
-/// rig drills it leaves to the rig.
+/// rig drills it leaves to the rig. If its ship can't clamp on, only the one it is on already.
 fn drilling(
     situation: &Situation,
     world: &GoalWorld,
@@ -467,8 +467,9 @@ fn drilling(
     world
         .asteroids
         .iter()
-        .filter(|(rock, position, deposit, ..)| {
+        .filter(move |(rock, position, deposit, ..)| {
             deposit.reserve > 0
+                && (situation.can_clamp || clamped == Some(*rock))
                 && situation.rig.is_none_or(|rig| rig.rock != *rock)
                 && position.0.distance(situation.here) <= config.mine_range
         })

@@ -433,6 +433,9 @@ pub struct ShipOutput {
 }
 
 impl ShipOutput {
+    /// Below this share of its sideways thrust, a ship can't steer sideways any more.
+    const STRAFES_ABOVE: f32 = 0.15;
+
     /// What a module gives with its nozzles at `lever` from the centre of mass.
     fn of_module(spec: &ModuleSpec, lever: Vec2) -> Self {
         let thrust = |direction: Vec2, force: f32| DirectionalThrust {
@@ -460,6 +463,12 @@ impl ShipOutput {
         }
         self.turn_torque += other.turn_torque * share;
         self.hold_capacity_grams += (other.hold_capacity_grams as f32 * share).round() as u32;
+    }
+
+    /// Whether a ship that gives `whole` undamaged still pushes sideways well enough to steer
+    /// that way: not once its jets are broken, unless a vectored engine does it.
+    pub fn can_strafe(&self, whole: &Self) -> bool {
+        self.strafe.force > Self::STRAFES_ABOVE * whole.strafe.force
     }
 
     /// How much of its thrust a ship has left (0..1) that gives `whole` undamaged: the mean

@@ -5,6 +5,7 @@
 //! ([`clamp_spot`]): the ship flies itself, slowly, to just off the spot the beam holds, nose
 //! to the rock ([`approach_thrust`], through `fly_ships`), while the player's thrust does
 //! nothing. There its clamp arms grip the rock, which welds the ship on ([`crate::weld`]).
+//! A ship whose jets are broken can't: it takes sideways thrust to settle on the spot.
 //! If the rock holds crystals and the hold has room for them, the drill starts by itself.
 //!
 //! Clamped on, the ship's engines push the rock, drilling or not (`fly_ships`), and the
@@ -26,7 +27,7 @@ use crate::hold::{Hold, HoldConfig};
 use crate::input::{PreviousShipInput, ShipInput};
 use crate::light::{Exposure, LightConfig};
 use crate::ship::{Ship, ShipInactive};
-use crate::ship_stats::ShipStats;
+use crate::ship_stats::{ShipOutput, ShipStats};
 use crate::slice::CrossSection;
 use crate::tally::Tally;
 use crate::weld::{Weld, WeldStrength, Welded, weld_holds};
@@ -214,13 +215,36 @@ pub struct ClampSpot {
     pub normal: Vec2,
 }
 
+/// Why a press of the drill button starts no approach.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClampRefusal {
+    /// Without its jets the ship can't push itself sideways onto a spot.
+    JetsBroken,
+    /// The beam holds no rock.
+    NoRockOnBeam,
+}
+
 /// The rocks a ship can clamp onto: all of them.
 pub type ClampRocks<'w, 's> = Query<'w, 's, &'static CrossSection, With<Asteroid>>;
 
 /// Where a ship would clamp on if it pressed the drill button now: on the rock the beam
-/// holds, where it holds it, or on the nearest shoulder of a bay it doesn't fit into. `None`
-/// if it holds none.
+/// holds, where it holds it, or on the nearest shoulder of a bay it doesn't fit into.
+/// Otherwise why it can't.
 pub fn clamp_spot(
+    config: &ClampConfig,
+    rocks: &ClampRocks,
+    beam: &TractorBeam,
+    stats: &ShipStats,
+    output: &ShipOutput,
+) -> Result<ClampSpot, ClampRefusal> {
+    if !output.can_strafe(&stats.whole) {
+        return Err(ClampRefusal::JetsBroken);
+    }
+    spot_on_beam(config, rocks, beam, stats).ok_or(ClampRefusal::NoRockOnBeam)
+}
+
+/// Where a ship clamps onto the rock its beam holds, if it holds one.
+fn spot_on_beam(
     config: &ClampConfig,
     rocks: &ClampRocks,
     beam: &TractorBeam,
@@ -341,11 +365,12 @@ pub(crate) fn press_clamps(
             &PreviousShipInput,
             &TractorBeam,
             &ShipStats,
+            &ShipOutput,
         ),
         (With<Ship>, Without<ShipInactive>),
     >,
 ) {
-    for (mut clamp, input, previous, beam, stats) in &mut ships {
+    for (mut clamp, input, previous, beam, stats, output) in &mut ships {
         if !input.drill || previous.0.drill {
             continue;
         }
@@ -355,7 +380,7 @@ pub(crate) fn press_clamps(
         };
         let next = match *clamp {
             Clamp::Open => {
-                let Some(spot) = clamp_spot(&config, &rocks, beam, stats) else {
+                let Ok(spot) = clamp_spot(&config, &rocks, beam, stats, output) else {
                     continue;
                 };
                 Clamp::Approaching {
@@ -395,7 +420,8 @@ pub(crate) fn press_clamps(
     }
 }
 
-/// Runs each clamp on: an approach grips once in place, or gives up; the arms close, and the
+/// Runs each clamp on: an approach grips once in place, or gives up, at
+/// once if the jets break; the arms close, and the
 /// drill starts if it has something to drill; it puts a unit into the hold every `unit_ticks`
 /// once spun up (authoritative) and pulls back when the hold is full or the rock dry. A weld
 /// torn off or a lost rock frees the ship at once. Drilling exposes it.
@@ -419,7 +445,7 @@ fn run_clamps(
             &Position,
             &Rotation,
             &LinearVelocity,
-            &ShipStats,
+            (&ShipStats, &ShipOutput),
             &mut Hold,
             &mut Tally,
             &mut Exposure,
@@ -434,7 +460,7 @@ fn run_clamps(
         position,
         rotation,
         velocity,
-        stats,
+        (stats, output),
         mut hold,
         mut tally,
         mut exposure,
@@ -489,7 +515,7 @@ fn run_clamps(
                         ),
                         until_tick: tick.0 + config.grip_ticks as u64,
                     }
-                } else if tick.0 >= until_tick || got_away {
+                } else if tick.0 >= until_tick || got_away || !output.can_strafe(&stats.whole) {
                     Clamp::Open
                 } else {
                     continue;

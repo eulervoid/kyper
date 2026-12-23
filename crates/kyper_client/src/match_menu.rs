@@ -12,23 +12,24 @@
 //! sim (timer and deadlines are ticks), physics, effects and sound. A networked match
 //! can't pause: the menu only overlays it ([`MenuMode`]).
 
-use bevy::{prelude::*, ui_widgets::Activate};
+use bevy::{input_focus::InputFocus, prelude::*, ui_widgets::Activate};
 use kyper_sim::prelude::*;
 
 use crate::button_labels::ButtonLabels;
 use crate::headline::{HeadlineSize, headline};
 use crate::input::{PlayerController, ShipInputGate};
+use crate::key_hints::{KeyHint, hint_line};
 use crate::preferences::{ControlList, spawn_preference_rows};
 use crate::roster::{InputDevice, Roster};
-use crate::ui::{self, DefaultFocus, GAP, TEXT_SIZE, UiFont, colors};
+use crate::ui::{self, DefaultFocus, GAP, Stepper, TEXT_SIZE, UiFont, colors};
 use crate::{GameState, net};
 
 /// Opens and closes the menu.
 const MENU_KEY: KeyCode = KeyCode::Escape;
 pub const MENU_KEY_LABEL: &str = "ESC";
 pub const MENU_BUTTON: GamepadButton = GamepadButton::Start;
-/// Closes the menu.
-const BACK_BUTTON: GamepadButton = GamepadButton::East;
+/// Closes the menu too; the keyboard has no such key.
+pub const BACK_BUTTON: GamepadButton = GamepadButton::East;
 const MENU_WIDTH: f32 = 900.0;
 const ACTIONS_WIDTH: f32 = 250.0;
 
@@ -41,6 +42,10 @@ pub fn plugin(app: &mut App) {
                 .run_if(in_state(MatchState::Running)),
         )
         .add_systems(Update, show_menu.run_if(state_changed::<MatchMenu>))
+        .add_systems(
+            Update,
+            show_key_hints.run_if(resource_exists::<State<MatchMenu>>),
+        )
         .add_systems(OnEnter(MatchState::Running), open_from_env)
         .add_systems(Update, pause_local_match);
 }
@@ -144,6 +149,10 @@ fn toggle_menu(
 #[derive(Component)]
 struct MenuScreen;
 
+/// The line that names the buttons.
+#[derive(Component)]
+struct KeyHintLine;
+
 /// Puts the menu up or takes it down, and gates the ships' input.
 fn show_menu(
     mut commands: Commands,
@@ -152,7 +161,6 @@ fn show_menu(
     roster: Res<Roster>,
     screens: Query<Entity, With<MenuScreen>>,
     mut gates: Query<&mut ShipInputGate>,
-    labels: ButtonLabels,
 ) {
     for screen in &screens {
         commands.entity(screen).despawn();
@@ -188,17 +196,6 @@ fn show_menu(
             "MENU",
             "THE MATCH GOES ON. LEAVE IT AND YOU LOSE YOUR SHIP AND WHAT IT CARRIES.",
         ),
-    };
-    let menu_label = labels.label(opener, MENU_KEY_LABEL, MENU_BUTTON);
-    // The keyboard has no back key.
-    let close = match opener {
-        InputDevice::KeyboardMouse => menu_label.to_string(),
-        InputDevice::Gamepad(gamepad) => {
-            format!(
-                "{menu_label} / {}",
-                labels.layout(gamepad).label(BACK_BUTTON)
-            )
-        }
     };
     commands
         .spawn((
@@ -265,13 +262,28 @@ fn show_menu(
                         body.spawn(ControlList::bundle(opener));
                     });
                 panel.spawn(ui::rule());
-                panel.spawn(font.text(
-                    format!("{close}: CONTINUE"),
-                    TEXT_SIZE,
-                    colors::SECONDARY_TEXT,
-                ));
+                panel.spawn((KeyHintLine, font.text("", TEXT_SIZE, colors::EMPHASIS)));
             });
         });
+}
+
+/// Names what the buttons do with what has the focus, and what closes the menu.
+fn show_key_hints(
+    menu: Res<State<MatchMenu>>,
+    focus: Res<InputFocus>,
+    steppers: Query<&Stepper>,
+    labels: ButtonLabels,
+    mut lines: Query<&mut Text, With<KeyHintLine>>,
+) {
+    let MatchMenu::Open { opener, .. } = *menu.get() else {
+        return;
+    };
+    let stepper = focus.get().and_then(|focused| steppers.get(focused).ok());
+    let hints = stepper.map(|stepper| stepper.hint()).into_iter();
+    let shown = hint_line(hints.chain([KeyHint::Back("CONTINUE")]), opener, &labels);
+    for mut line in &mut lines {
+        ui::set_text(&mut line, shown.clone());
+    }
 }
 
 fn close_menu(_: On<Activate>, mut next_menu: ResMut<NextState<MatchMenu>>) {

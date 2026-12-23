@@ -46,6 +46,8 @@ pub const DISABLED_TEXT_ON_HIGHLIGHT: Color = faded(TEXT_ON_HIGHLIGHT, 0.65);
 pub const OPEN_TAB: Color = TEXT;
 /// Rules and frames.
 pub const LINE: Color = faded(TEXT, 0.28);
+/// A list's scrollbar: brighter than a line, as it is as thin as one.
+pub const SCROLLBAR: Color = faded(TEXT, 0.5);
 /// The marks at the corners of all panels.
 pub const CORNER_MARK: Color = faded(TEXT, 0.5);
 /// The filled part of the menus' bars, and the scale it stands on.

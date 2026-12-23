@@ -1,0 +1,82 @@
+//! The key hints of the menus: one line in the bottom left corner of the window, like
+//! `ENTER SELL   X SELL ALL`.
+//!
+//! They name only what the buttons do right now with what has the focus, in a word or two. How
+//! to move the focus is never among them, and what a thing is belongs into its details.
+
+use bevy::prelude::*;
+
+use crate::button_labels::ButtonLabels;
+use crate::match_menu::{BACK_BUTTON, MENU_KEY_LABEL};
+use crate::roster::InputDevice;
+use crate::ui::{self, Stepper};
+
+/// A button, and what pressing it does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyHint {
+    /// Enter or South.
+    Confirm(&'static str),
+    /// X or West ([`ui::QuickMove`]).
+    QuickMove(&'static str),
+    /// Escape or East.
+    Back(&'static str),
+}
+
+/// The hints as the line that shows them, named for the player on `device`.
+pub fn hint_line(
+    hints: impl IntoIterator<Item = KeyHint>,
+    device: InputDevice,
+    labels: &ButtonLabels,
+) -> String {
+    let hints = hints.into_iter().map(|hint| {
+        let (key, button, action) = match hint {
+            KeyHint::Confirm(action) => ("ENTER", GamepadButton::South, action),
+            KeyHint::QuickMove(action) => (ui::QUICK_MOVE_KEY, ui::QUICK_MOVE_BUTTON, action),
+            KeyHint::Back(action) => (MENU_KEY_LABEL, BACK_BUTTON, action),
+        };
+        format!("{} {action}", labels.label(device, key, button))
+    });
+    hints.collect::<Vec<_>>().join("   ")
+}
+
+impl Stepper {
+    /// What confirming on the row does.
+    pub fn hint(self) -> KeyHint {
+        KeyHint::Confirm(match self {
+            Stepper::Direct => "CHANGE",
+            Stepper::Settled => "ADJUST",
+            Stepper::Adjusting => "DONE",
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+
+    use super::*;
+
+    #[test]
+    fn the_line_names_the_players_own_buttons() {
+        let mut world = World::new();
+        let pad = Name::new("8BitDo Pro 2 (XInput mode)");
+        let pad = world.spawn((pad, Gamepad::default())).id();
+        let mut line = |device, hints: &'static [KeyHint]| {
+            let hints = hints.iter().copied();
+            world
+                .run_system_once(move |labels: ButtonLabels| {
+                    hint_line(hints.clone(), device, &labels)
+                })
+                .unwrap()
+        };
+        const HINTS: &[KeyHint] = &[KeyHint::Confirm("SELL"), KeyHint::QuickMove("SELL ALL")];
+        let keyboard = InputDevice::KeyboardMouse;
+        assert_eq!(line(keyboard, HINTS), "ENTER SELL   X SELL ALL");
+        assert_eq!(
+            line(InputDevice::Gamepad(pad), HINTS),
+            "B SELL   Y SELL ALL"
+        );
+        assert_eq!(line(keyboard, &[KeyHint::Back("CONTINUE")]), "ESC CONTINUE");
+        assert_eq!(line(keyboard, &[]), "");
+    }
+}

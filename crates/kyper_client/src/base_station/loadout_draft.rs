@@ -671,6 +671,14 @@ impl LoadoutDraft {
         }
     }
 
+    /// The draft in which `thing` is picked for a slot: modules go on the own ship only.
+    pub(super) fn picking_for(&self, thing: Thing) -> Self {
+        match self.ship {
+            ShipChoice::Free if thing.as_module().is_some() => self.switched(),
+            ShipChoice::Free | ShipChoice::Own => self.clone(),
+        }
+    }
+
     /// The weapon on the turret; `None` if an own ship has none.
     pub(super) fn weapon(&self) -> Option<WeaponKind> {
         match self.ship {

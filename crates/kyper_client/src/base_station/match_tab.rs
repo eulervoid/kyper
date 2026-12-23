@@ -178,7 +178,7 @@ struct HostButton;
 
 /// Where the invite code of the game to join goes.
 #[derive(Component)]
-struct CodeField;
+pub(super) struct CodeField;
 
 /// Shows the start and end of the invite code of the server this game started.
 #[derive(Component)]

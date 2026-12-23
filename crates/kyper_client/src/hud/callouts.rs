@@ -278,7 +278,7 @@ fn update_callouts(
     sight: LocalSight,
     views: Query<(Entity, &PlayerView, &Camera, &GlobalTransform)>,
     ships: Query<(&GlobalTransform, &Hold, &TractorBeam), Without<ShipInactive>>,
-    pickups: Query<(Entity, &Pickup, &GlobalTransform)>,
+    pickups: Query<(Entity, &Pickup, &PickupState, &GlobalTransform)>,
     canisters: Query<(Entity, &Canister, &GlobalTransform)>,
     mut callouts: Query<(Entity, &mut Callout, &UiTargetCamera, &mut Node)>,
     mut parts: Query<
@@ -337,7 +337,7 @@ fn update_callouts(
             pickups
                 .get(entity)
                 .ok()
-                .and_then(|(_, pickup, _)| {
+                .and_then(|(_, pickup, ..)| {
                     describe_pickup(pickup, hold, &take_prompt.hold_config, take)
                 })
                 .or_else(|| {
@@ -350,13 +350,13 @@ fn update_callouts(
         // out.
         let mut wanted: Vec<(Entity, f32, f32)> = pickups
             .iter()
-            .filter_map(|(entity, pickup, transform)| {
+            .filter_map(|(entity, pickup, state, transform)| {
                 let point = transform.translation().truncate();
                 let distance = point.distance(ship);
                 if distance >= RANGE {
                     return None;
                 }
-                if matches!(pickup, Pickup::Crystals { .. }) {
+                if matches!(pickup, Pickup::Crystals { .. }) || *state == PickupState::Stowed {
                     return None;
                 }
                 let in_sight = take_prompt.inventory.sees_pickup(ship, point);

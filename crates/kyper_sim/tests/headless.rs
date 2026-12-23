@@ -2792,7 +2792,7 @@ fn a_crystal_on_the_beam_is_not_drawn_in() {
         TractorBeam::Attached {
             target: pickup,
             local_anchor: Vec2::ZERO,
-            length: 4.0,
+            pull: BeamPull::Rope { length: 4.0 },
             tension: 0.0,
         },
         ShipInput {
@@ -3285,7 +3285,7 @@ fn transport_picks_up_caller_and_banks_once_it_leaves() {
         TractorBeam::Attached {
             target: pickup,
             local_anchor: Vec2::ZERO,
-            length: 4.0,
+            pull: BeamPull::Rope { length: 4.0 },
             tension: 0.0,
         },
         ShipInput {
@@ -3422,7 +3422,7 @@ fn a_waiting_transport_banks_a_towed_canister_for_its_caller() {
         TractorBeam::Attached {
             target: canister,
             local_anchor: Vec2::ZERO,
-            length: 3.0,
+            pull: BeamPull::Rope { length: 3.0 },
             tension: 0.0,
         },
         ShipInput {
@@ -9416,6 +9416,183 @@ fn taking_is_deliberate_and_needs_room() {
     assert_eq!(carried, 1);
 }
 
+/// The ship's beam latches onto `pickup`, straight ahead (+Y or -Y of it), and stays on.
+fn beam_pickup(app: &mut App, ship: Entity, pickup: Entity) {
+    let aim = pos(app, pickup) - pos(app, ship);
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        beam: true,
+        aim,
+        ..default()
+    });
+    run_until(app, 8, |app| beam_target(app, ship) == Some(pickup));
+    assert_eq!(beam_target(app, ship), Some(pickup));
+}
+
+fn beam_target(app: &App, ship: Entity) -> Option<Entity> {
+    app.world().get::<TractorBeam>(ship).unwrap().target()
+}
+
+/// Taps Take and lets go of everything, the beam button too, right after.
+fn tap_take(app: &mut App, ship: Entity, pickup: Entity) {
+    let held = *app.world().get::<ShipInput>(ship).unwrap();
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        inventory: Some(InventoryAction::Take(pickup)),
+        ..held
+    });
+    app.update();
+    app.world_mut()
+        .entity_mut(ship)
+        .insert(ShipInput::default());
+}
+
+fn relative_speed(app: &App, body: Entity, ship: Entity) -> f32 {
+    use avian2d::prelude::LinearVelocity;
+    let velocity = |entity| app.world().get::<LinearVelocity>(entity).unwrap().0;
+    velocity(body).distance(velocity(ship))
+}
+
+/// A pickup on the beam flies to the ship after a tap, closing in all the way, and goes into
+/// the hold at the hull, without touching the ship.
+#[test]
+fn a_beamed_pickup_flies_to_the_ship_before_it_is_in_the_hold() {
+    for (distance, max_ticks) in [(8.0, 32), (20.0, 40), (38.0, 56)] {
+        let mut app = empty_app();
+        let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+        let kit = spawn_test_pickup(
+            &mut app,
+            Vec2::new(0.0, distance),
+            Pickup::Item(ItemKind::RepairKit),
+        );
+        app.update();
+        beam_pickup(&mut app, ship, kit);
+        tap_take(&mut app, ship, kit);
+        assert_eq!(item_count(&app, ship, ItemKind::RepairKit), 0);
+        let mut ticks = 0;
+        let mut last_distance = distance;
+        while app.world().get_entity(kit).is_ok() {
+            assert_eq!(item_count(&app, ship, ItemKind::RepairKit), 0);
+            app.update();
+            ticks += 1;
+            assert!(ticks <= max_ticks, "{distance} m takes too long");
+            if app.world().get_entity(kit).is_ok() {
+                let now = pos(&app, kit).distance(pos(&app, ship));
+                assert!(now < last_distance + 0.01, "{last_distance} -> {now}");
+                last_distance = now;
+            }
+        }
+        assert!(ticks > 8, "{distance} m: no flight, {ticks} ticks");
+        assert_eq!(item_count(&app, ship, ItemKind::RepairKit), 1);
+        assert!(speed(&app, ship) < 0.1, "shoved: {}", speed(&app, ship));
+        app.update();
+        assert_eq!(
+            app.world().get::<TractorBeam>(ship),
+            Some(&TractorBeam::Idle)
+        );
+    }
+}
+
+/// A rock in the way or the ship's death ends the flight: the pickup stays in the world, no
+/// longer fast. Letting go of the beam doesn't (see above).
+#[test]
+fn a_pickup_being_taken_in_is_dropped_when_cut_off() {
+    #[derive(Clone, Copy, Debug)]
+    enum Interruption {
+        Rock,
+        Death,
+    }
+    for interruption in [Interruption::Rock, Interruption::Death] {
+        let mut app = empty_app();
+        let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+        let kit = spawn_test_pickup(
+            &mut app,
+            Vec2::new(0.0, 30.0),
+            Pickup::Item(ItemKind::RepairKit),
+        );
+        app.update();
+        beam_pickup(&mut app, ship, kit);
+        tap_take(&mut app, ship, kit);
+        for _ in 0..20 {
+            app.update();
+        }
+        assert!(relative_speed(&app, kit, ship) > 30.0);
+        match interruption {
+            Interruption::Rock => {
+                spawn_test_asteroid(&mut app, Vec2::new(0.0, 8.0), 2.0);
+            }
+            Interruption::Death => destroy_ship(&mut app, ship),
+        }
+        for _ in 0..3 {
+            app.update();
+        }
+        assert!(app.world().get_entity(kit).is_ok(), "{interruption:?}");
+        assert_eq!(beam_target(&app, ship), None, "{interruption:?}");
+        assert_eq!(item_count(&app, ship, ItemKind::RepairKit), 0);
+        let max = app.world().resource::<BeamConfig>().reel_speed;
+        assert!(speed(&app, kit) <= max + 0.1, "{interruption:?}");
+    }
+}
+
+/// Two beams on one pickup: the first press gets it, the other's beam breaks. A third ship
+/// it passes close by may snatch it. Either way it ends up in one hold.
+#[test]
+fn a_contested_pickup_ends_up_in_one_hold() {
+    let mut app = empty_app();
+    let [first, second] = [-20.0, 20.0].map(|y| spawn_test_ship(&mut app, Vec2::new(0.0, y)));
+    let kit = spawn_test_pickup(&mut app, Vec2::ZERO, Pickup::Item(ItemKind::RepairKit));
+    app.update();
+    beam_pickup(&mut app, first, kit);
+    beam_pickup(&mut app, second, kit);
+    tap_take(&mut app, first, kit);
+    press_inventory(&mut app, second, InventoryAction::Take(kit));
+    for _ in 0..64 {
+        app.update();
+    }
+    let kits = |app: &App, ships: [Entity; 2]| {
+        ships.map(|ship| item_count(app, ship, ItemKind::RepairKit))
+    };
+    assert_eq!(kits(&app, [first, second]), [1, 0]);
+    assert_eq!(beam_target(&app, second), None);
+
+    let kit = spawn_test_pickup(&mut app, Vec2::ZERO, Pickup::Item(ItemKind::RepairKit));
+    let thief = spawn_test_ship(&mut app, Vec2::new(3.0, 0.0));
+    app.update();
+    beam_pickup(&mut app, first, kit);
+    tap_take(&mut app, first, kit);
+    tap_take(&mut app, thief, kit);
+    for _ in 0..64 {
+        app.update();
+    }
+    assert_eq!(kits(&app, [first, thief]), [1, 1]);
+    assert!(app.world().get_entity(kit).is_err());
+}
+
+/// If the hold fills up during the flight, the pickup stays beside the ship.
+#[test]
+fn a_pickup_without_room_on_arrival_stays_beside_the_ship() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let kit = spawn_test_pickup(
+        &mut app,
+        Vec2::new(0.0, 20.0),
+        Pickup::Item(ItemKind::RepairKit),
+    );
+    app.update();
+    beam_pickup(&mut app, ship, kit);
+    tap_take(&mut app, ship, kit);
+    let capacity = crystal_capacity(&app, ship);
+    app.world_mut()
+        .get_mut::<Hold>(ship)
+        .unwrap()
+        .set_crystals(common(capacity));
+    for _ in 0..64 {
+        app.update();
+    }
+    assert_eq!(item_count(&app, ship, ItemKind::RepairKit), 0);
+    assert_eq!(beam_target(&app, ship), None);
+    assert!(relative_speed(&app, kit, ship) < 0.1);
+    assert!(pos(&app, kit).distance(pos(&app, ship)) < 5.0);
+}
+
 #[test]
 fn ship_death_drops_items() {
     let mut app = empty_app();
@@ -13094,6 +13271,7 @@ fn taking_needs_reach_or_the_beam() {
         app.world().get::<TractorBeam>(ship).unwrap().target() == Some(flare)
     });
     press_inventory(&mut app, ship, InventoryAction::Take(flare));
+    run_until(&mut app, 32, |app| app.world().get_entity(flare).is_err());
     assert_eq!(
         item_count(&app, ship, ItemKind::Flare),
         1,
@@ -13374,6 +13552,44 @@ fn ai_takes_what_it_can_use_and_leaves_the_rest() {
     assert!(app.world().get_entity(kit).is_err());
     assert!(app.world().get_entity(pod).is_ok(), "the pod stays");
     assert!(app.world().get::<Hold>(ai).unwrap().modules().is_empty());
+}
+
+/// A pilot whose beam caught what it is after takes it in with one press and waits for it.
+#[test]
+fn ai_waits_for_a_beamed_pickup_to_arrive() {
+    let mut app = empty_app();
+    let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+    let kit = spawn_test_pickup(
+        &mut app,
+        Vec2::new(-25.0, 0.0),
+        Pickup::Item(ItemKind::RepairKit),
+    );
+    let collects = |app: &App| {
+        matches!(app.world().get::<AiPilot>(ai).unwrap().goal,
+            AiGoal::Collect { pickup } if pickup == kit)
+    };
+    run_until(&mut app, 64 * 2, |app| collects(app));
+    assert!(collects(&app));
+    app.world_mut()
+        .entity_mut(ai)
+        .insert(TractorBeam::Attached {
+            target: kit,
+            local_anchor: Vec2::ZERO,
+            pull: BeamPull::Rope { length: 30.0 },
+            tension: 0.0,
+        });
+    let mut presses = 0;
+    run_until(&mut app, 64, |app| {
+        presses += app
+            .world()
+            .get::<ShipInput>(ai)
+            .unwrap()
+            .inventory
+            .is_some() as u32;
+        item_count(app, ai, ItemKind::RepairKit) > 0
+    });
+    assert_eq!(item_count(&app, ai, ItemKind::RepairKit), 1);
+    assert_eq!(presses, 1);
 }
 
 /// A pilot with a full hold throws out common crystals, in a canister, to make room for a

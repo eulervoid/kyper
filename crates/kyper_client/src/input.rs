@@ -1416,7 +1416,16 @@ pub struct InventoryWorld<'w, 's> {
     config: Res<'w, InventoryConfig>,
     hold_config: Res<'w, HoldConfig>,
     canister_config: Res<'w, CanisterConfig>,
-    pickups: Query<'w, 's, (Entity, &'static Pickup, &'static GlobalTransform)>,
+    pickups: Query<
+        'w,
+        's,
+        (
+            Entity,
+            &'static Pickup,
+            &'static PickupState,
+            &'static GlobalTransform,
+        ),
+    >,
     derelicts: Query<'w, 's, (&'static Derelict, &'static HatchContents)>,
     canisters: Query<'w, 's, &'static Canister>,
     spatial: SpatialQuery<'w, 's>,
@@ -1424,6 +1433,16 @@ pub struct InventoryWorld<'w, 's> {
 }
 
 impl InventoryWorld<'_, '_> {
+    /// The pickups (entity, pickup, position) nobody has taken yet.
+    fn loose_pickups(&self) -> impl Iterator<Item = (Entity, &Pickup, Vec2)> {
+        self.pickups
+            .iter()
+            .filter(|(_, _, state, _)| **state == PickupState::Loose)
+            .map(|(entity, pickup, _, transform)| {
+                (entity, pickup, transform.translation().truncate())
+            })
+    }
+
     /// Distance (m) from the ship within which it can take pickups.
     pub fn take_radius(&self) -> f32 {
         self.config.take_radius
@@ -1449,10 +1468,9 @@ impl InventoryWorld<'_, '_> {
         ship_position: Vec2,
         range: f32,
     ) -> impl Iterator<Item = Vec2> + '_ {
-        self.pickups
-            .iter()
+        self.loose_pickups()
             .filter(|(_, pickup, _)| pickup.thing().is_some())
-            .map(|(.., transform)| transform.translation().truncate())
+            .map(|(.., position)| position)
             .filter(move |position| {
                 position.distance(ship_position) <= range
                     && self.sees_pickup(ship_position, *position)
@@ -1467,23 +1485,21 @@ impl InventoryWorld<'_, '_> {
         beam: &'a TractorBeam,
         hold: &'a Hold,
     ) -> impl Iterator<Item = (Entity, &'a Pickup, Vec2)> + 'a {
-        self.pickups
-            .iter()
-            .map(|(entity, pickup, transform)| (entity, pickup, transform.translation().truncate()))
-            .filter(move |pickup| {
-                can_take(
-                    &self.config,
-                    &self.hold_config,
-                    ship_position,
-                    beam,
-                    hold,
-                    *pickup,
-                ) && self.sees_pickup(ship_position, pickup.2)
-            })
+        self.loose_pickups().filter(move |pickup| {
+            can_take(
+                &self.config,
+                &self.hold_config,
+                ship_position,
+                beam,
+                hold,
+                *pickup,
+            ) && self.sees_pickup(ship_position, pickup.2)
+        })
     }
 
     /// Whether a press of the take button on `device` can take pickups. On the keyboard it
-    /// is also Reel in, which goes first while the beam holds anything that can't be taken.
+    /// is also Reel in, which goes first while the beam holds anything that can't be taken. A
+    /// beam already taking a pickup in doesn't reel, so the button takes others meanwhile.
     pub fn take_button_takes(
         &self,
         device: InputDevice,
@@ -1491,7 +1507,8 @@ impl InventoryWorld<'_, '_> {
         beam: &TractorBeam,
         hold: &Hold,
     ) -> bool {
-        match (device, beam.target()) {
+        let towed = beam.target().filter(|_| beam.taking_in().is_none());
+        match (device, towed) {
             (InputDevice::Gamepad(_), _) | (InputDevice::KeyboardMouse, None) => true,
             (InputDevice::KeyboardMouse, Some(target)) => self
                 .takeable(ship_position, beam, hold)
@@ -1539,10 +1556,8 @@ impl InventoryWorld<'_, '_> {
         salvage: Salvage,
     ) -> Listing {
         let mut pickups: Vec<(Entity, Thing, f32)> = self
-            .pickups
-            .iter()
-            .filter_map(|(entity, pickup, transform)| {
-                let position = transform.translation().truncate();
+            .loose_pickups()
+            .filter_map(|(entity, pickup, position)| {
                 let thing = pickup.thing()?;
                 within_reach(&self.config, ship_position, beam, entity, position)
                     .then(|| (entity, thing, position.distance(ship_position)))
@@ -2027,6 +2042,29 @@ mod tests {
         assert_eq!(input(&app, ship).reel, 1.0);
     }
 
+    /// While the beam takes a pickup in, E neither takes it again nor reels, but takes another
+    /// in reach.
+    #[test]
+    fn e_takes_another_while_the_beam_takes_one_in() {
+        let (mut app, ship) = app_with_keyboard_player();
+        let towed = spawn_pickup(&mut app, ItemKind::Smoke, 10.0);
+        attach_beam(&mut app, ship, towed);
+        let mut beam = app.world_mut().get_mut::<TractorBeam>(ship).unwrap();
+        if let TractorBeam::Attached { pull, .. } = &mut *beam {
+            *pull = BeamPull::TakeIn { until_tick: 100 };
+        }
+        set_key(&mut app, KeyCode::KeyE, ButtonState::Pressed);
+        assert_eq!(input(&app, ship).inventory, None);
+        set_key(&mut app, KeyCode::KeyE, ButtonState::Released);
+
+        let near = spawn_pickup(&mut app, ItemKind::Flare, 2.0);
+        set_key(&mut app, KeyCode::KeyE, ButtonState::Pressed);
+        assert_eq!(
+            input(&app, ship).inventory,
+            Some(InventoryAction::Take(near))
+        );
+    }
+
     /// A pickup behind a rock isn't taken unseen: the next one in sight is.
     #[test]
     fn e_takes_only_what_the_player_sees() {
@@ -2131,7 +2169,7 @@ mod tests {
         *app.world_mut().get_mut::<TractorBeam>(ship).unwrap() = TractorBeam::Attached {
             target,
             local_anchor: Vec2::ZERO,
-            length: 5.0,
+            pull: BeamPull::Rope { length: 5.0 },
             tension: 0.0,
         };
         set_trigger(&mut app, gamepad, INVENTORY_BUTTON, 1.0);
@@ -2153,7 +2191,7 @@ mod tests {
         *app.world_mut().get_mut::<TractorBeam>(ship).unwrap() = TractorBeam::Attached {
             target,
             local_anchor: Vec2::ZERO,
-            length: 5.0,
+            pull: BeamPull::Rope { length: 5.0 },
             tension: 0.0,
         };
         app.update();

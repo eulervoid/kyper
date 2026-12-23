@@ -6,12 +6,10 @@ band the client lights in the item's own colour, as on its icon. A probe, mine, 
 mining rig is shown by its own model instead, smaller.
 """
 
-import math
-
-from build123d import Box, Compound, Cone, Cylinder, Pos, Rot, Sphere
+from build123d import Box, Compound, Cone, Pos, Rot
 
 from . import style
-from .common import MIN_Z, block, cylinder_x, cylinder_y, disc, paint, ring, rod, slab
+from .common import MIN_Z, block, cylinder_y, disc, paint, ring, rod, slab
 
 # Half the side of the square bracket a pickup hangs in.
 BRACKET_HALF = 420

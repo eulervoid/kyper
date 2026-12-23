@@ -196,26 +196,6 @@ pub fn turn_away(commands: &mut Commands, client: Entity, why: TurnedAway) {
     });
 }
 
-/// Ends hosting: disconnects every player and removes the session entity. The server entity
-/// stays, stopped, for the app to despawn.
-///
-/// `Unlink`, not `Stop`: `Stop` errors on an iroh host (see [`IrohHost`]).
-pub fn stop_server(commands: &mut Commands, server: Entity) {
-    commands.trigger(Unlink {
-        entity: server,
-        reason: ServerUnlinkReason::ServerStopped.unlink_reason(),
-    });
-    commands.queue(|world: &mut World| {
-        let sessions: Vec<Entity> = world
-            .query_filtered::<Entity, With<ServerMatch>>()
-            .iter(world)
-            .collect();
-        for session in sessions {
-            world.despawn(session);
-        }
-    });
-}
-
 fn on_client_connected(trigger: On<Add<Connected>>, clients: Query<&RemoteId, With<ClientOf>>) {
     if let Ok(remote) = clients.get(trigger.entity) {
         info!("client {:?} connected", remote.0);

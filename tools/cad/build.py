@@ -1,122 +1,31 @@
-"""Assemble ship configurations from parts, export them as glTF and render previews.
+"""Build the game's models, export them as glTF and render previews.
 
-    cd tools/cad && uv run python build.py <out_dir> [--render] [<game model>...]
+    cd tools/cad && uv run python build.py [--render <preview dir>] [<model>...]
     cd tools/cad && uv run python build.py --finishes
 
-Writes `<out_dir>/<config>.glb` per configuration and `<out_dir>/parts/<part>.glb` per
-part. The game's models (`GAME_MODELS`: the ships' turrets and modules, the hazards, the
-Guards, the items, sentry, derelicts, transport, canister, mining rig and clamp arms) go
-straight to the client's `assets/models/`. With `--render`, Blender renders
-previews next to the ships and parts, and to `<out_dir>/models/` for the game's models
-(see `render.py`). Naming game models builds only those. Builds run in parallel.
+Writes the models (`MODELS`: the ships' turrets and modules, the hazards, the Guards, the
+items, sentry, derelicts, transport, canister, mining rig and clamp arms) straight to the
+client's `assets/models/`. Naming models builds only those. Builds run in parallel. With
+`--render`, Blender renders previews of them into the given directory (see `render.py`).
 `--finishes` builds nothing: it writes the finishes in `style.py` into the exported models.
 """
 
+import argparse
 import json
 import pathlib
 import struct
 import subprocess
-import sys
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 
-from build123d import Compound, Cylinder, Pos, export_gltf
+from build123d import export_gltf
 
-from kyper_cad import bow, canister, clamp, derelicts, hazards, hull, items, modules, parts, rig, sentry, style, transport, turrets
-from kyper_cad.common import MIN_Z
+from kyper_cad import bow, canister, clamp, derelicts, hazards, items, modules, rig, sentry, style, transport, turrets
 
 BLENDER = "/Applications/Blender.app/Contents/MacOS/Blender"
 MODELS_DIR = pathlib.Path(__file__).resolve().parents[2] / "crates/kyper_client/assets/models"
 
-small_block = lambda: parts.block_engine(width=110, height=100, length=210)
-small_bell = lambda: parts.bell_engine(radius=55, length=230)
-sphere_pair = lambda: parts.sphere_tank(radius=90, count=2)
-
-# Which part goes in which socket. Sockets left out get a cover cap.
-CONFIGS = {
-    "pathfinder": {
-        "hull": hull.surveyor,
-        "engine.main": parts.block_engine,
-        "side.left": parts.solar_panel,
-        "side.right": parts.solar_panel,
-        "dorsal.rear": parts.sensor_pack,
-    },
-    "hauler": {
-        "hull": hull.surveyor,
-        "engine.main": parts.bell_engine,
-        "engine.left": small_block,
-        "engine.right": small_block,
-        "side.left": sphere_pair,
-        "side.right": sphere_pair,
-        "dorsal": parts.turret,
-        "dorsal.rear": parts.sensor_pack,
-    },
-    "interceptor": {
-        "hull": hull.surveyor,
-        "engine.main": parts.block_engine,
-        "engine.left": small_block,
-        "engine.right": small_block,
-        "side.left": parts.radiator,
-        "side.right": parts.radiator,
-        "dorsal": parts.turret,
-    },
-    "prospector": {
-        "hull": hull.longbow,
-        "engine.main": parts.bell_engine,
-        "engine.left": small_block,
-        "engine.right": small_block,
-        "side.front.left": parts.sphere_tank,
-        "side.front.right": parts.sphere_tank,
-        "side.rear.left": parts.radiator,
-        "side.rear.right": parts.radiator,
-        "dorsal.mid": parts.dish_antenna,
-        "dorsal.rear": parts.lattice_mast,
-    },
-    "tanker": {
-        "hull": hull.longbow,
-        "engine.main": parts.bell_engine,
-        "engine.left": small_bell,
-        "engine.right": small_bell,
-        "side.front.left": sphere_pair,
-        "side.front.right": sphere_pair,
-        "side.rear.left": parts.tank,
-        "side.rear.right": parts.tank,
-        "dorsal": parts.turret,
-        "dorsal.mid": sphere_pair,
-        "dorsal.rear": parts.sensor_pack,
-    },
-    "relay": {
-        "hull": hull.longbow,
-        "engine.main": parts.block_engine,
-        "side.front.left": parts.radiator,
-        "side.front.right": parts.radiator,
-        "side.rear.left": parts.solar_panel,
-        "side.rear.right": parts.solar_panel,
-        "dorsal": parts.sensor_pack,
-        "dorsal.mid": parts.dish_antenna,
-        "dorsal.rear": parts.lattice_mast,
-    },
-}
-
-PARTS = {
-    "surveyor": hull.surveyor,
-    "longbow": hull.longbow,
-    "block_engine": parts.block_engine,
-    "bell_engine": parts.bell_engine,
-    "tank": parts.tank,
-    "sphere_tank": parts.sphere_tank,
-    "sphere_tank_2": sphere_pair,
-    "solar_panel": parts.solar_panel,
-    "radiator": parts.radiator,
-    "dish_antenna": parts.dish_antenna,
-    "lattice_mast": parts.lattice_mast,
-    "sensor_pack": parts.sensor_pack,
-    "turret": parts.turret,
-    "cap": parts.cap,
-}
-
-
-# The game's models (`kyper_client/src/models.rs`), not assembled from sockets.
-GAME_MODELS = {
+# By the name the client loads them under (`kyper_client/src/models.rs`).
+MODELS = {
     "mining_laser_turret": turrets.mining_laser_turret,
     "cannon_turret": turrets.cannon_turret,
     "charge_cannon_turret": turrets.charge_cannon_turret,
@@ -170,38 +79,7 @@ GAME_MODELS = {
 }
 
 
-class Blocked(Exception):
-    pass
-
-
-def check_sweeps(name, shapes):
-    """Parts that turn (turrets) must have their whole sweep clear of everything else."""
-    for part in shapes:
-        for radius, bottom, top in getattr(part, "sweeps", []):
-            swept = part.location * (Pos(0, 0, bottom) * Cylinder(radius, top - bottom, align=MIN_Z))
-            for other in shapes:
-                if other is part:
-                    continue
-                for child in other.children:
-                    placed = other.location * child
-                    if (swept & placed).volume > 1.0:
-                        raise Blocked(f"{name}: {part.label} can't turn, {other.label}/{child.label} is in the way")
-
-
-def assemble_ship(name, config):
-    body = config["hull"]()
-    mounted = []
-    for socket_name, joint in body.joints.items():
-        if socket_name == "mount":
-            continue
-        part = config.get(socket_name, parts.cap)()
-        joint.connect_to(part.joints["mount"])
-        mounted.append(part)
-    check_sweeps(name, [body, *mounted])
-    return Compound(children=[body, *mounted], label=name)
-
-
-def export(shape, path, linear_deflection=0.15, angular_deflection=0.15):
+def export(shape, path, linear_deflection, angular_deflection):
     """Tessellate and write a glTF. Deflections are in millimetres and radians."""
     path.parent.mkdir(parents=True, exist_ok=True)
     if not export_gltf(shape, str(path), binary=True, linear_deflection=linear_deflection, angular_deflection=angular_deflection):
@@ -245,18 +123,9 @@ BUILD_WORKERS = 6
 RENDER_WORKERS = 3
 
 
-def build_ship(name, out_dir):
-    return export(assemble_ship(name, CONFIGS[name]), out_dir / f"{name}.glb"), out_dir
-
-
-def build_part(name, out_dir):
-    return export(PARTS[name](), out_dir / "parts" / f"{name}.glb"), out_dir / "parts"
-
-
-def build_game_model(name, out_dir):
+def build_model(name):
     # Seen at gameplay zoom: coarse enough to keep the triangle count down.
-    model = export(GAME_MODELS[name](), MODELS_DIR / f"{name}.glb", linear_deflection=4.0, angular_deflection=0.35)
-    return model, out_dir / "models"
+    return export(MODELS[name](), MODELS_DIR / f"{name}.glb", linear_deflection=4.0, angular_deflection=0.35)
 
 
 def render_previews(preview_dir, models):
@@ -270,36 +139,35 @@ def render_previews(preview_dir, models):
 
 
 def main():
-    if sys.argv[1:] == ["--finishes"]:
+    parser = argparse.ArgumentParser(description="Build the game's models.")
+    parser.add_argument("models", nargs="*", metavar="model", help="build only these (default: all)")
+    parser.add_argument("--render", type=pathlib.Path, metavar="DIR", help="render previews into DIR")
+    parser.add_argument("--finishes", action="store_true", help="build nothing, write the finishes into the exported models")
+    arguments = parser.parse_args()
+    if arguments.finishes:
         for path in sorted(MODELS_DIR.glob("*.glb")):
             finish_materials(path)
         return
-    arguments = [argument for argument in sys.argv[1:] if argument != "--render"]
-    out_dir, named = pathlib.Path(arguments[0]).resolve(), arguments[1:]
-    unknown = set(named) - set(GAME_MODELS)
+    unknown = set(arguments.models) - set(MODELS)
     if unknown:
-        raise SystemExit(f"no such game model: {', '.join(sorted(unknown))}")
-    jobs = [(build_game_model, name) for name in named or GAME_MODELS]
-    if not named:
-        jobs += [(build_ship, name) for name in CONFIGS] + [(build_part, name) for name in PARTS]
-    exported, failed = {}, []  # exported: preview dir -> models
+        parser.error(f"no such model: {', '.join(sorted(unknown))}")
+    exported, failed = [], []
     with ProcessPoolExecutor(BUILD_WORKERS) as pool:
-        futures = [(name, pool.submit(build, name, out_dir)) for build, name in jobs]
+        futures = [(name, pool.submit(build_model, name)) for name in arguments.models or MODELS]
         for name, future in futures:
             try:
-                model, preview_dir = future.result()
+                exported.append(future.result())
             except Exception as error:
                 failed.append(name)
                 print(f"FAILED {name}: {error!r}", flush=True)
                 continue
-            exported.setdefault(preview_dir, []).append(model)
             print("built", name, flush=True)
-    if "--render" in sys.argv:
+    if arguments.render:
         # A few models per Blender, so its start-up isn't paid for each.
-        batches = [(preview_dir, models[start::RENDER_WORKERS]) for preview_dir, models in exported.items() for start in range(RENDER_WORKERS)]
+        batches = [batch for start in range(RENDER_WORKERS) if (batch := exported[start::RENDER_WORKERS])]
         with ThreadPoolExecutor(RENDER_WORKERS) as pool:
-            list(pool.map(lambda batch: render_previews(*batch), [batch for batch in batches if batch[1]]))
-        print("rendered", sum(map(len, exported.values())), "models")
+            list(pool.map(lambda batch: render_previews(arguments.render.resolve(), batch), batches))
+        print("rendered", len(exported), "models")
     if failed:
         raise SystemExit(f"failed: {', '.join(failed)}")
 

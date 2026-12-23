@@ -250,7 +250,7 @@ def fusion_core():
 def frame():
     """An open truss: two box beams, cross frames and braces round a pressurised spine
     tube, with a hardpoint plate on each flank."""
-    half_width, half_length = 450, 400
+    half_length = 400
     pieces = []
     for side in (-1, 1):
         x = side * 330
@@ -281,7 +281,7 @@ def frame():
 def cargo_pod():
     """A rack of four pressurised drums across the ship, two a side of the spine, with a
     level gauge over the top: the fill strip in its window."""
-    half_width, half_length = 750, 400
+    half_length = 400
     axis_z, radius = 150, 146
     pieces = [block(0, 0, 0, 340, half_length * 2 - 60, 250, style.PANEL, "spine", 20)]
     for side in (-1, 1):
@@ -312,7 +312,7 @@ def cargo_pod():
 def stern():
     """A tapering machinery block between a pair of jet sponsons, with the engine's thrust
     ring at its back."""
-    half_width, half_length = 550, 250
+    half_length = 250
     outline = [(-430, half_length - 10), (430, half_length - 10), (430, -60), (320, -half_length + 8), (-320, -half_length + 8), (-430, -60)]
     pieces = [paint(slab(outline, 0, 176, 26), style.HULL, "body")]
     fin = [(236, 206), (404, 206), (404, -56), (300, -208), (236, -208)]

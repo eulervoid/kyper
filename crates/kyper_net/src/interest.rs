@@ -85,10 +85,6 @@ impl Interest {
     pub fn shows(&self, entity: Entity) -> bool {
         self.shown.contains_key(&entity)
     }
-
-    pub fn shown_count(&self) -> usize {
-        self.shown.len()
-    }
 }
 
 /// How well the margin works: things that came into sight before they were sent can't be

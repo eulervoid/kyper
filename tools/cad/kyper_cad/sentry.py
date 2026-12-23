@@ -10,7 +10,7 @@ searchlight.
 from build123d import Axis, Box, Compound, Cylinder, Polygon, Pos, Rot, chamfer, extrude
 
 from . import style
-from .common import MIN_Z, beacon, block, bolts, cylinder_x, cylinder_y, disc, grille, hazard_strip, mirrored, paint, pipes, ring, rod, rounded_box, slab, ticks
+from .common import MIN_Z, beacon, block, bolts, cylinder_x, cylinder_y, disc, grille, hazard_strip, paint, pipes, ring, rod, slab
 
 BASE_BOTTOM, BASE_TOP = -300, 150
 # Height of the head's mount above the plane (the client's `SENTRY_HEAD_Z`).

@@ -1,6 +1,6 @@
 """The ships' turrets, one per weapon.
 
-Each turns on the ship's centre, its origin on the mount (`TURRET_SEAT` in `player.py`),
+Each turns on the ship's centre, its origin on the mount (`CORE_TOP` in `modules.py`),
 its barrel along +Y. They share only the turning base and a sight; the rest differs from
 the housing up, so a rival's gun reads from its outline:
 

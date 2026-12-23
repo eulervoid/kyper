@@ -21,7 +21,7 @@ pub(super) fn ambush(situation: &Situation, world: &GoalWorld, spare_secs: f32) 
         return None;
     }
     let leaving = spare_secs <= 0.0
-        || situation.fill >= config.evacuate_fill
+        || situation.fill >= situation.evacuate_fill
         || matches!(
             situation.goal,
             AiGoal::CallTransport { .. } | AiGoal::Evacuate { .. }
@@ -39,8 +39,8 @@ pub(super) fn ambush(situation: &Situation, world: &GoalWorld, spare_secs: f32) 
             let near = distance <= config.engage_range;
             let range = match (leaving, rich) {
                 (true, _) => config.engage_range,
-                (false, true) => config.rich_prey_range,
-                (false, false) => config.ambush_range,
+                (false, true) => config.rich_prey_range * situation.leanings.ambush_range,
+                (false, false) => config.ambush_range * situation.leanings.ambush_range,
             };
             // Guards come in squads and carry nothing.
             if guard.is_some() || distance > range || distance <= strike_range {
@@ -72,7 +72,7 @@ pub(super) fn ambush(situation: &Situation, world: &GoalWorld, spare_secs: f32) 
     } else {
         (
             tick + config.reaction_ticks as u64,
-            tick + config.ambush_ticks as u64,
+            tick + situation.leanings.patient_ticks(config.ambush_ticks),
         )
     };
     Some(AiGoal::Ambush {

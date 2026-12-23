@@ -7,6 +7,7 @@ use bevy::prelude::*;
 use rand::RngExt;
 use rand::seq::IndexedRandom;
 
+use super::Temperament;
 use crate::fitting::{Bow, Core, Engine, Fitting, Jets, Module, Spine, StockFitting};
 use crate::item::ItemKind;
 use crate::rng::SimRng;
@@ -33,9 +34,9 @@ pub struct StartingGearOdds {
 impl Default for StartingGearOdds {
     fn default() -> Self {
         Self {
-            // Half fly a found weapon, about as rare as in wreck hatches.
+            // With what the temperaments favour, about half fly a found weapon.
             weapons: vec![
-                (0.50, WeaponKind::Cannon),
+                (0.80, WeaponKind::Cannon),
                 (0.20, WeaponKind::MiningLaser),
                 (0.18, WeaponKind::ChargeCannon),
                 (0.12, WeaponKind::GrenadeLauncher),
@@ -57,8 +58,8 @@ impl Default for StartingGearOdds {
                 (0.03, Core::Fusion),
             ],
             stern_engines: vec![(0.9, Engine::Large), (0.1, Engine::Vectored)],
-            // One ship in a match of four, on average.
-            mining_rig_chance: 0.25,
+            // One ship in a match of four, on average: prospectors twice as often.
+            mining_rig_chance: 0.2,
         }
     }
 }
@@ -67,6 +68,41 @@ impl Default for StartingGearOdds {
 const FITTING_ROLLS: usize = 16;
 
 impl StartingGearOdds {
+    /// These odds with what suits a pilot of `temperament` made likelier. What has no chance
+    /// here gets none.
+    pub fn suited_to(&self, temperament: Temperament) -> Self {
+        let mut odds = self.clone();
+        match temperament {
+            Temperament::Balanced => {}
+            // Room for crystals, and the tools to get them.
+            Temperament::Prospector => {
+                favour(&mut odds.weapons, WeaponKind::MiningLaser, 5.0);
+                favour(&mut odds.shapes, StockFitting::Heavy, 4.0);
+                odds.mining_rig_chance = (odds.mining_rig_chance * 2.0).min(1.0);
+            }
+            // Quick to a spill, and away from it.
+            Temperament::Scavenger => {
+                favour(&mut odds.shapes, StockFitting::Light, 2.0);
+                favour(&mut odds.jets, Jets::Strong, 2.0);
+                favour(&mut odds.stern_engines, Engine::Vectored, 2.0);
+            }
+            // A better gun, and a hull to fight with.
+            Temperament::Hunter => {
+                favour(&mut odds.weapons, WeaponKind::MiningLaser, 0.25);
+                favour(&mut odds.weapons, WeaponKind::ChargeCannon, 4.0);
+                favour(&mut odds.weapons, WeaponKind::GrenadeLauncher, 4.0);
+                favour(&mut odds.bows, Bow::Ram, 3.0);
+                favour(&mut odds.jets, Jets::Strong, 2.0);
+            }
+            // One good shot out of the dark, from a small ship.
+            Temperament::Ghost => {
+                favour(&mut odds.weapons, WeaponKind::ChargeCannon, 3.0);
+                favour(&mut odds.shapes, StockFitting::Light, 4.0);
+            }
+        }
+        odds
+    }
+
     pub fn roll_weapon(&self, rng: &mut SimRng) -> WeaponKind {
         pick(&self.weapons, rng).unwrap_or(WeaponKind::Cannon)
     }
@@ -96,6 +132,13 @@ impl StartingGearOdds {
         } else {
             Vec::new()
         }
+    }
+}
+
+/// Makes `part` this many times as likely against the others in `odds`.
+fn favour<T: PartialEq>(odds: &mut [(f32, T)], part: T, times: f32) {
+    for (weight, _) in odds.iter_mut().filter(|(_, value)| *value == part) {
+        *weight *= times;
     }
 }
 
@@ -148,6 +191,37 @@ mod tests {
         let rare = grades.iter().filter(|&&grade| grade >= 3).count();
         assert!(plain > 400, "{plain} of 1000 plain");
         assert!((20..200).contains(&rare), "{rare} of 1000 rare");
+    }
+
+    /// A hunter mostly brings a better gun than the cannon, a prospector the mining laser and
+    /// cargo pods.
+    #[test]
+    fn starting_gear_suits_the_temperament() {
+        let share = |temperament, suits: fn(WeaponKind, &Fitting) -> bool| {
+            let odds = StartingGearOdds::default().suited_to(temperament);
+            let mut rng = SimRng::from_seed(3);
+            let suited = (0..1000)
+                .filter(|_| suits(odds.roll_weapon(&mut rng), &odds.roll_fitting(&mut rng)))
+                .count();
+            suited as f32 / 1000.0
+        };
+        let better_gun = |weapon, _: &Fitting| {
+            matches!(
+                weapon,
+                WeaponKind::ChargeCannon | WeaponKind::GrenadeLauncher
+            )
+        };
+        let laser = |weapon, _: &Fitting| weapon == WeaponKind::MiningLaser;
+        let big_hold = |_, fitting: &Fitting| {
+            let modules = fitting.spine().modules();
+            modules.iter().filter(|&&m| m == Module::CargoPod).count() >= 2
+        };
+        let (hunter, prospector) = (Temperament::Hunter, Temperament::Prospector);
+        assert!(share(hunter, better_gun) > 0.5);
+        assert!(share(prospector, better_gun) < 0.3);
+        assert!(share(prospector, laser) > 0.4);
+        assert!(share(hunter, laser) < 0.1);
+        assert!(share(prospector, big_hold) > 2.0 * share(hunter, big_hold));
     }
 
     #[test]

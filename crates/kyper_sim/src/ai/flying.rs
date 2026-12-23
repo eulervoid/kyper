@@ -581,7 +581,8 @@ fn plan_quiet_way(pilot: &mut AiPilot, here: Vec2, hold: &Hold, world: &FlightWo
         return;
     }
     let cargo = hold.crystal_share(&world.hold_config);
-    let light_cost = config.light_cost + config.light_cost_full_hold * cargo;
+    let light_cost = (config.light_cost + config.light_cost_full_hold * cargo)
+        * config.leanings(pilot.temperament).light_cost;
     let way = world.hiding.quiet_way(
         here,
         destination,

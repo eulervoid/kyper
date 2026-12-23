@@ -3,6 +3,7 @@
 use bevy::prelude::*;
 
 use super::gear::StartingGearOdds;
+use super::temperament::{Leanings, Temperament};
 use crate::TICK_HZ;
 
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -106,7 +107,16 @@ pub struct AiConfig {
     /// Distance (m) to keep off the megastructure's cross-sections while flying through
     /// its openings.
     pub megastructure_clearance: f32,
-    /// Relative odds of the weapon and the fitting each AI ship starts a match with. Both
+    /// The temperaments of the AI ships in a match: shuffled and dealt, none twice before
+    /// all are out.
+    pub temperaments: Vec<Temperament>,
+    /// How each temperament shifts the weights in here.
+    pub prospector: Leanings,
+    pub scavenger: Leanings,
+    pub hunter: Leanings,
+    pub ghost: Leanings,
+    /// Relative odds of the weapon and the fitting each AI ship starts a match with, before
+    /// its temperament shifts them (`StartingGearOdds::suited_to`). Both
     /// are its own, so killing one pays off with them (a destroyed ship drops no free
     /// loadout).
     pub starting_gear: StartingGearOdds,
@@ -293,6 +303,47 @@ impl Default for AiConfig {
             sentry_memory_ticks: 40 * TICK_HZ as u32,
             // The hull reaches 1.4 m out from the centre; the openings are at least 18 m wide.
             megastructure_clearance: 4.0,
+            temperaments: vec![
+                Temperament::Prospector,
+                Temperament::Scavenger,
+                Temperament::Hunter,
+                Temperament::Ghost,
+            ],
+            prospector: Leanings {
+                mining: 1.6,
+                salvaging: 0.6,
+                raiding: 0.4,
+                flee_odds: 1.15,
+                evacuate_fill: 0.8,
+                patience: 0.6,
+                ..Leanings::NONE
+            },
+            scavenger: Leanings {
+                mining: 0.6,
+                salvaging: 2.0,
+                raiding: 0.6,
+                job_risk: 1.3,
+                flee_odds: 1.3,
+                patience: 0.6,
+                ..Leanings::NONE
+            },
+            hunter: Leanings {
+                mining: 0.7,
+                raiding: 2.0,
+                job_risk: 0.5,
+                flee_odds: 0.75,
+                engage_range: 1.5,
+                patience: 1.6,
+                ..Leanings::NONE
+            },
+            ghost: Leanings {
+                raiding: 0.6,
+                job_risk: 1.3,
+                patience: 1.6,
+                light_cost: 5.0,
+                ambush_range: 2.0,
+                ..Leanings::NONE
+            },
             starting_gear: StartingGearOdds::default(),
             strafe_speed: 10.0,
             shortest_weave_ticks: 24,

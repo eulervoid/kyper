@@ -3,10 +3,8 @@
 use std::time::Duration;
 
 use bevy::{prelude::*, time::TimeUpdateStrategy};
-use kyper_sim::ai::AmbushApproach;
 use kyper_sim::arena::GridCell;
 use kyper_sim::fitting::{Bow, Core, Engine, Jets, Segment, Spine, Stern};
-use kyper_sim::noise::{NoiseKind, Noises};
 use kyper_sim::prelude::*;
 
 /// App whose match starts with the next update: no AI, a fixed seed. Ships respawn, so a

@@ -618,38 +618,44 @@ A ship can launch a **probe** along its aim: a small body that scans its surroun
   - *Probe*: to where it lost the enemy it fought, or with a full hold to the zone it heads for, if a ship could hide there from it. A basic probe needs a clear way there, a drone probe the spot within its scan range of where it holds. One at a time, and none while pings still track somebody.
   - *Mining rig*: the last two jobs of goal 7. One in four starts with one (starting gear, above); wrecks hold none (§6.7), so otherwise they only get one off a destroyed ship.
 - The lobby roster fills the match's ships (4 by default) with AI for every slot no local player took, so one player faces 3 AI ships (`MatchSettings::ai_count`).
-- **Scorecard** (`ai_scorecard` in `kyper_sim/tests/headless.rs`): `cargo test --release --workspace ai_scorecard -- --ignored --nocapture` plays seeds 1–16 (`KYPER_SCORECARD_SEEDS=<n>` for another count) as real matches: 4 AI ships, the default 5 minutes, the megastructure and the Guards on the clock, as many at once as the machine has cores (about 50 s on 14 cores). It prints one table: the mean, spread (sd) and range over the seeds of the credits banked per pilot, the pilots' fates (out, destroyed by the Guards, by rivals or by the arena, which is hazards, rocks, the warp and own blasts, stranded at time-out; they add up to 100 %), the rivals and Guards the AI destroyed, the rigs it set, the match length, how often pilots hit rocks (hard enough to hurt) or bump into them, how long they stall (3 s of thrust for less than 3 m, not at the drill) and are held by grapplers, each per pilot and minute in play, and the share of pilot-ticks on each goal. Below the table it lists hits, ships destroyed, bumps and stalls by cause and by the goal the pilot was on, and the Guards' own rock hits. `KYPER_SCORECARD_DETAIL=1` adds each seed's numbers. Same seeds play the same match every run, so the table moves only when the AI (or the world it plays in) does; a single match diverges too much from the next to judge a change by, so judge by the table: with 16 seeds, the mean moves by chance about sd / 4 (±12 credits, ±7 % out). Baseline (2026-12-22, seeds 1–48, once pilots looked ahead along several courses, noticed being stuck and minded sentries and drones; "before" is the mean of the same seeds when they only steered round the rock ahead). Both were measured before one AI ship in four started with a mining rig, so the same seeds play other matches now:
+- **Scorecard** (`ai_scorecard` in `kyper_sim/tests/headless.rs`): `cargo test --release --workspace ai_scorecard -- --ignored --nocapture` plays seeds 1–16 (`KYPER_SCORECARD_SEEDS=<n>` for another count) as real matches: 4 AI ships, the default 5 minutes, the megastructure and the Guards on the clock, as many at once as the machine has cores (about 50 s on 14 cores). It prints one table: the mean, spread (sd) and range over the seeds of the credits banked per pilot, the pilots' fates (out, destroyed by the Guards, by rivals or by the arena, which is hazards, rocks, the warp and own blasts, stranded at time-out; they add up to 100 %), how many were destroyed on the way out, the rivals and Guards the AI destroyed, the rigs it set, the match length, how often pilots hit rocks (hard enough to hurt) or bump into them, how long they stall (3 s of thrust for less than 3 m, not at the drill) and are held by grapplers, each per pilot and minute in play, and the share of pilot-ticks on each goal. Below the table it lists hits, ships destroyed, bumps and stalls by cause and by the goal the pilot was on, and the Guards' own rock hits. `KYPER_SCORECARD_DETAIL=1` adds each seed's numbers. Same seeds play the same match every run, so the table moves only when the AI (or the world it plays in) does; a single match diverges too much from the next to judge a change by, so judge by the table: with 16 seeds, the mean moves by chance about sd / 4 (±12 credits, ±7 % out). Baseline (2026-12-23, seeds 1–96, once pilots used the dark; "before" is the mean of the same seeds without it):
 
   | | before | mean | sd | min | max |
   |---|---:|---:|---:|---:|---:|
-  | credits banked per pilot | 59.0 | 72.7 | 47.0 | 0.0 | 234.2 |
-  | pilots out | 32.3 % | 55.2 % | 27.3 % | 0.0 % | 100.0 % |
-  | destroyed by the Guards | 8.3 % | 13.5 % | 13.6 % | 0.0 % | 50.0 % |
-  | destroyed by rivals | 14.1 % | 29.2 % | 21.5 % | 0.0 % | 75.0 % |
-  | destroyed by the arena | 45.3 % | 2.1 % | 7.0 % | 0.0 % | 25.0 % |
+  | credits banked per pilot | 61.9 | 79.3 | 51.1 | 0.0 | 189.5 |
+  | pilots out | 45.6 % | 57.0 % | 22.9 % | 0.0 % | 100.0 % |
+  | destroyed by the Guards | 24.7 % | 18.5 % | 16.3 % | 0.0 % | 75.0 % |
+  | destroyed by rivals | 27.1 % | 21.4 % | 19.2 % | 0.0 % | 75.0 % |
+  | destroyed by the arena | 2.6 % | 3.1 % | 8.3 % | 0.0 % | 25.0 % |
   | stranded at time-out | 0.0 % | 0.0 % | 0.0 % | 0.0 % | 0.0 % |
-  | rivals destroyed by AI | 0.6 | 1.2 | 0.9 | 0.0 | 3.0 |
-  | Guards destroyed by AI | 0.6 | 0.9 | 1.1 | 0.0 | 3.0 |
-  | match length (s) | 140.1 | 158.9 | 38.6 | 93.0 | 226.0 |
-  | rock hits /min | 0.3 | 0.0 | 0.0 | 0.0 | 0.2 |
-  | rock bumps /min | 4.8 | 0.1 | 0.1 | 0.0 | 0.7 |
-  | seconds stalled /min | 1.2 | 0.0 | 0.1 | 0.0 | 0.4 |
-  | seconds grappled /min | 19.2 | 0.6 | 0.5 | 0.0 | 2.4 |
-  | time on mine | 51.4 % | 42.1 % | 11.3 % | 15.9 % | 62.8 % |
-  | time on salvage | 9.9 % | 9.2 % | 5.4 % | 0.0 % | 25.4 % |
-  | time on engage | 5.5 % | 8.9 % | 6.2 % | 0.0 % | 27.9 % |
-  | time on search | 11.3 % | 8.7 % | 4.5 % | 1.5 % | 24.6 % |
-  | time on flee | 6.6 % | 8.4 % | 6.6 % | 0.0 % | 26.0 % |
-  | time on call transport | 6.6 % | 8.0 % | 4.5 % | 0.0 % | 19.3 % |
-  | time on evacuate | 4.6 % | 5.7 % | 2.6 % | 0.0 % | 10.9 % |
-  | time on wander | 2.1 % | 5.1 % | 5.3 % | 0.0 % | 20.9 % |
-  | time on shoot drone | – | 1.9 % | 1.1 % | 0.4 % | 5.5 % |
-  | time on shoot scout | 0.7 % | 0.9 % | 1.0 % | 0.0 % | 3.5 % |
-  | time on collect | 0.8 % | 0.6 % | 1.1 % | 0.0 % | 5.3 % |
-  | time on shoot seeker | 0.6 % | 0.6 % | 0.5 % | 0.0 % | 1.5 % |
-  | time on take cover | 0.0 % | 0.0 % | 0.1 % | 0.0 % | 0.7 % |
+  | destroyed on the way out | 10.4 % | 9.6 % | 15.1 % | 0.0 % | 50.0 % |
+  | rivals destroyed by AI | 1.1 | 0.9 | 0.8 | 0.0 | 3.0 |
+  | Guards destroyed by AI | 1.1 | 1.2 | 1.4 | 0.0 | 7.0 |
+  | rigs set by AI | 0.6 | 0.6 | 0.8 | 0.0 | 3.0 |
+  | match length (s) | 169.6 | 172.3 | 38.6 | 94.0 | 276.0 |
+  | rock hits /min | 0.0 | 0.0 | 0.0 | 0.0 | 0.2 |
+  | rock bumps /min | 0.1 | 0.1 | 0.1 | 0.0 | 0.6 |
+  | seconds stalled /min | 0.1 | 0.2 | 0.3 | 0.0 | 1.8 |
+  | seconds grappled /min | 0.6 | 0.6 | 0.4 | 0.0 | 2.1 |
+  | time on mine | 39.1 % | 41.1 % | 11.5 % | 13.6 % | 68.0 % |
+  | time on call transport | 7.2 % | 8.7 % | 5.7 % | 0.0 % | 36.2 % |
+  | time on salvage | 8.0 % | 8.3 % | 3.9 % | 0.7 % | 24.6 % |
+  | time on search | 9.9 % | 8.1 % | 4.7 % | 0.7 % | 27.0 % |
+  | time on engage | 9.1 % | 7.4 % | 5.0 % | 0.0 % | 25.0 % |
+  | time on flee | 8.2 % | 6.6 % | 4.5 % | 0.0 % | 19.4 % |
+  | time on wander | 5.3 % | 6.6 % | 5.5 % | 0.0 % | 23.7 % |
+  | time on evacuate | 5.4 % | 5.8 % | 3.1 % | 0.0 % | 18.1 % |
+  | time on set rig | 1.9 % | 1.8 % | 2.9 % | 0.0 % | 14.6 % |
+  | time on shoot drone | 1.8 % | 1.8 % | 0.9 % | 0.0 % | 4.2 % |
+  | time on collect | 1.3 % | 1.3 % | 2.1 % | 0.0 % | 15.5 % |
+  | time on shoot scout | 1.3 % | 1.2 % | 1.1 % | 0.0 % | 4.8 % |
+  | time on tend rig | 1.0 % | 0.8 % | 1.9 % | 0.0 % | 8.2 % |
+  | time on shoot seeker | 0.5 % | 0.5 % | 0.4 % | 0.0 % | 2.8 % |
+  | time on ambush | – | 0.1 % | 0.3 % | 0.0 % | 1.9 % |
+  | time on stash | 0.1 % | 0.0 % | 0.2 % | 0.0 % | 1.1 % |
+  | time on take cover | 0.1 % | 0.0 % | 0.1 % | 0.0 % | 0.5 % |
 
-  No goal not listed took any time (idle: the first tick only; no rig was set, since pilots started without one). Of the 192 pilots of each run, 133 were destroyed before and 86 after: a sentry dealt the last hit to 64 and 1, a rock to 21 and none, a mine or a seeker to 3 and 2. The Guards' ships went from 0.40 rock hits and 4.93 bumps per ship and minute (measured before pilots moved in fights) to 0.01 and 0.04. More pilots get out; that they bank more is still within chance. They mine less of the time, probably because they leave alone what sentries cover. Other ships now destroy nearly all who are lost (82 of 86), 80 of them while they flee, so breaking off a fight is where they lose most.
+  More pilots get out (+11 ± 4 %, one standard error) and bank more (+17 ± 7 credits), as rivals and the Guards destroy fewer of them. *Destroyed on the way out* counts a pilot from when it goes to call its transport, a fight or a flight on the way there included. It hardly moved: of all pilots 10.4 % before and 9.6 % after, of those who got as far as setting out 19 % and 14 %, both within chance. Nearly all who are lost are still destroyed by other ships while they flee (142 of 165). Ambushes are rare (0.1 % of the time): a pilot is seldom dark and quiet just when a rival comes by. Pilots stall a little more. Ticks take as long as before.
 
   Full charges in fights, and timely shots at seekers and scouts, moved it within chance (2026-12-23, the same 48 seeds, with starting rigs; before → after): credits 54.4 → 65.1 (sd 48), out 42.7 % → 50.0 %, destroyed by the Guards 25.5 % → 24.0 %, by rivals 28.6 % → 23.4 %, by the arena 3.1 % → 2.6 %. Seekers hit pilots shooting at them 3 times instead of 17.
 

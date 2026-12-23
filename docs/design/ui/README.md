@@ -23,6 +23,6 @@ The game's look stays: the panels, hairlines, font sizes, icons, colours, the ma
 
 ## Sample data
 
-Prices, weights, power and stage times are the game's. The player NOVA, the raid's numbers, the sample ship's turn rate and the lengths of the stat bars are made up.
+Prices, weights, power and stage times were the game's when the screens were drawn; since then only vectored modules draw power (PLAN §11.4). The player NOVA, the raid's numbers, the sample ship's turn rate and the lengths of the stat bars are made up.
 
 `src/common.js` holds the icons, gauges and sample data, `src/screens.js` the screens, in the game's logical pixels (1280×720). `index.html?shot#ship` shows one screen alone.

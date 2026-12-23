@@ -47,7 +47,9 @@ pub(super) fn ambush(situation: &Situation, world: &GoalWorld, spare_secs: f32) 
                 return None;
             }
             let margin = if near { 1.0 } else { config.ambush_margin };
-            if !situation.is_hidden_from(world, position.0)
+            // Farther off, there is time to go quiet and vanish first.
+            let exposed = near && situation.exposed;
+            if world.hiding.could_see(position.0, here, exposed)
                 || outmatched(situation, world, prey, margin)
             {
                 return None;

@@ -4551,6 +4551,8 @@ fn ai_attacks_visible_enemies() {
 #[test]
 fn ai_flees_an_enemy_it_would_lose_against_and_hides_behind_a_rock() {
     let mut app = empty_app();
+    // The star behind the enemy: no shadow on the way to hold still in.
+    app.world_mut().resource_mut::<LightConfig>().star_azimuth = -std::f32::consts::FRAC_PI_2;
     let pilot = spawn_test_ai(&mut app, Vec2::ZERO);
     let rock = Vec2::new(0.0, 20.0);
     spawn_test_asteroid(&mut app, rock, 5.0);
@@ -4739,16 +4741,16 @@ fn ai_takes_the_dark_way_when_it_is_hardly_longer() {
         let mut app = empty_app();
         app.world_mut().resource_mut::<LightConfig>().star_azimuth = 0.0;
         app.world_mut().resource_mut::<AiConfig>().light_cost = light_cost;
-        // Its shadow lies along y = 2..14, on the -X side.
-        spawn_test_asteroid(&mut app, Vec2::new(0.0, 8.0), 6.0);
-        let ai = spawn_test_ai(&mut app, Vec2::new(-8.0, -2.0));
+        // Its shadow lies along y = 2..18, on the -X side.
+        spawn_test_asteroid(&mut app, Vec2::new(0.0, 10.0), 8.0);
+        let ai = spawn_test_ai(&mut app, Vec2::new(-10.0, 0.0));
         app.world_mut().get_mut::<AiPilot>(ai).unwrap().goal = AiGoal::Wander {
-            point: Vec2::new(-68.0, -2.0),
+            point: Vec2::new(-70.0, 0.0),
         };
         let mut in_shadow = 0;
         for _ in 0..64 * 8 {
             app.update();
-            if (3.0..13.0).contains(&pos(&app, ai).y) {
+            if (4.0..16.0).contains(&pos(&app, ai).y) {
                 in_shadow += 1;
             }
         }
@@ -4760,6 +4762,23 @@ fn ai_takes_the_dark_way_when_it_is_hardly_longer() {
     assert!(in_shadow > 64, "{in_shadow} ticks in the shadow");
 }
 
+/// Lets the shadows fall before a pilot spawned next looks around.
+fn settle(app: &mut App) {
+    app.update();
+    app.update();
+}
+
+/// An AI pilot that waits until it sees before it makes up its mind.
+fn spawn_waiting_ai(app: &mut App, position: Vec2) -> Entity {
+    let pilot = spawn_test_ai(app, position);
+    let tick = app.world().resource::<SimTick>().0;
+    app.world_mut()
+        .get_mut::<AiPilot>(pilot)
+        .unwrap()
+        .next_think_tick = tick + 4;
+    pilot
+}
+
 /// Star towards +X: a pilot in the shadow of the rock at (10, 0), and a rival in the light
 /// that comes its way.
 fn ambush_scene() -> (App, Entity, Entity) {
@@ -4767,8 +4786,9 @@ fn ambush_scene() -> (App, Entity, Entity) {
     app.world_mut().resource_mut::<LightConfig>().star_azimuth = 0.0;
     app.world_mut().resource_mut::<AiConfig>().aim_error = 0.0;
     spawn_test_asteroid(&mut app, Vec2::new(10.0, 0.0), 4.0);
-    let pilot = spawn_test_ai(&mut app, Vec2::new(0.0, 0.0));
-    let rival = spawn_test_ship(&mut app, Vec2::new(0.0, 27.0));
+    settle(&mut app);
+    let pilot = spawn_waiting_ai(&mut app, Vec2::new(3.0, 0.0));
+    let rival = spawn_test_ship(&mut app, Vec2::new(3.0, 27.0));
     (app, pilot, rival)
 }
 
@@ -4813,12 +4833,13 @@ fn ai_does_not_react_to_a_ship_it_cannot_perceive() {
         let mut app = empty_app();
         app.world_mut().resource_mut::<LightConfig>().star_azimuth = 0.0;
         spawn_test_asteroid(&mut app, Vec2::new(10.0, 0.0), 4.0);
+        settle(&mut app);
         let pilot = spawn_test_ai(&mut app, Vec2::new(4.0, 22.0));
         app.world_mut().get_mut::<AiPilot>(pilot).unwrap().goal = AiGoal::Wander {
             point: Vec2::new(-60.0, 24.0),
         };
         if with_hidden_ship {
-            spawn_test_ship(&mut app, Vec2::new(-2.0, 0.0));
+            spawn_test_ship(&mut app, Vec2::new(3.0, 0.0));
         }
         (0..64 * 4)
             .map(|_| {
@@ -4827,7 +4848,7 @@ fn ai_does_not_react_to_a_ship_it_cannot_perceive() {
             })
             .collect::<Vec<_>>()
     };
-    assert_eq!(flight(true), flight(false));
+    assert!(flight(true) == flight(false), "flies the same way");
 }
 
 /// A pilot in the dark that would lose the fight holds still while its enemy, which can't
@@ -4843,7 +4864,8 @@ fn ai_holds_still_in_the_dark_when_hunted() {
     }
     let goal = app.world().get::<AiPilot>(pilot).unwrap().goal;
     assert!(matches!(goal, AiGoal::Flee { .. }), "{goal:?}");
-    assert!(pos(&app, pilot).length() < 3.0, "{}", pos(&app, pilot));
+    let moved = pos(&app, pilot).distance(Vec2::new(3.0, 0.0));
+    assert!(moved < 3.0, "{moved} m");
 }
 
 /// Star towards +X: a pilot that lost an enemy in one rock's shadow, and doesn't find it
@@ -4905,6 +4927,10 @@ fn ai_does_not_give_itself_away_with_an_enemy_about() {
     app.world_mut()
         .entity_mut(shooter)
         .insert(ShipInput::default());
+    // Until it has thought about what it heard.
+    for _ in 0..20 {
+        app.update();
+    }
     give_items(&mut app, pilot, ItemKind::RepairKit, 1);
     let max = app.world().get::<Health>(pilot).unwrap().max;
     app.world_mut().get_mut::<Health>(pilot).unwrap().current = max * 0.6;
@@ -4916,9 +4942,7 @@ fn ai_does_not_give_itself_away_with_an_enemy_about() {
         app.update();
     }
     assert_eq!(kits(&app), 1, "keeps it while somebody may be watching");
-    run_until(&mut app, suspicion_ticks + 64 * 3, |app| {
-        kits(app) == 0
-    });
+    run_until(&mut app, suspicion_ticks + 64 * 3, |app| kits(app) == 0);
     assert_eq!(kits(&app), 0, "uses it after a while");
 }
 
@@ -10346,12 +10370,10 @@ fn ai_repairs_out_of_sight_if_it_can_wait() {
         assert_eq!(item_use(&app, ai), ItemUse::Idle, "watched");
     }
     teleport(&mut app, enemy, Vec2::new(0.0, 180.0));
-    app.world_mut()
-        .get_mut::<Sight>(ai)
-        .unwrap()
-        .contacts
-        .clear();
-    assert!(uses_item(&mut app, ai, ItemKind::RepairKit, 64 * 3));
+    // Once it no longer minds the enemy it lost.
+    let suspicion_ticks = app.world().resource::<AiConfig>().suspicion_ticks;
+    let patience = suspicion_ticks + 64 * 3;
+    assert!(uses_item(&mut app, ai, ItemKind::RepairKit, patience));
 
     let (mut app, ai, _) = scene(0.2);
     assert!(uses_item(&mut app, ai, ItemKind::RepairKit, 64 * 2));

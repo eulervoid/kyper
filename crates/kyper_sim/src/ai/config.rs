@@ -346,9 +346,9 @@ impl Default for AiConfig {
             // As far as a ship in plain view is seen.
             suspicion_range: 100.0,
             quiet_thrust: 0.7,
-            // A detour of a sixth through the dark, half as far again with a full hold.
-            light_cost: 0.2,
-            light_cost_full_hold: 0.4,
+            // At most a third farther if all of it is dark, two thirds with a full hold.
+            light_cost: 0.35,
+            light_cost_full_hold: 0.35,
             // As far as a drill is heard.
             loud_job_range: 55.0,
             loud_job_risk: 0.5,

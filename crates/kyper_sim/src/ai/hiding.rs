@@ -234,9 +234,13 @@ impl HidingPlaces<'_, '_> {
             // Not one it passed.
             (*via - here).dot(ahead) > 0.0 && via.distance(here) > 5.0
         });
-        let others = [0.35, 0.65].into_iter().flat_map(|along| {
-            [0.12, -0.12, 0.25, -0.25].map(|across| here + ahead * along + side * across)
-        });
+        // Places to the side, to get out of someone's sight, and the dark ones about.
+        let others = [0.35, 0.65]
+            .into_iter()
+            .flat_map(|along| {
+                [0.12, -0.12, 0.25, -0.25].map(|across| here + ahead * along + side * across)
+            })
+            .chain(self.dark_spots(here.midpoint(target), ahead.length() * 0.5));
         let direct = cost(here, target);
         let via = kept
             .map(|via| (via, 0.9))
@@ -247,7 +251,7 @@ impl HidingPlaces<'_, '_> {
             .filter(|(via, _)| self.is_clear(here, *via) && self.is_clear(*via, target))
             .map(|(via, bias)| (via, (cost(here, via) + cost(via, target)) * bias))
             .min_by(|a, b| a.1.total_cmp(&b.1))
-            .filter(|(_, cost)| *cost < direct * 0.95)
+            .filter(|(_, cost)| *cost < direct * 0.97)
             .map(|(via, _)| via);
         QuietWay {
             to,

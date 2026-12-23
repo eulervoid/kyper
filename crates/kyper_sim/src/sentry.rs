@@ -21,7 +21,7 @@ use bevy::{ecs::entity::MapEntities, prelude::*};
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
-use crate::asteroid::{Asteroid, AsteroidShape};
+use crate::asteroid::Asteroid;
 use crate::concealment::Optics;
 use crate::crystal::CrystalDeposit;
 use crate::health::{Destroyed, Health};
@@ -30,6 +30,7 @@ use crate::match_loop::MatchState;
 use crate::mine::Prey;
 use crate::noise::Noises;
 use crate::rng::SimRng;
+use crate::slice::CrossSection;
 use crate::weapon::{CannonConfig, spawn_projectile};
 use crate::weld::{Weld, WeldJoint, Welded};
 use crate::{SimSet, SimTick, is_authoritative};
@@ -208,17 +209,17 @@ pub fn sentry_physics(config: &SentryConfig) -> impl Bundle + use<> {
 }
 
 /// Spawns a sentry welded onto `asteroid` (at `rock_position`, `rock_rotation`, with this
-/// `outline`), where the surface faces `direction` (world space) from the rock's centre.
+/// cross-section), where the surface faces `direction` (world space) from the rock's centre.
 pub fn spawn_sentry(
     commands: &mut Commands,
     config: &SentryConfig,
     asteroid: Entity,
     rock_position: Vec2,
     rock_rotation: Rot2,
-    outline: &[Vec2],
+    rock: &CrossSection,
     direction: Vec2,
 ) -> Option<Entity> {
-    let (surface, normal) = surface_towards(outline, rock_rotation.inverse() * direction)?;
+    let (surface, normal) = surface_towards(rock, rock_rotation.inverse() * direction)?;
     // Stand on the surface, bottom (-Y) towards the rock.
     let position = rock_position + rock_rotation * (surface + normal * (config.half_size.y + 0.05));
     let rotation = Rot2::radians(Vec2::Y.angle_to(rock_rotation * normal));
@@ -257,18 +258,12 @@ pub(crate) fn place_sentries(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
     config: Res<SentryConfig>,
-    asteroids: Query<(
-        Entity,
-        &Position,
-        &Rotation,
-        &AsteroidShape,
-        &CrystalDeposit,
-    )>,
+    asteroids: Query<(Entity, &Position, &Rotation, &CrossSection, &CrystalDeposit)>,
 ) {
     // The most valuable deposits first.
     let mut rich: Vec<_> = asteroids.iter().collect();
     rich.sort_by_key(|(.., deposit)| std::cmp::Reverse(deposit.reserve * deposit.kind.credits()));
-    for (asteroid, position, rotation, shape, _) in rich.into_iter().take(config.count) {
+    for (asteroid, position, rotation, section, _) in rich.into_iter().take(config.count) {
         let direction = Vec2::from_angle(rng.random_range(0.0..TAU));
         spawn_sentry(
             &mut commands,
@@ -276,31 +271,30 @@ pub(crate) fn place_sentries(
             asteroid,
             position.0,
             Rot2::from(*rotation),
-            &shape.vertices,
+            section,
             direction,
         );
     }
 }
 
-/// Where a ray from the origin along `direction` leaves a convex, counter-clockwise
-/// outline around the origin, and the outward normal there.
-fn surface_towards(outline: &[Vec2], direction: Vec2) -> Option<(Vec2, Vec2)> {
-    (0..outline.len()).find_map(|i| {
-        let start = outline[i];
-        let edge = outline[(i + 1) % outline.len()] - start;
-        let denominator = direction.perp_dot(edge);
-        if denominator.abs() < 1e-6 {
-            return None;
-        }
-        let along_ray = start.perp_dot(edge) / denominator;
-        let along_edge = start.perp_dot(direction) / denominator;
-        ((0.0..=1.0).contains(&along_edge) && along_ray > 0.0).then(|| {
-            (
-                direction * along_ray,
-                Vec2::new(edge.y, -edge.x).normalize(),
-            )
+/// Where a ray from the origin along `direction` last leaves the rock, and the outward
+/// normal there.
+fn surface_towards(rock: &CrossSection, direction: Vec2) -> Option<(Vec2, Vec2)> {
+    let farthest = rock
+        .surface()
+        .iter()
+        .filter_map(|&[start, end]| {
+            let edge = end - start;
+            let denominator = direction.perp_dot(edge);
+            if denominator.abs() < 1e-6 {
+                return None;
+            }
+            let along_ray = start.perp_dot(edge) / denominator;
+            let along_edge = start.perp_dot(direction) / denominator;
+            ((0.0..=1.0).contains(&along_edge) && along_ray > 0.0).then_some(along_ray)
         })
-    })
+        .max_by(f32::total_cmp)?;
+    rock.nearest_surface(direction * farthest)
 }
 
 /// Angle (rad) of `world_direction` from a sentry's `+Y`.
@@ -556,7 +550,7 @@ fn shoot_down_sentries(mut destroyed: MessageReader<Destroyed>, mut sentries: Qu
 fn release_sentries(
     config: Res<SentryConfig>,
     mut sentries: Query<(&mut Sentry, Option<&WeldJoint>)>,
-    asteroids: Query<&AsteroidShape, With<Asteroid>>,
+    asteroids: Query<&CrossSection, With<Asteroid>>,
     joints: Query<&JointForces>,
 ) {
     for (mut sentry, joint) in &mut sentries {
@@ -569,7 +563,7 @@ fn release_sentries(
         mount.strain_ticks = if strained { mount.strain_ticks + 1 } else { 0 };
         let held = asteroids
             .get(mount.weld.asteroid)
-            .is_ok_and(|shape| mount.weld.is_held_by(&shape.vertices, config.half_size.y));
+            .is_ok_and(|rock| mount.weld.is_held_by(rock, config.half_size.y));
         if mount.strain_ticks >= config.break_ticks || !held {
             *sentry = Sentry::Dead;
         }
@@ -603,7 +597,7 @@ mod tests {
             Vec2::new(1.0, 1.0),
             Vec2::new(-1.0, 1.0),
         ];
-        let (point, normal) = surface_towards(&square, Vec2::X).unwrap();
+        let (point, normal) = surface_towards(&CrossSection::convex(&square), Vec2::X).unwrap();
         assert!(
             point.distance(Vec2::X) < 1e-5 && normal.distance(Vec2::X) < 1e-5,
             "{point} {normal}"

@@ -28,7 +28,7 @@ use super::{
 };
 use crate::SimTick;
 use crate::arena::ArenaConfig;
-use crate::asteroid::{Asteroid, AsteroidShape};
+use crate::asteroid::Asteroid;
 use crate::canister::{Canister, CanisterConfig};
 use crate::canister_mount::CanisterMounts;
 use crate::clamp::Clamp;
@@ -56,6 +56,7 @@ use crate::seeker::Seeker;
 use crate::sentry::SentryConfig;
 use crate::ship::{Ship, ShipInactive};
 use crate::ship_stats::{ModuleConfig, ShipOutput, ShipStats};
+use crate::slice::CrossSection;
 use crate::transport::{Transport, TransportConfig};
 use crate::weapon::{HitSurface, WeaponConfigs, WeaponKind, Weapons};
 
@@ -123,7 +124,7 @@ pub(crate) struct GoalWorld<'w, 's> {
             &'static Position,
             &'static CrystalDeposit,
             &'static Rotation,
-            &'static AsteroidShape,
+            &'static CrossSection,
         ),
         With<Asteroid>,
     >,
@@ -221,9 +222,9 @@ impl Situation<'_> {
         world
             .asteroids
             .get(rock)
-            .is_ok_and(|(_, position, _, rotation, shape)| {
+            .is_ok_and(|(_, position, _, rotation, section)| {
                 safe_surface(
-                    shape,
+                    section,
                     Isometry2d::new(position.0, Rot2::from(*rotation)),
                     self.here,
                     self.sentries,

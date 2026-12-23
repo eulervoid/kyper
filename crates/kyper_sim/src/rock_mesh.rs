@@ -7,17 +7,13 @@
 //! ([`crate::slice`]). Server and clients build it from the replicated
 //! [`AsteroidShape`], so they derive the same slices.
 
-use std::f32::consts::{FRAC_PI_2, TAU};
-
-use ::noise::{Fbm, MultiFractal, NoiseFn, Perlin};
 use bevy::prelude::*;
 use parry3d::query::SplitResult;
 use parry3d::shape::{TriMesh, TriMeshFlags};
-use rand::{RngExt, SeedableRng};
-use rand_chacha::ChaCha8Rng;
 
-use crate::asteroid::{AsteroidShape, AsteroidSource, Cut, procedural_outline};
+use crate::asteroid::{AsteroidShape, AsteroidSource, Cut};
 use crate::asteroid_model::AsteroidModels;
+use crate::procedural_rock::procedural_rock;
 use crate::slice::{CrossSection, ShadowCaster};
 
 /// Distance below which a vertex counts as lying on a cut plane (m).
@@ -156,7 +152,11 @@ impl RockMesh {
 /// The uncut asteroid as a closed, outward-facing triangle mesh in source space.
 fn source_trimesh(source: &AsteroidSource, models: &AsteroidModels) -> Option<TriMesh> {
     let (positions, triangles) = match *source {
-        AsteroidSource::Procedural { seed, radius } => procedural_rock(seed, radius),
+        AsteroidSource::Procedural {
+            family,
+            seed,
+            radius,
+        } => procedural_rock(family, seed, radius),
         AsteroidSource::Model { model, scale } => {
             let model = models.get(model)?;
             (
@@ -191,219 +191,12 @@ fn carve(mut mesh: TriMesh, cuts: &[Cut]) -> Option<TriMesh> {
     Some(mesh)
 }
 
-/// About how long (m) the edges of a procedural rock's triangles are: the icosahedron it
-/// starts from is subdivided more the bigger the rock, so facets have straighter edges on
-/// big rocks and small rocks stay cheap. Up to `ROCK_MAX_SUBDIVISIONS`.
-const ROCK_EDGE_LENGTH: f32 = 0.8;
-/// 10 (n + 1)² + 2 vertices, so about 1500 on the biggest rocks: their chips stay below
-/// a millisecond to carve.
-const ROCK_MAX_SUBDIVISIONS: usize = 11;
-/// Latitude band (sine of the angle) around the equator that forms the rock's side: its
-/// vertices sit on the outline, so the silhouette is the outline.
-const ROCK_SIDE_BAND: f32 = 0.2;
-
-/// A rock over the procedural outline: an icosphere stretched to the outline sideways and
-/// to the rock's height vertically, swollen by a few broad lumps and sliced by facets. A
-/// band around its equator lies on the outline, with a vertex on each corner, so seen from
-/// above its silhouette is the outline; the lumps and facets above and below only ever
-/// dent inwards.
-///
-/// The star sits only 7° above the plane, so every bump on a rock's top throws a shadow
-/// several times its height: the shape keeps to a few broad swells and flat facets, and
-/// the client draws the finer detail, which throws none.
-fn procedural_rock(seed: u64, radius: f32) -> (Vec<Vec3>, Vec<[u32; 3]>) {
-    let outline = procedural_outline(seed, radius);
-    let half_height = AsteroidShape::procedural_height(radius) * 0.5;
-    let lumps = Fbm::<Perlin>::new(seed as u32).set_octaves(2);
-    let mut rng = ChaCha8Rng::seed_from_u64(seed ^ FACET_SEED);
-    let facets = [
-        Facet::cap(&mut rng, radius, half_height),
-        Facet::cap(&mut rng, radius, half_height),
-    ];
-    let blend = FACET_BLEND * half_height;
-    // An icosahedron's edge spans about 1.1 radians, split into `subdivisions + 1`.
-    let subdivisions =
-        ((1.1 * radius / ROCK_EDGE_LENGTH).ceil() as usize).clamp(4, ROCK_MAX_SUBDIVISIONS + 1) - 1;
-    let (directions, triangles) = unit_icosphere(subdivisions);
-
-    let mut positions: Vec<Vec3> = directions
-        .iter()
-        .map(|&direction| {
-            let across = direction.truncate();
-            let latitude = direction.z.abs();
-            // Full width throughout the side band, then narrowing like a sphere from its
-            // equator, so the side turns into the top without a ledge.
-            let band_angle = ROCK_SIDE_BAND.asin();
-            let angle_above_band =
-                (latitude.asin() - band_angle).max(0.0) / (FRAC_PI_2 - band_angle) * FRAC_PI_2;
-            let width = angle_above_band.cos();
-            // Lumps and facets fade in away from the side band, which stays on the outline.
-            let lumpiness = smoothstep(ROCK_SIDE_BAND, ROCK_SIDE_BAND + 0.35, latitude);
-            let lump = lumps.get((direction * 0.9).as_dvec3().to_array()) as f32;
-            let dent = 1.0 - 0.12 * lumpiness * (lump * 0.5 + 0.5);
-            let xy = match Dir2::new(across) {
-                Ok(heading) => *heading * outline_reach(&outline, heading) * width * dent,
-                Err(_) => Vec2::ZERO,
-            };
-            let swollen = latitude * half_height * (1.0 + 0.35 * lumpiness * lump);
-            let cap = &facets[usize::from(direction.z < 0.0)];
-            let faceted = smooth_min(
-                cap.height_at(xy, radius, half_height, blend),
-                swollen,
-                blend,
-            );
-            let height =
-                (swollen + (faceted - swollen) * lumpiness).max(latitude * half_height * 0.45);
-            xy.extend(height.copysign(direction.z))
-        })
-        .collect();
-
-    // The vertex on the side band nearest each corner moves onto it, so the silhouette's
-    // corners are sharp instead of cut off between two vertices.
-    let on_side: Vec<usize> = (0..directions.len())
-        .filter(|&index| directions[index].z.abs() <= ROCK_SIDE_BAND)
-        .collect();
-    for &corner in &outline {
-        let nearest = on_side.iter().copied().max_by(|&a, &b| {
-            let alignment = |index: usize| {
-                directions[index]
-                    .truncate()
-                    .normalize_or_zero()
-                    .dot(corner.normalize_or_zero())
-            };
-            alignment(a).total_cmp(&alignment(b))
-        });
-        if let Some(index) = nearest {
-            positions[index] = corner.extend(positions[index].z);
-        }
-    }
-    (positions, triangles)
-}
-
-/// Salts a rock's seed for its facets, so they don't follow its outline's random numbers.
-const FACET_SEED: u64 = 0x5eed_fac7;
-
-/// How far (as a share of the half height) facets round off into each other and into the
-/// cap: their meeting edges are broad bends rather than creases.
-const FACET_BLEND: f32 = 0.35;
-/// How much a facet bows out, as a share of the half height at the rock's radius: enough
-/// that its shading varies across it (a dead flat face in shadow reads as flat shading),
-/// too little to throw shadows of its own.
-const FACET_BOW: f32 = 0.25;
-
-/// Faces cut into a rock's top or bottom, like the cleavage faces of a broken stone:
-/// gently bowed planes whose heights the cap may not rise above.
-struct Facet {
-    planes: Vec<FacetPlane>,
-}
-
-/// A plane over the rock's top: `level` high over its middle, falling by `slope` per
-/// metre (a gradient in the plane).
-struct FacetPlane {
-    level: f32,
-    slope: Vec2,
-}
-
-impl Facet {
-    /// Four to seven tilted faces around the cap, each falling towards one side, and
-    /// sometimes a flat table over the middle.
-    fn cap(rng: &mut ChaCha8Rng, radius: f32, half_height: f32) -> Self {
-        let count = rng.random_range(4..=7);
-        let turn = rng.random_range(0.0..TAU);
-        let mut planes: Vec<FacetPlane> = (0..count)
-            .map(|index| {
-                let angle =
-                    turn + (index as f32 + rng.random_range(-0.3..0.3)) / count as f32 * TAU;
-                // Through the cap's middle at `level`, down to `edge` of the height at
-                // 0.9 of the radius on its side.
-                let level = half_height * rng.random_range(0.85..1.1);
-                let edge = half_height * rng.random_range(-0.1..0.5);
-                FacetPlane {
-                    level,
-                    slope: Vec2::from_angle(angle) * (level - edge) / (0.9 * radius),
-                }
-            })
-            .collect();
-        if rng.random_bool(0.5) {
-            planes.push(FacetPlane {
-                level: half_height * rng.random_range(0.7..0.9),
-                slope: Vec2::from_angle(rng.random_range(0.0..TAU)) * 0.04,
-            });
-        }
-        Self { planes }
-    }
-
-    /// The highest the cap may rise over `xy`, the planes blended into each other over
-    /// about `blend`.
-    fn height_at(&self, xy: Vec2, radius: f32, half_height: f32, blend: f32) -> f32 {
-        let bow = FACET_BOW * half_height * xy.length_squared() / (radius * radius);
-        self.planes
-            .iter()
-            .map(|plane| plane.level - plane.slope.dot(xy) - bow)
-            .fold(f32::INFINITY, |lowest, height| {
-                smooth_min(lowest, height, blend)
-            })
-    }
-}
-
-/// Vertices on the unit sphere, poles on ±Z, and outward-facing triangles of a subdivided
-/// icosahedron (the same one as Bevy's `Sphere::mesh().ico()`).
-fn unit_icosphere(subdivisions: usize) -> (Vec<Vec3>, Vec<[u32; 3]>) {
-    let sphere = hexasphere::shapes::IcoSphere::new(subdivisions, |_| ());
-    // Hexasphere's poles are on ±Y; turning a quarter about X puts them on ±Z and keeps
-    // the winding.
-    let directions = sphere
-        .raw_points()
-        .iter()
-        .map(|point| Vec3::new(point.x, -point.z, point.y).normalize())
-        .collect();
-    let mut indices = Vec::with_capacity(sphere.indices_per_main_triangle() * 20);
-    for main_triangle in 0..20 {
-        sphere.get_indices(main_triangle, &mut indices);
-    }
-    let triangles = indices.as_chunks::<3>().0.to_vec();
-    (directions, triangles)
-}
-
-/// Distance from the origin to the convex `outline` (which contains it) along `heading`.
-fn outline_reach(outline: &[Vec2], heading: Dir2) -> f32 {
-    (0..outline.len())
-        .filter_map(|i| {
-            let (a, b) = (outline[i], outline[(i + 1) % outline.len()]);
-            let edge = b - a;
-            let denominator = heading.perp_dot(edge);
-            if denominator.abs() < 1e-9 {
-                return None;
-            }
-            // Solve heading * reach = a + edge * along.
-            let reach = a.perp_dot(edge) / denominator;
-            let along = a.perp_dot(*heading) / denominator;
-            (reach > 0.0 && (-1e-4..=1.0 + 1e-4).contains(&along)).then_some(reach)
-        })
-        .min_by(f32::total_cmp)
-        .unwrap_or(0.0)
-}
-
-/// The lower of `a` and `b`, rounded off where they are within `blend` of each other (the
-/// polynomial smooth minimum); never above either.
-fn smooth_min(a: f32, b: f32, blend: f32) -> f32 {
-    if blend <= 0.0 || !a.is_finite() || !b.is_finite() {
-        return a.min(b);
-    }
-    let overlap = (blend - (a - b).abs()).max(0.0) / blend;
-    a.min(b) - overlap * overlap * blend * 0.25
-}
-
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::asteroid::AsteroidFieldConfig;
     use crate::geometry::{convex_hull, polygon_area};
+    use crate::procedural_rock::{RockFamily, RockPlan};
 
     fn volume(mesh: &TriMesh) -> f32 {
         let vertices = mesh.vertices();
@@ -420,36 +213,108 @@ pub(crate) mod tests {
         polygon_area(&convex_hull(&points))
     }
 
+    /// Every family, at the sizes of the field: closed, outward facing, and seen from above
+    /// (as at the plane) exactly its outline, bays and all.
     #[test]
-    fn procedural_rock_is_closed_and_outward_facing() {
-        let (positions, triangles) = procedural_rock(3, 4.0);
-        let mesh = TriMesh::with_flags(
-            positions,
-            triangles,
-            TriMeshFlags::HALF_EDGE_TOPOLOGY | TriMeshFlags::ORIENTED,
-        )
-        .unwrap();
-        assert!(
-            volume(&mesh) > 0.0,
-            "positive volume means outward-facing triangles"
-        );
-        let outline_area = polygon_area(&procedural_outline(3, 4.0));
-        assert!(
-            (footprint_area(&mesh) - outline_area).abs() < 1e-3,
-            "silhouette matches the sim outline"
-        );
+    fn every_family_is_a_closed_mesh_over_its_outline() {
+        for family in RockFamily::ALL {
+            for seed in 0..25 {
+                for radius in [0.6, 2.0, 5.0, 12.0] {
+                    let name = format!("{family:?} {seed} of radius {radius}");
+                    let (positions, triangles) = procedural_rock(family, seed, radius);
+                    assert!(positions.len() <= 1500, "{name}: {}", positions.len());
+                    let plan = RockPlan::new(family, seed, radius);
+                    // The parts of every triangle seen from above, bottom and top, add up
+                    // to twice the outline only if none sticks out or folds over.
+                    let seen: f32 = triangles
+                        .iter()
+                        .map(|&[a, b, c]| {
+                            let corner = |index: u32| positions[index as usize].truncate();
+                            (corner(b) - corner(a))
+                                .perp_dot(corner(c) - corner(a))
+                                .abs()
+                                * 0.5
+                        })
+                        .sum();
+                    let outline_area = polygon_area(&plan.outline);
+                    assert!(
+                        (seen - 2.0 * outline_area).abs() < 0.06 * outline_area,
+                        "{name}: seen {seen}, outline {outline_area}"
+                    );
+                    let section = CrossSection::of_mesh(&positions, &triangles).unwrap();
+                    assert!(
+                        (section.area() - outline_area).abs() < 0.04 * outline_area,
+                        "{name}: section {}, outline {outline_area}",
+                        section.area()
+                    );
+                    let mesh = TriMesh::with_flags(
+                        positions,
+                        triangles,
+                        TriMeshFlags::HALF_EDGE_TOPOLOGY | TriMeshFlags::ORIENTED,
+                    )
+                    .unwrap_or_else(|error| panic!("{name}: {error}"));
+                    assert!(volume(&mesh) > 0.0, "{name}: faces outwards");
+                }
+            }
+        }
+    }
+
+    /// The bays open outwards all the way: from the heart of the rock every corner is in
+    /// straight view, so nothing that flew in gets hooked.
+    #[test]
+    fn only_twins_and_bitten_rocks_are_concave() {
+        for family in RockFamily::ALL {
+            for seed in 0..25 {
+                let outline = RockPlan::new(family, seed, 5.0).outline;
+                let filled = polygon_area(&convex_hull(&outline));
+                let bays = 1.0 - polygon_area(&outline) / filled;
+                match family {
+                    RockFamily::Twin | RockFamily::Bitten => {
+                        assert!(bays > 0.07, "{family:?} {seed}: {bays}")
+                    }
+                    RockFamily::Boulder
+                    | RockFamily::Splinter
+                    | RockFamily::Slab
+                    | RockFamily::Block => assert!(bays < 1e-3, "{family:?} {seed}: {bays}"),
+                }
+            }
+        }
+    }
+
+    /// Shot at from all round, every family wears down to a rock in one piece whose mesh
+    /// matches its outline.
+    #[test]
+    fn every_family_wears_down_in_one_piece() {
+        let models = AsteroidModels::default();
+        for family in RockFamily::ALL {
+            for seed in 0..4 {
+                let whole = AsteroidShape::procedural(family, seed, 12.0);
+                let shape = worn_rock_of(family, seed, 60);
+                assert!(shape.area() < 0.95 * whole.area(), "{family:?} {seed}");
+                assert!(shape.cuts.len() < 40, "{family:?}: {}", shape.cuts.len());
+                let mesh = RockMesh::new(&shape, &models, None).unwrap();
+                let section = mesh.cross_section().unwrap();
+                assert_eq!(section.island_hulls().len(), 1, "{family:?} {seed}");
+                let footprint: Vec<Vec2> = mesh.vertices().iter().map(|v| v.truncate()).collect();
+                let hull = polygon_area(&convex_hull(&footprint));
+                assert!(
+                    (hull - shape.area()).abs() < 0.02 * shape.area(),
+                    "{family:?} {seed}: mesh {hull}, outline {}",
+                    shape.area()
+                );
+            }
+        }
     }
 
     #[test]
     fn repeated_cuts_stay_closed_and_match_the_sim_outline() {
         let models = AsteroidModels::default();
-        let shape = AsteroidShape::procedural(11, 5.0);
-        let (first, _) = shape
-            .cut(Vec2::new(0.3, 0.0), Vec2::new(1.0, 0.4).normalize())
-            .unwrap();
-        let (second, _) = first
-            .cut(Vec2::new(0.0, 0.5), Vec2::new(-0.3, 1.0).normalize())
-            .unwrap();
+        let shape = AsteroidShape::procedural(RockFamily::Boulder, 11, 5.0);
+        let cut = |shape: &AsteroidShape, point, normal| {
+            shape.cut(&models, point, normal).swap_remove(0).shape
+        };
+        let first = cut(&shape, Vec2::new(0.3, 0.0), Vec2::new(1.0, 0.4));
+        let second = cut(&first, Vec2::new(0.0, 0.5), Vec2::new(-0.3, 1.0));
 
         let source = source_trimesh(&second.source, &models).unwrap();
         let source_volume = volume(&source);
@@ -470,10 +335,14 @@ pub(crate) mod tests {
 
     #[test]
     fn thin_fragment_mesh_is_squashed_to_its_height() {
-        let shape = AsteroidShape::procedural(11, 6.0);
+        let shape = AsteroidShape::procedural(RockFamily::Boulder, 11, 6.0);
         let edge = shape.vertices.iter().map(|v| v.x).fold(f32::MIN, f32::max);
-        let (sliver, _) = shape.cut(Vec2::new(edge - 0.8, 0.0), Vec2::X).unwrap();
-        let mesh = RockMesh::new(&sliver, &AsteroidModels::default(), None).unwrap();
+        let models = AsteroidModels::default();
+        let sliver = shape
+            .cut(&models, Vec2::new(edge - 0.8, 0.0), Vec2::X)
+            .swap_remove(0)
+            .shape;
+        let mesh = RockMesh::new(&sliver, &models, None).unwrap();
         let top = mesh.vertices().iter().map(|p| p.z).fold(f32::MIN, f32::max);
         assert!(
             top <= sliver.height * 0.5 * 1.3,
@@ -485,15 +354,20 @@ pub(crate) mod tests {
 
     /// A big rock chipped all around, the way gun hits wear it down.
     pub(crate) fn worn_rock(hits: usize) -> AsteroidShape {
+        worn_rock_of(RockFamily::Boulder, 5, hits)
+    }
+
+    fn worn_rock_of(family: RockFamily, seed: u64, hits: usize) -> AsteroidShape {
+        let models = AsteroidModels::default();
         let config = AsteroidFieldConfig::default();
-        let mut shape = AsteroidShape::procedural(5, 12.0);
+        let mut shape = AsteroidShape::procedural(family, seed, 12.0);
         for hit in 0..hits {
             let direction = Vec2::from_angle(hit as f32 * 2.4);
             let damage = if hit % 5 == 0 { 120.0 } else { 10.0 };
             let Some((point, normal)) = config.chip_line(&shape, direction * 20.0, damage) else {
                 continue;
             };
-            if let Some(chipped) = shape.chip(point, normal) {
+            if let Some(chipped) = shape.chip(&models, point, normal) {
                 shape = chipped.rest;
             }
         }
@@ -528,24 +402,45 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "timing, run by hand"]
     fn rebuild_cost_with_many_chips() {
+        for family in RockFamily::ALL {
+            println!("{family:?}");
+            rebuild_cost(family);
+        }
+    }
+
+    fn rebuild_cost(family: RockFamily) {
         let models = AsteroidModels::default();
+        let config = AsteroidFieldConfig::default();
         for hits in [0, 20, 80, 200] {
-            let shape = worn_rock(hits);
+            let shape = worn_rock_of(family, 5, hits);
             let runs = 20;
             let start = std::time::Instant::now();
             for _ in 0..runs {
                 std::hint::black_box(RockMesh::new(&shape, &models, None));
             }
             let scratch = start.elapsed() / runs;
-            let previous =
-                RockMesh::new(&worn_rock(hits.saturating_sub(1)), &models, None).unwrap();
+            let previous = RockMesh::new(
+                &worn_rock_of(family, 5, hits.saturating_sub(1)),
+                &models,
+                None,
+            )
+            .unwrap();
             let start = std::time::Instant::now();
             for _ in 0..runs {
                 std::hint::black_box(RockMesh::new(&shape, &models, Some(&previous)));
             }
             let incremental = start.elapsed() / runs;
+            let hit = Vec2::X * 20.0;
+            let start = std::time::Instant::now();
+            for _ in 0..runs {
+                if let Some((point, normal)) = config.chip_line(&shape, hit, 10.0) {
+                    std::hint::black_box(shape.chip(&models, point, normal));
+                }
+            }
+            let cutting = start.elapsed() / runs;
             println!(
-                "{hits} hits: {} cuts, {} outline vertices, {scratch:?} from scratch, {incremental:?} for the last chip",
+                "{hits} hits: {} source vertices, {} cuts, {} outline vertices, {scratch:?} from scratch, {incremental:?} for the last chip, {cutting:?} to work out a chip",
+                procedural_rock(family, 5, 12.0).0.len(),
                 shape.cuts.len(),
                 shape.vertices.len()
             );
@@ -564,7 +459,10 @@ pub(crate) mod tests {
         let models = bundled_models();
         let id = models.ids().next().expect("a bundled model");
         let shape = AsteroidShape::model(id, models.get(id).unwrap(), 6.0);
-        let (fragment, _) = shape.cut(Vec2::new(0.5, 0.0), Vec2::X).unwrap();
+        let fragment = shape
+            .cut(&models, Vec2::new(0.5, 0.0), Vec2::X)
+            .swap_remove(0)
+            .shape;
 
         let source = source_trimesh(&fragment.source, &models).unwrap();
         let source_volume = volume(&source);

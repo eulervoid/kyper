@@ -88,14 +88,15 @@ const NO_CRYSTALS: &str = "NO CRYSTALS LEFT IN THIS ROCK: FIND ONE THAT GLOWS";
 fn explain_refused_clamps(
     mut presses: MessageReader<DrillPressed>,
     mut notices: MessageWriter<HudNotice>,
+    config: Res<ClampConfig>,
     rocks: ClampRocks,
-    ships: Query<(&TractorBeam, &Clamp), Without<ShipInactive>>,
+    ships: Query<(&TractorBeam, &Clamp, &ShipStats), Without<ShipInactive>>,
 ) {
     for press in presses.read() {
-        let Ok((beam, clamp)) = ships.get(press.ship) else {
+        let Ok((beam, clamp, stats)) = ships.get(press.ship) else {
             continue;
         };
-        if *clamp != Clamp::Open || clamp_spot(&rocks, beam).is_some() {
+        if *clamp != Clamp::Open || clamp_spot(&config, &rocks, beam, stats).is_some() {
             continue;
         }
         notices.write(HudNotice {
@@ -508,14 +509,20 @@ fn shoulder(stats: &ShipStats, side: f32) -> Vec2 {
 }
 
 /// Where a clamp arm on `side` grips, in the ship's frame: on the face of the rock with this
-/// `outline` that `weld` holds the ship to. `surface` is how far ahead the rock's face is at
+/// cross-section that `weld` holds the ship to. `surface` is how far ahead the rock's face is at
 /// the ship's middle: without a rock to feel for, the arm grips there.
-fn clamp_grip(rock: Option<(&[Vec2], &Weld)>, side: f32, surface: f32) -> Vec2 {
-    let face = rock.and_then(|(outline, weld)| {
+fn clamp_grip(rock: Option<(&CrossSection, &Weld)>, side: f32, surface: f32) -> Vec2 {
+    let face = rock.and_then(|(section, weld)| {
         let turn = Rot2::radians(weld.angle);
         CLAMP_GRIP_SPREADS.into_iter().find_map(|spread| {
             let abreast = Vec2::X * side * spread;
-            let ahead = distance_to_outline(outline, weld.anchor + turn * abreast, turn * Vec2::Y)?;
+            let ahead = section
+                .parts()
+                .iter()
+                .filter_map(|part| {
+                    distance_to_outline(part, weld.anchor + turn * abreast, turn * Vec2::Y)
+                })
+                .min_by(f32::total_cmp)?;
             (ahead < surface + CLAMP_GRIP_REACH).then_some(abreast + Vec2::Y * ahead)
         })
     });
@@ -624,7 +631,7 @@ fn run_ship_drills(
         &GlobalTransform,
         Option<&Propagate<RenderLayers>>,
     )>,
-    rocks: Query<&AsteroidShape>,
+    rocks: Query<&CrossSection, With<Asteroid>>,
     mut parts: ParamSet<(
         Query<(&ChildOf, &mut Transform, &mut Visibility), With<ShipDrillBit>>,
         Query<(&ChildOf, &mut Transform, &mut Visibility), With<ShipDrillBoom>>,
@@ -686,7 +693,7 @@ fn run_ship_drills(
         // The arms: out from under the hull, wide open, then closing on the rock's face.
         let rock = clamp
             .weld()
-            .and_then(|weld| Some((rocks.get(weld.asteroid).ok()?.vertices.as_slice(), weld)));
+            .and_then(|weld| Some((rocks.get(weld.asteroid).ok()?, weld)));
         for (child_of, part, mut transform, mut visibility) in &mut parts.p2() {
             if child_of.parent() != ship {
                 continue;
@@ -746,7 +753,7 @@ mod tests {
             angle: 0.0,
         };
         for side in [-1.0, 1.0] {
-            let grip = clamp_grip(Some((&outline, &weld)), side, 2.0);
+            let grip = clamp_grip(Some((&CrossSection::convex(&outline), &weld)), side, 2.0);
             let face = 2.0 + 0.3 * grip.x;
             assert!((grip.y - face - CLAMP_GRIP_DEPTH).abs() < 1e-4, "{grip}");
 

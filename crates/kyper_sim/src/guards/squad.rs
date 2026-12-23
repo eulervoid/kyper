@@ -483,7 +483,7 @@ fn ship_escape(
 ) -> Dir2 {
     let cover = rocks
         .iter()
-        .filter(|(_, shape)| bounding_radius(shape) >= ai_config.cover_radius)
+        .filter(|(_, shape)| shape.reach() >= ai_config.cover_radius)
         .map(|(position, _)| position.0)
         .filter(|rock| rock.distance(target) <= config.cover_range)
         .min_by(|a, b| a.distance(target).total_cmp(&b.distance(target)));
@@ -611,14 +611,6 @@ fn flank_angle(
         .into_iter()
         .find(|&angle| clear(angle))
         .unwrap_or(candidates[0])
-}
-
-fn bounding_radius(shape: &AsteroidShape) -> f32 {
-    shape
-        .vertices
-        .iter()
-        .map(|vertex| vertex.length())
-        .fold(0.0, f32::max)
 }
 
 impl GuardOrder {

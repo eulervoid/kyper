@@ -198,7 +198,10 @@ mod tests {
         let models = AsteroidModels::load_dir(&dir);
         let id = models.ids().next().expect("a bundled model");
         let shape = AsteroidShape::model(id, models.get(id).unwrap(), 6.0);
-        let (fragment, _) = shape.cut(Vec2::new(0.5, 0.0), Vec2::X).unwrap();
+        let fragment = shape
+            .cut(&models, Vec2::new(0.5, 0.0), Vec2::X)
+            .swap_remove(0)
+            .shape;
         let rock = RockMesh::new(&fragment, &models, None).unwrap();
         let mesh = render_mesh(&rock, &fragment.source);
         assert_eq!(mesh.count_vertices(), rock.triangles().len() * 3);
@@ -231,13 +234,14 @@ mod tests {
 
     #[test]
     fn fragments_keep_their_look_and_rocks_differ() {
-        let shape = AsteroidShape::procedural(3, 6.0);
+        let shape = AsteroidShape::procedural(RockFamily::Boulder, 3, 6.0);
         for side in [Vec2::X, Vec2::NEG_X] {
-            let (fragment, _) = shape.cut(Vec2::ZERO, side).unwrap();
-            assert_eq!(look(&fragment), look(&shape));
+            for fragment in shape.cut(&AsteroidModels::default(), Vec2::ZERO, side) {
+                assert_eq!(look(&fragment.shape), look(&shape));
+            }
         }
         let stones: std::collections::HashSet<u32> = (0..40)
-            .map(|seed| look(&AsteroidShape::procedural(seed, 3.0)).0 % 8)
+            .map(|seed| look(&AsteroidShape::procedural(RockFamily::Boulder, seed, 3.0)).0 % 8)
             .collect();
         assert_eq!(stones.len(), Stone::ALL.len(), "every kind turns up");
     }

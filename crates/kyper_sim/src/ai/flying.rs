@@ -18,7 +18,7 @@ use super::sentries::KnownSentry;
 use super::steering::{Airspace, Craft, FlightCourse};
 use super::{AiConfig, AiGoal, AiPilot, AmbushApproach, OwnRig};
 use crate::arena::ArenaConfig;
-use crate::asteroid::{Asteroid, AsteroidShape};
+use crate::asteroid::Asteroid;
 use crate::beam::{BeamConfig, TractorBeam};
 use crate::canister::Canister;
 use crate::canister_mount::CanisterMounts;
@@ -26,7 +26,6 @@ use crate::clamp::Clamp;
 use crate::crystal::CrystalDeposit;
 use crate::drill::Drill;
 use crate::extraction_zone::ExtractionZone;
-use crate::geometry::nearest_surface;
 use crate::grappler::Grappler;
 use crate::health::{Health, Shield};
 use crate::hold::{Hold, HoldConfig};
@@ -40,6 +39,7 @@ use crate::salvage::{Derelict, HatchContents, SpotState};
 use crate::sentry::SentryConfig;
 use crate::ship::{Ship, ShipInactive, Turret};
 use crate::ship_stats::{ModuleConfig, ShipOutput, ShipStats};
+use crate::slice::CrossSection;
 use crate::transport::{Transport, TransportConfig, TransportState};
 use crate::weapon::{Projectile, WeaponConfigs, WeaponKind, Weapons};
 use crate::{SimTick, TICK_HZ};
@@ -79,8 +79,8 @@ pub(super) struct FlightWorld<'w, 's> {
     asteroids: Query<
         'w,
         's,
-        (&'static Position, &'static Rotation, &'static AsteroidShape),
-        With<CrystalDeposit>,
+        (&'static Position, &'static Rotation, &'static CrossSection),
+        (With<Asteroid>, With<CrystalDeposit>),
     >,
     derelicts: Query<
         'w,
@@ -1386,9 +1386,9 @@ fn nearest_safe_surface(
     rock: Entity,
     sentries: &[KnownSentry],
 ) -> Option<RockSurface> {
-    let (position, rotation, shape) = world.asteroids.get(rock).ok()?;
+    let (position, rotation, section) = world.asteroids.get(rock).ok()?;
     safe_surface(
-        shape,
+        section,
         Isometry2d::new(position.0, Rot2::from(*rotation)),
         here,
         sentries,
@@ -1400,9 +1400,9 @@ fn nearest_safe_surface(
 
 /// The surface of `rock` nearest to `local_point` (in its frame).
 fn surface_near(world: &FlightWorld, rock: Entity, local_point: Vec2) -> Option<RockSurface> {
-    let (position, rotation, shape) = world.asteroids.get(rock).ok()?;
+    let (position, rotation, section) = world.asteroids.get(rock).ok()?;
     let pose = Isometry2d::new(position.0, Rot2::from(*rotation));
-    RockSurface::nearest(shape, pose, local_point)
+    RockSurface::nearest(section, pose, local_point)
 }
 
 fn is_safe(surface: &RockSurface, world: &FlightWorld, sentries: &[KnownSentry]) -> bool {
@@ -1435,8 +1435,8 @@ pub(super) struct RockSurface {
 
 impl RockSurface {
     /// The surface of the rock at `rock` nearest to `local_point` (in its frame).
-    fn nearest(shape: &AsteroidShape, rock: Isometry2d, local_point: Vec2) -> Option<Self> {
-        let (point, normal) = nearest_surface(&shape.vertices, local_point)?;
+    fn nearest(section: &CrossSection, rock: Isometry2d, local_point: Vec2) -> Option<Self> {
+        let (point, normal) = section.nearest_surface(local_point)?;
         Some(Self {
             point: rock * point,
             normal: rock.rotation * normal,
@@ -1463,10 +1463,10 @@ impl RockSurface {
     }
 }
 
-/// The surface of a rock nearest to `here` where no sentry the pilot knows of covers it
-/// while it mines there.
+/// The surface of a rock nearest to `here` where a ship has room to mine, out of a tight
+/// bay, and no sentry the pilot knows of covers it while it does.
 pub(super) fn safe_surface(
-    shape: &AsteroidShape,
+    section: &CrossSection,
     rock: Isometry2d,
     here: Vec2,
     sentries: &[KnownSentry],
@@ -1476,19 +1476,31 @@ pub(super) fn safe_surface(
 ) -> Option<RockSurface> {
     /// How far apart (m) the points round the rock are that it tries, if the nearest won't do.
     const SPACING: f32 = 2.0;
-    let is_safe = |surface: &RockSurface| surface.is_safe(sentries, config, sentry_config, tick);
-    let nearest = RockSurface::nearest(shape, rock, rock.inverse() * here)?;
+    /// How much of the way out to its station has to be clear all round it there.
+    const ROOM: f32 = 0.8;
+    let is_safe = |surface: &RockSurface| {
+        let station = rock.inverse() * surface.off(config.mining_standoff);
+        section.distance(station) >= config.mining_standoff * ROOM
+            && surface.is_safe(sentries, config, sentry_config, tick)
+    };
+    let nearest = RockSurface::nearest(section, rock, rock.inverse() * here)?;
     if is_safe(&nearest) {
         return Some(nearest);
     }
-    let outline = &shape.vertices;
-    (0..outline.len())
-        .flat_map(|index| {
-            let (start, end) = (outline[index], outline[(index + 1) % outline.len()]);
-            let steps = (start.distance(end) / SPACING).ceil().max(1.0) as u32;
-            (0..steps).map(move |step| start.lerp(end, (step as f32 + 0.5) / steps as f32))
-        })
-        .filter_map(|point| RockSurface::nearest(shape, rock, point))
+    // The surface's edges can be much shorter than that: walk along them.
+    let mut until_next = 0.0;
+    let mut points = Vec::new();
+    for &[start, end] in section.surface() {
+        let length = start.distance(end);
+        while until_next < length {
+            points.push(start.lerp(end, until_next / length));
+            until_next += SPACING;
+        }
+        until_next -= length;
+    }
+    points
+        .into_iter()
+        .filter_map(|point| RockSurface::nearest(section, rock, point))
         .filter(is_safe)
         .min_by(|a, b| a.point.distance(here).total_cmp(&b.point.distance(here)))
 }

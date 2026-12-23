@@ -15,7 +15,7 @@ use avian2d::prelude::*;
 use bevy::{ecs::entity::MapEntities, prelude::*};
 use serde::{Deserialize, Serialize};
 
-use crate::asteroid::{Asteroid, AsteroidShape};
+use crate::asteroid::Asteroid;
 use crate::breakup::Breakable;
 use crate::canister::{Canister, CanisterConfig, canister_bundle};
 use crate::crystal::{CrystalConfig, CrystalDeposit, Crystals, Spill, spawn_crystal_pickups};
@@ -28,6 +28,7 @@ use crate::match_loop::MatchState;
 use crate::pickup::PickupConfig;
 use crate::rng::SimRng;
 use crate::ship::{Ship, ShipInactive, Turret};
+use crate::slice::CrossSection;
 use crate::weld::{Weld, WeldJoint, WeldStrength, Welded, joint_load, weld_holds};
 use crate::{SimSet, SimTick, is_authoritative};
 
@@ -292,7 +293,7 @@ pub fn spawn_rig(
 fn release_rigs(
     config: Res<RigConfig>,
     joints: Query<&JointForces>,
-    rocks: Query<&AsteroidShape, With<Asteroid>>,
+    rocks: Query<&CrossSection, With<Asteroid>>,
     mut rigs: Query<(&mut MiningRig, Option<&WeldJoint>)>,
 ) {
     for (mut rig, joint) in &mut rigs {

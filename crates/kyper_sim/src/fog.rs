@@ -327,11 +327,7 @@ pub(crate) fn place_fog(
                 && position.0.length() < arena.radius - config.edge_margin
         })
         .map(|(position, shape)| {
-            let radius = shape
-                .vertices
-                .iter()
-                .map(|v| v.length())
-                .fold(0.0, f32::max);
+            let radius = shape.reach();
             (position.0, radius)
         })
         .collect();

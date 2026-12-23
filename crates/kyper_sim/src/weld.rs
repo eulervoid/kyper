@@ -11,11 +11,11 @@ use bevy::{ecs::entity::MapEntities, prelude::*};
 use serde::{Deserialize, Serialize};
 
 use crate::SimSet;
-use crate::asteroid::{Asteroid, AsteroidShape};
+use crate::asteroid::Asteroid;
 use crate::clamp::Clamp;
-use crate::geometry::nearest_surface;
 use crate::rig::MiningRig;
 use crate::sentry::Sentry;
+use crate::slice::CrossSection;
 
 /// The asteroid a body is welded onto, and the weld frame in the asteroid's space.
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -44,13 +44,14 @@ impl Weld {
         }
     }
 
-    /// Whether the rock with this `outline` (local, convex) still holds up a body standing
+    /// Whether the rock with this cross-section still holds up a body standing
     /// `half_height` from its centre to its bottom. Chips keep the rock's frame, so the
     /// anchor stays put while the surface under it may recede.
-    pub fn is_held_by(&self, outline: &[Vec2], half_height: f32) -> bool {
-        nearest_surface(outline, self.anchor).is_some_and(|(surface, _)| {
-            surface.distance(self.anchor) - half_height <= Self::MAX_GAP
-        })
+    pub fn is_held_by(&self, rock: &CrossSection, half_height: f32) -> bool {
+        rock.nearest_surface(self.anchor)
+            .is_some_and(|(surface, _)| {
+                surface.distance(self.anchor) - half_height <= Self::MAX_GAP
+            })
     }
 
     fn frame(&self) -> Isometry2d {
@@ -147,7 +148,7 @@ pub(crate) fn weld_holds(
     strength: WeldStrength,
     half_height: f32,
     pull: f32,
-    rocks: &Query<&AsteroidShape, With<Asteroid>>,
+    rocks: &Query<&CrossSection, With<Asteroid>>,
 ) -> bool {
     *strain_ticks = if pull > strength.break_force {
         *strain_ticks + 1
@@ -156,6 +157,6 @@ pub(crate) fn weld_holds(
     };
     let held = rocks
         .get(weld.asteroid)
-        .is_ok_and(|shape| weld.is_held_by(&shape.vertices, half_height));
+        .is_ok_and(|rock| weld.is_held_by(rock, half_height));
     *strain_ticks < strength.break_ticks && held
 }

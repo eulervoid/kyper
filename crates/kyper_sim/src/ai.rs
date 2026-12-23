@@ -389,16 +389,7 @@ pub(crate) fn spawn_ai_ships(
     let hazards: Vec<Vec2> = hazards.iter().map(|position| position.0).collect();
     let rocks: Vec<(Vec2, f32)> = asteroids
         .iter()
-        .map(|(p, shape)| {
-            (
-                p.0,
-                shape
-                    .vertices
-                    .iter()
-                    .map(|v| v.length())
-                    .fold(0.0, f32::max),
-            )
-        })
+        .map(|(p, shape)| (p.0, shape.reach()))
         .collect();
     let mut taken: Vec<Vec2> = ships.iter().map(|p| p.0).collect();
     let temperaments = config.deal_temperaments(settings.ai_count, &mut rng);

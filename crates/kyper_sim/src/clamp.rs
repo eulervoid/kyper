@@ -17,16 +17,17 @@ use avian2d::prelude::*;
 use bevy::{ecs::entity::MapEntities, prelude::*};
 use serde::{Deserialize, Serialize};
 
-use crate::asteroid::{Asteroid, AsteroidShape};
+use crate::asteroid::Asteroid;
 use crate::beam::{BeamConfig, TractorBeam, pull_on};
 use crate::crystal::CrystalDeposit;
 use crate::drill::{AfterRetracting, Drill, DrillConfig, can_drill, drill_unit};
-use crate::geometry::nearest_surface;
+use crate::geometry::{convex_hull, nearest_surface};
 use crate::hold::{Hold, HoldConfig};
 use crate::input::{PreviousShipInput, ShipInput};
 use crate::light::{Exposure, LightConfig};
 use crate::ship::{Ship, ShipInactive};
 use crate::ship_stats::ShipStats;
+use crate::slice::CrossSection;
 use crate::tally::Tally;
 use crate::weld::{Weld, WeldStrength, Welded, weld_holds};
 use crate::{SimRole, SimSet, SimTick};
@@ -214,11 +215,17 @@ pub struct ClampSpot {
 }
 
 /// The rocks a ship can clamp onto: all of them.
-pub type ClampRocks<'w, 's> = Query<'w, 's, &'static AsteroidShape, With<Asteroid>>;
+pub type ClampRocks<'w, 's> = Query<'w, 's, &'static CrossSection, With<Asteroid>>;
 
 /// Where a ship would clamp on if it pressed the drill button now: on the rock the beam
-/// holds, where it holds it. `None` if it holds none.
-pub fn clamp_spot(rocks: &ClampRocks, beam: &TractorBeam) -> Option<ClampSpot> {
+/// holds, where it holds it, or on the nearest shoulder of a bay it doesn't fit into. `None`
+/// if it holds none.
+pub fn clamp_spot(
+    config: &ClampConfig,
+    rocks: &ClampRocks,
+    beam: &TractorBeam,
+    stats: &ShipStats,
+) -> Option<ClampSpot> {
     let TractorBeam::Attached {
         target,
         local_anchor,
@@ -227,13 +234,42 @@ pub fn clamp_spot(rocks: &ClampRocks, beam: &TractorBeam) -> Option<ClampSpot> {
     else {
         return None;
     };
-    let shape = rocks.get(target).ok()?;
-    let (spot, normal) = nearest_surface(&shape.vertices, local_anchor)?;
+    let rock = rocks.get(target).ok()?;
+    let held = rock.nearest_surface(local_anchor)?;
+    let standoff = config.standoff(stats);
+    let (spot, normal) = if ship_fits(rock, held, standoff, stats) {
+        held
+    } else {
+        let outline = convex_hull(&rock.parts().concat());
+        let (mouth, outward) = nearest_surface(&outline, local_anchor)?;
+        rock.nearest_surface(mouth + outward * standoff)?
+    };
     Some(ClampSpot {
         rock: target,
         spot,
         normal,
     })
+}
+
+/// Whether a ship clamped onto `rock` at a spot and outward normal of its surface is clear
+/// of the rock all round.
+fn ship_fits(
+    rock: &CrossSection,
+    (spot, normal): (Vec2, Vec2),
+    standoff: f32,
+    stats: &ShipStats,
+) -> bool {
+    let bounds = stats.bounds();
+    let pose = ClampPose::new(spot, normal, standoff, Isometry2d::IDENTITY);
+    // The ship's +Y points at the rock.
+    let hull = [
+        bounds.min,
+        Vec2::new(bounds.max.x, bounds.min.y),
+        bounds.max,
+        Vec2::new(bounds.min.x, bounds.max.y),
+    ]
+    .map(|corner| pose.position + pose.facing * corner.y - pose.facing.perp() * corner.x);
+    !rock.surface_crosses(&hull)
 }
 
 /// Where an approaching ship clamps on: its centre (world space) and the way its nose
@@ -299,11 +335,17 @@ pub(crate) fn press_clamps(
     drill_config: Res<DrillConfig>,
     rocks: ClampRocks,
     mut ships: Query<
-        (&mut Clamp, &ShipInput, &PreviousShipInput, &TractorBeam),
+        (
+            &mut Clamp,
+            &ShipInput,
+            &PreviousShipInput,
+            &TractorBeam,
+            &ShipStats,
+        ),
         (With<Ship>, Without<ShipInactive>),
     >,
 ) {
-    for (mut clamp, input, previous, beam) in &mut ships {
+    for (mut clamp, input, previous, beam, stats) in &mut ships {
         if !input.drill || previous.0.drill {
             continue;
         }
@@ -313,7 +355,7 @@ pub(crate) fn press_clamps(
         };
         let next = match *clamp {
             Clamp::Open => {
-                let Some(spot) = clamp_spot(&rocks, beam) else {
+                let Some(spot) = clamp_spot(&config, &rocks, beam, stats) else {
                     continue;
                 };
                 Clamp::Approaching {
@@ -367,7 +409,7 @@ fn run_clamps(
     beam_config: Res<BeamConfig>,
     light: Res<LightConfig>,
     beams: Query<(&TractorBeam, Has<Ship>)>,
-    shapes: Query<&AsteroidShape, With<Asteroid>>,
+    sections: Query<&CrossSection, With<Asteroid>>,
     rock_motion: Query<(&Position, &Rotation, &LinearVelocity, &AngularVelocity), With<Asteroid>>,
     mut deposits: Query<&mut CrystalDeposit>,
     mut ships: Query<
@@ -412,7 +454,7 @@ fn run_clamps(
                 // A clamped ship may sit this far from the surface, give or take.
                 standoff + config.grip_distance,
                 pull_on(ship, &beams, &beam_config),
-                &shapes,
+                &sections,
             )
         };
         let next = match *clamp {
@@ -437,6 +479,7 @@ fn run_clamps(
                 let in_place = position.0.distance(pose.position) <= config.grip_distance
                     && heading.angle_to(pose.facing).abs() <= config.grip_angle
                     && (velocity.0 - pose_velocity).length() <= config.grip_speed;
+                if tick.0 % 32 == 0 { eprintln!("T{} d {:?} ang {} v {:?} rockv {:?} spin {}", tick.0, pose.position - position.0, heading.angle_to(pose.facing), velocity.0, rock_velocity.0, rock_spin.0); }
                 let got_away = position.0.distance(pose.position) > beam_config.range;
                 if in_place {
                     Clamp::Gripping {

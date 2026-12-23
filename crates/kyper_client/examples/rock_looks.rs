@@ -7,6 +7,9 @@
 //! `target/release/examples/rock_looks`. Settings by environment:
 //! - `ROCK_SCREENSHOT=<file.png>`: render offscreen (no window), save after `ROCK_SECS`
 //!   (default 3) and exit. Logs the mean frame time over the last half of the run.
+//! - `ROCK_SCENE=families`: every family of procedural rocks side by side, one to a column:
+//!   three whole ones, a worn one and one broken in two (look from `ROCK_HEIGHT=130`).
+//!   Otherwise a field of rocks of every size.
 //! - `ROCK_SIZE=<w>x<h>`: the window or offscreen size (default 1280x720, the game's).
 //! - `ROCK_HEIGHT=<m>`: camera height (default 70, the game's single view).
 //! - `ROCK_CAMERA=<x>,<y>`: where the camera looks (default 0,0).
@@ -67,7 +70,7 @@ fn main() {
             ..default()
         })
         .insert_resource(ClearColor(Color::srgb(0.004, 0.005, 0.01)))
-        .add_systems(Startup, (spawn_rocks, spawn_lights, spawn_camera))
+        .add_systems(Startup, (spawn_scene, spawn_lights, spawn_camera))
         .add_systems(Update, measure_and_capture);
     if let Some(path) = screenshot {
         app.insert_resource(Capture {
@@ -166,9 +169,7 @@ fn spawn_lights(mut commands: Commands) {
     }
 }
 
-/// A field of rocks like the game's: procedural ones of every size, a worn one, a split
-/// one and the bundled custom model.
-fn spawn_rocks(
+fn spawn_scene(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -181,27 +182,10 @@ fn spawn_rocks(
         perceptual_roughness: 0.92,
         ..default()
     });
-    let mut rocks = vec![
-        (Vec2::new(0.0, 0.0), AsteroidShape::procedural(11, 11.0)),
-        (Vec2::new(-30.0, 10.0), AsteroidShape::procedural(12, 8.0)),
-        (Vec2::new(28.0, 12.0), AsteroidShape::procedural(13, 6.0)),
-        (Vec2::new(-14.0, -19.0), AsteroidShape::procedural(14, 4.0)),
-        (Vec2::new(16.0, -18.0), AsteroidShape::procedural(15, 2.5)),
-        (Vec2::new(-44.0, -14.0), AsteroidShape::procedural(16, 1.5)),
-        (Vec2::new(4.0, -24.0), AsteroidShape::procedural(17, 1.0)),
-        (
-            Vec2::new(44.0, -10.0),
-            worn(AsteroidShape::procedural(18, 9.0)),
-        ),
-    ];
-    if let Some(id) = models.ids().next() {
-        let model = models.get(id).expect("listed model");
-        rocks.push((Vec2::new(-12.0, 22.0), AsteroidShape::model(id, model, 9.0)));
-        let (half, _) = AsteroidShape::model(id, model, 7.0)
-            .cut(Vec2::ZERO, Vec2::new(0.6, 0.8))
-            .expect("a cut through the middle");
-        rocks.push((Vec2::new(18.0, 24.0), half));
-    }
+    let rocks = match std::env::var("ROCK_SCENE").as_deref() {
+        Ok("families") => families(&models),
+        Ok(_) | Err(_) => field(&models),
+    };
     for (position, shape) in rocks {
         let Some(rock) = RockMesh::new(&shape, &models, None) else {
             warn!("no mesh for {:?}", shape.source);
@@ -215,8 +199,60 @@ fn spawn_rocks(
     }
 }
 
+/// A field of rocks like the game's: procedural ones of every size, a worn one, a split
+/// one and the bundled custom model.
+fn field(models: &AsteroidModels) -> Vec<(Vec2, AsteroidShape)> {
+    use RockFamily::*;
+    let rock = |x, y, family, seed, radius| {
+        (
+            Vec2::new(x, y),
+            AsteroidShape::procedural(family, seed, radius),
+        )
+    };
+    let mut rocks = vec![
+        rock(0.0, 0.0, Bitten, 11, 11.0),
+        rock(-30.0, 10.0, Boulder, 12, 8.0),
+        rock(28.0, 12.0, Twin, 13, 6.0),
+        rock(-14.0, -19.0, Splinter, 14, 4.0),
+        rock(16.0, -18.0, Block, 15, 2.5),
+        rock(-44.0, -14.0, Slab, 16, 1.5),
+        rock(4.0, -24.0, Boulder, 17, 1.0),
+    ];
+    let (position, slab) = rock(44.0, -10.0, Slab, 18, 9.0);
+    rocks.push((position, worn(slab, models)));
+    if let Some(id) = models.ids().next() {
+        let model = models.get(id).expect("listed model");
+        rocks.push((Vec2::new(-12.0, 22.0), AsteroidShape::model(id, model, 9.0)));
+        let half = AsteroidShape::model(id, model, 7.0)
+            .cut(models, Vec2::ZERO, Vec2::new(0.6, 0.8))
+            .swap_remove(0)
+            .shape;
+        rocks.push((Vec2::new(18.0, 24.0), half));
+    }
+    rocks
+}
+
+/// Every family in a column of its own.
+fn families(models: &AsteroidModels) -> Vec<(Vec2, AsteroidShape)> {
+    const RADIUS: f32 = 6.5;
+    let mut rocks = Vec::new();
+    for (column, family) in RockFamily::ALL.into_iter().enumerate() {
+        let at = |row: f32| Vec2::new((column as f32 - 2.5) * 27.0, (2.0 - row) * 20.0);
+        let whole = |seed| AsteroidShape::procedural(family, seed, RADIUS);
+        rocks.extend((0..3).map(|seed| (at(seed as f32), whole(seed))));
+        rocks.push((at(3.0), worn(whole(3), models)));
+        let line = Vec2::from_angle(1.2);
+        for side in [line, -line] {
+            for piece in whole(4).cut(models, Vec2::ZERO, side) {
+                rocks.push((at(4.0) + piece.centroid + side * 1.2, piece.shape));
+            }
+        }
+    }
+    rocks
+}
+
 /// Chipped all around, the way gun hits wear a rock down.
-fn worn(mut shape: AsteroidShape) -> AsteroidShape {
+fn worn(mut shape: AsteroidShape, models: &AsteroidModels) -> AsteroidShape {
     for hit in 0..12 {
         let direction = Vec2::from_angle(hit as f32 * 2.4);
         let reach = shape
@@ -225,7 +261,7 @@ fn worn(mut shape: AsteroidShape) -> AsteroidShape {
             .map(|vertex| vertex.dot(direction))
             .fold(f32::MIN, f32::max);
         let depth = if hit % 4 == 0 { 2.0 } else { 0.6 };
-        if let Some(chipped) = shape.chip(direction * (reach - depth), -direction) {
+        if let Some(chipped) = shape.chip(models, direction * (reach - depth), -direction) {
             shape = chipped.rest;
         }
     }

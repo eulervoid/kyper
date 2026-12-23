@@ -13,7 +13,7 @@ use avian2d::parry::transformation::hertel_mehlhorn;
 use avian2d::prelude::*;
 use bevy::prelude::*;
 
-use crate::geometry::{clip_half_plane, convex_hull, polygon_area};
+use crate::geometry::{clip_half_plane, convex_hull, polygon_area, polygon_distance};
 
 /// Where a solid body cuts the plane, as convex parts in its local frame (as many as a
 /// concave section needs). Blocks ships (it is the body's collider), sight and light
@@ -23,6 +23,9 @@ use crate::geometry::{clip_half_plane, convex_hull, polygon_area};
 pub struct CrossSection {
     /// Counter-clockwise convex polygons.
     parts: Vec<Vec<Vec2>>,
+    /// The edges between solid and space, each with the solid on its left: the parts'
+    /// edges without those they share.
+    surface: Vec<[Vec2; 2]>,
 }
 
 /// Distance (m) below which two points of a section count as one, and a point as lying on
@@ -32,8 +35,18 @@ const SECTION_EPSILON: f32 = 1e-4;
 impl CrossSection {
     /// A convex section, such as a prism's.
     pub fn convex(outline: &[Vec2]) -> Self {
+        let hull = convex_hull(outline);
         Self {
-            parts: vec![convex_hull(outline)],
+            surface: closed_edges(&hull).collect(),
+            parts: vec![hull],
+        }
+    }
+
+    /// The section with a simple, counter-clockwise `outline`, which may be concave.
+    pub fn of_outline(outline: &[Vec2]) -> Self {
+        Self {
+            parts: convex_parts(outline),
+            surface: closed_edges(outline).collect(),
         }
     }
 
@@ -55,12 +68,19 @@ impl CrossSection {
     /// wherever it is built from the same mesh. The mesh must be closed, with shared
     /// vertices (a crack drops the loop it is on).
     pub fn of_mesh(vertices: &[Vec3], triangles: &[[u32; 3]]) -> Option<Self> {
-        let parts: Vec<Vec<Vec2>> = section_loops(vertices, triangles)
+        let outlines: Vec<Vec<Vec2>> = section_loops(vertices, triangles)
             .into_iter()
             .filter(|outline| outline.len() >= 3 && signed_area(outline) > SECTION_EPSILON)
-            .flat_map(|outline| convex_parts(&outline))
             .collect();
-        (!parts.is_empty()).then_some(Self { parts })
+        let parts: Vec<Vec<Vec2>> = outlines
+            .iter()
+            .flat_map(|outline| convex_parts(outline))
+            .collect();
+        let surface = outlines
+            .iter()
+            .flat_map(|outline| closed_edges(outline))
+            .collect();
+        (!parts.is_empty()).then_some(Self { parts, surface })
     }
 
     /// The part on the `normal` side of the line through `point`, or `None` if nothing
@@ -72,7 +92,24 @@ impl CrossSection {
             .map(|part| simplify(clip_half_plane(part, point, normal)))
             .filter(|part| part.len() >= 3 && polygon_area(part) > SECTION_EPSILON)
             .collect();
-        (!parts.is_empty()).then_some(Self { parts })
+        let normal = normal.normalize_or_zero();
+        let height = |corner: Vec2| (corner - point).dot(normal);
+        let kept = self
+            .surface
+            .iter()
+            .filter_map(|&edge| clip_edge(edge, height));
+        // The cut itself: where the parts now end on it.
+        let cut = parts
+            .iter()
+            .flat_map(|part| closed_edges(part))
+            .filter(|&[start, end]| {
+                height(start).abs() < ON_CUT
+                    && height(end).abs() < ON_CUT
+                    // Not a surface that was there before, facing the other way.
+                    && (end - start).perp_dot(normal) > 0.0
+            });
+        let surface = kept.chain(cut).collect();
+        (!parts.is_empty()).then_some(Self { parts, surface })
     }
 
     /// The same section with every point moved by `offset`.
@@ -83,12 +120,120 @@ impl CrossSection {
                 .iter()
                 .map(|part| part.iter().map(|&point| point + offset).collect())
                 .collect(),
+            surface: self
+                .surface
+                .iter()
+                .map(|edge| edge.map(|point| point + offset))
+                .collect(),
+        }
+    }
+
+    /// The same section `scale` times as big.
+    pub fn scaled(&self, scale: f32) -> Self {
+        Self {
+            parts: self
+                .parts
+                .iter()
+                .map(|part| part.iter().map(|&point| point * scale).collect())
+                .collect(),
+            surface: self
+                .surface
+                .iter()
+                .map(|edge| edge.map(|point| point * scale))
+                .collect(),
         }
     }
 
     /// Counter-clockwise convex polygons in the body's local frame.
     pub fn parts(&self) -> &[Vec<Vec2>] {
         &self.parts
+    }
+
+    /// The edges between solid and space, each with the solid on its left.
+    pub fn surface(&self) -> &[[Vec2; 2]] {
+        &self.surface
+    }
+
+    /// The point on the surface nearest to `point` (local frame) and the outward normal
+    /// there: that of the surface around it, so at a corner it points between the two
+    /// sides and small unevenness doesn't turn it.
+    pub fn nearest_surface(&self, point: Vec2) -> Option<(Vec2, Vec2)> {
+        /// How far (m) around the nearest point the surface counts.
+        const AROUND: f32 = 0.3;
+        let on_edge = |[start, end]: [Vec2; 2], point: Vec2| {
+            let along = (point - start).dot(end - start)
+                / (end - start).length_squared().max(f32::MIN_POSITIVE);
+            start.lerp(end, along.clamp(0.0, 1.0))
+        };
+        let outward = |[start, end]: [Vec2; 2]| -(end - start).perp();
+        let (edge, nearest) = self
+            .surface
+            .iter()
+            .map(|&edge| (edge, on_edge(edge, point)))
+            .min_by(|(_, a), (_, b)| {
+                a.distance_squared(point)
+                    .total_cmp(&b.distance_squared(point))
+            })?;
+        let around: Vec2 = self
+            .surface
+            .iter()
+            .filter_map(|&[start, end]| {
+                // The stretch of this edge within the circle.
+                let direction = (end - start).try_normalize()?;
+                let middle = (nearest - start).dot(direction);
+                let aside = nearest.distance_squared(start + direction * middle);
+                let half = (AROUND * AROUND - aside).max(0.0).sqrt();
+                let from = (middle - half).max(0.0);
+                let to = (middle + half).min(start.distance(end));
+                (to > from).then(|| outward([start, end]).normalize_or_zero() * (to - from))
+            })
+            .sum();
+        let normal = around
+            .try_normalize()
+            .or_else(|| outward(edge).try_normalize())?;
+        Some((nearest, normal))
+    }
+
+    /// Distance (m) from `point` (local frame) to the section: 0 inside.
+    pub fn distance(&self, point: Vec2) -> f32 {
+        if self.contains(point) {
+            return 0.0;
+        }
+        self.parts
+            .iter()
+            .map(|part| polygon_distance(part, point))
+            .fold(f32::INFINITY, f32::min)
+    }
+
+    /// Whether the surface runs through a convex, counter-clockwise polygon (local frame).
+    pub fn surface_crosses(&self, polygon: &[Vec2]) -> bool {
+        self.surface.iter().any(|&edge| {
+            closed_edges(polygon)
+                .try_fold(edge, |edge, [start, end]| {
+                    clip_edge(edge, |point| (end - start).perp_dot(point - start))
+                })
+                .is_some()
+        })
+    }
+
+    /// The convex hull of each connected piece of the section, biggest first. Pieces that
+    /// hang together by less than `NECK` count as apart.
+    pub(crate) fn island_hulls(&self) -> Vec<Vec<Vec2>> {
+        let mut islands: Vec<Vec<&Vec<Vec2>>> = Vec::new();
+        for part in &self.parts {
+            // Joins every island it touches into one.
+            let (touching, apart): (Vec<_>, Vec<_>) = islands
+                .into_iter()
+                .partition(|island| island.iter().any(|other| are_joined(part, other)));
+            islands = apart;
+            islands.push(touching.into_iter().flatten().chain([part]).collect());
+        }
+        let mut hulls: Vec<Vec<Vec2>> = islands
+            .into_iter()
+            .map(|island| convex_hull(&island.into_iter().flatten().copied().collect::<Vec<_>>()))
+            .collect();
+        hulls.sort_by(|a, b| polygon_area(b).total_cmp(&polygon_area(a)));
+        hulls
     }
 
     pub fn area(&self) -> f32 {
@@ -123,6 +268,48 @@ impl CrossSection {
             )),
         }
     }
+}
+
+/// Distance (m) within which a corner counts as lying on a cut.
+const ON_CUT: f32 = 5e-4;
+/// How long (m) the seam between two parts of one piece of rock is at least.
+const NECK: f32 = 0.05;
+
+/// The edges of a closed polygon.
+fn closed_edges(polygon: &[Vec2]) -> impl Iterator<Item = [Vec2; 2]> + '_ {
+    (0..polygon.len()).map(|index| [polygon[index], polygon[(index + 1) % polygon.len()]])
+}
+
+/// The stretch of an edge where `height` (linear in the point) is positive.
+fn clip_edge([start, end]: [Vec2; 2], height: impl Fn(Vec2) -> f32) -> Option<[Vec2; 2]> {
+    let (at_start, at_end) = (height(start), height(end));
+    if at_start <= 0.0 && at_end <= 0.0 {
+        return None;
+    }
+    let crossing = || start.lerp(end, at_start / (at_start - at_end));
+    Some([
+        if at_start < 0.0 { crossing() } else { start },
+        if at_end < 0.0 { crossing() } else { end },
+    ])
+}
+
+/// Whether two convex, counter-clockwise polygons share a stretch of an edge, on either
+/// side of it.
+fn are_joined(a: &[Vec2], b: &[Vec2]) -> bool {
+    closed_edges(a).any(|[start, end]| {
+        let Some(direction) = (end - start).try_normalize() else {
+            return false;
+        };
+        let length = start.distance(end);
+        closed_edges(b).any(|other| {
+            let [from, to] = other.map(|corner| (corner - start).dot(direction));
+            let on_line = other
+                .iter()
+                .all(|&corner| direction.perp_dot(corner - start).abs() < ON_CUT);
+            // The other polygon runs the opposite way along it.
+            on_line && from.min(length) - to.max(0.0) > NECK
+        })
+    })
 }
 
 /// Closed loops where the mesh crosses z = 0, solid on the left. Vertices at exactly
@@ -450,6 +637,7 @@ mod tests {
     use super::*;
     use crate::asteroid::AsteroidShape;
     use crate::asteroid_model::AsteroidModels;
+    use crate::procedural_rock::RockFamily;
     use crate::rock_mesh::RockMesh;
     use crate::rock_mesh::tests::{bundled_models, worn_rock};
 
@@ -481,19 +669,26 @@ mod tests {
     /// bundled models, uncut and cut.
     fn rocks() -> Vec<(AsteroidShape, AsteroidModels)> {
         let procedural = AsteroidModels::default();
-        let rock = AsteroidShape::procedural(11, 6.0);
-        let (fragment, _) = rock.cut(Vec2::new(1.0, 0.5), Vec2::new(1.0, 0.3)).unwrap();
+        let rock = AsteroidShape::procedural(RockFamily::Boulder, 11, 6.0);
+        let cut = |shape: &AsteroidShape, models: &AsteroidModels, point, normal| {
+            shape.cut(models, point, normal).swap_remove(0).shape
+        };
+        let fragment = cut(&rock, &procedural, Vec2::new(1.0, 0.5), Vec2::new(1.0, 0.3));
         let mut rocks = vec![
             (rock, procedural.clone()),
             (fragment, procedural.clone()),
-            (worn_rock(40), procedural),
+            (worn_rock(40), procedural.clone()),
         ];
+        for family in RockFamily::ALL {
+            let rock = AsteroidShape::procedural(family, 4, 6.0);
+            let fragment = cut(&rock, &procedural, Vec2::new(0.5, 0.0), Vec2::new(1.0, 0.3));
+            rocks.push((rock, procedural.clone()));
+            rocks.push((fragment, procedural.clone()));
+        }
         let models = bundled_models();
         for id in models.ids() {
             let model = AsteroidShape::model(id, models.get(id).unwrap(), 5.0);
-            let (fragment, _) = model
-                .cut(Vec2::new(-0.5, 0.2), Vec2::new(-1.0, 0.4))
-                .unwrap();
+            let fragment = cut(&model, &models, Vec2::new(-0.5, 0.2), Vec2::new(-1.0, 0.4));
             rocks.push((model, models.clone()));
             rocks.push((fragment, models.clone()));
         }
@@ -566,6 +761,89 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "scratch"]
+    fn scratch() {
+        for family in RockFamily::ALL {
+            for radius in [0.6f32, 2.0, 5.0, 12.0] {
+                let mut worst = (0.0f32, 0.0f32, 0);
+                for seed in 0..25 {
+                    let (positions, triangles) = crate::procedural_rock::procedural_rock(family, seed, radius);
+                    let plan = crate::procedural_rock::RockPlan::new(family, seed, radius);
+                    let seen: f32 = triangles.iter().map(|&[a, b, c]| {
+                        let corner = |index: u32| positions[index as usize].truncate();
+                        (corner(b) - corner(a)).perp_dot(corner(c) - corner(a)).abs() * 0.5
+                    }).sum();
+                    let area = polygon_area(&plan.outline);
+                    let section = CrossSection::of_mesh(&positions, &triangles).unwrap();
+                    worst.0 = worst.0.max((seen / area - 2.0).abs());
+                    worst.1 = worst.1.max((section.area() / area - 1.0).abs());
+                    worst.2 = worst.2.max(section.parts().len());
+                }
+                println!("{family:?} {radius}: seen {} section {} parts {} verts {}", worst.0, worst.1, worst.2, crate::procedural_rock::procedural_rock(family, 1, radius).0.len());
+            }
+        }
+        for family in RockFamily::ALL {
+            let models = AsteroidModels::default();
+            let (mut wrong, mut open) = (0, 0);
+            for seed in 0..60 {
+                let rock = AsteroidShape::procedural(family, seed, 6.0);
+                let fragment = rock.cut(&models, Vec2::new(0.5, 0.0), Vec2::new(1.0, 0.3)).swap_remove(0).shape;
+                let mesh = RockMesh::new(&fragment, &models, None).unwrap();
+                let section = mesh.cross_section().unwrap();
+                let solid = trimesh(&mesh);
+                let bad = grid(12.0, 0.5).filter(|p| solid.contains_local_point(p.extend(0.0)) != section.contains(*p)).count();
+                wrong += usize::from(bad > 5);
+                let mut edges = std::collections::HashMap::<(u32, u32), i32>::new();
+                for t in mesh.triangles() {
+                    for i in 0..3 {
+                        let (a, b) = (t[i], t[(i + 1) % 3]);
+                        *edges.entry((a.min(b), a.max(b))).or_default() += if a < b { 1 } else { -1 };
+                    }
+                }
+                open += usize::from(edges.values().any(|&n| n != 0));
+            }
+            println!("disagree {family:?}: contains wrong {wrong}, open {open} of 60");
+        }
+        for (shape, models) in rocks() {
+            let mesh = RockMesh::new(&shape, &models, None).unwrap();
+            let section = mesh.cross_section().unwrap();
+            let solid = trimesh(&mesh);
+            let at = |z: f32| grid(15.0, 0.1).filter(|p| solid.contains_local_point(p.extend(z)) != section.contains(*p)).count();
+            println!("{:?} cuts {}: area {} outline {} disagree {} {}", shape.source, shape.cuts.len(), section.area(), shape.area(), at(0.0), at(0.01));
+        }
+    }
+
+    /// The surface is where solid ends: its edges have rock on their left and none on
+    /// their right, also along a cut and across the seams between parts.
+    #[test]
+    fn the_surface_runs_between_rock_and_space() {
+        for (shape, models) in rocks() {
+            let section = RockMesh::new(&shape, &models, None)
+                .and_then(|mesh| mesh.cross_section())
+                .unwrap();
+            for &[start, end] in section.surface() {
+                if start.distance(end) < 0.05 {
+                    continue;
+                }
+                let left = (end - start).perp().normalize() * 0.005;
+                let middle = start.midpoint(end);
+                assert!(section.contains(middle + left), "{:?}", shape.source);
+                assert!(!section.contains(middle - left), "{:?}", shape.source);
+            }
+            let around: f32 = section
+                .surface()
+                .iter()
+                .map(|[start, end]| start.perp_dot(*end) * 0.5)
+                .sum();
+            assert!(
+                (around - section.area()).abs() < 1e-2 * section.area(),
+                "{:?}: goes all the way round",
+                shape.source
+            );
+        }
+    }
+
+    #[test]
     fn same_shape_same_slices() {
         let star = star(2.5);
         for (shape, models) in rocks() {
@@ -609,7 +887,13 @@ mod tests {
     fn slice_cost() {
         let models = AsteroidModels::default();
         let rocks: Vec<AsteroidShape> = (0..40)
-            .map(|seed| AsteroidShape::procedural(seed, 0.6 + 11.4 * (seed as f32 / 40.0).powi(2)))
+            .map(|seed| {
+                AsteroidShape::procedural(
+                    RockFamily::Boulder,
+                    seed,
+                    0.6 + 11.4 * (seed as f32 / 40.0).powi(2),
+                )
+            })
             .collect();
         let start = std::time::Instant::now();
         let meshes: Vec<RockMesh> = rocks

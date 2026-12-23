@@ -2,8 +2,7 @@ use std::f32::consts::TAU;
 
 use avian2d::prelude::*;
 use bevy::{ecs::entity::EntityHashMap, prelude::*};
-use rand::{RngExt, SeedableRng};
-use rand_chacha::ChaCha8Rng;
+use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
 use crate::arena::ArenaConfig;
@@ -20,6 +19,7 @@ use crate::health::{Damage, Destroyed, Health};
 use crate::match_loop::MatchState;
 use crate::megastructure::MegastructureFootprint;
 use crate::pickup::PickupConfig;
+use crate::procedural_rock::{RockFamily, RockPlan};
 use crate::rng::SimRng;
 use crate::rock_mesh::RockMesh;
 use crate::slice::{CrossSection, ShadowCaster};
@@ -36,8 +36,13 @@ pub struct Asteroid;
 /// "Source space" is the local frame of the uncut asteroid (centred on its centroid).
 #[derive(Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum AsteroidSource {
-    /// Outline from [`procedural_outline`]; the client generates a 3D surface over it.
-    Procedural { seed: u64, radius: f32 },
+    /// Generated ([`crate::procedural_rock`]). `radius` sets its size: about the area of a
+    /// round rock that big, whatever the family.
+    Procedural {
+        family: RockFamily,
+        seed: u64,
+        radius: f32,
+    },
     /// A custom mesh from [`AsteroidModels`], uniformly scaled.
     Model { model: AsteroidModelId, scale: f32 },
 }
@@ -46,11 +51,30 @@ impl AsteroidSource {
     /// Height of the uncut asteroid (m), or `None` if the model is unknown.
     pub fn height(&self, models: &AsteroidModels) -> Option<f32> {
         match *self {
-            AsteroidSource::Procedural { radius, .. } => {
-                Some(AsteroidShape::procedural_height(radius))
-            }
+            AsteroidSource::Procedural {
+                family,
+                seed,
+                radius,
+            } => Some(RockPlan::new(family, seed, radius).height),
             AsteroidSource::Model { model, scale } => {
                 Some(AsteroidShape::model_height(models.get(model)?, scale))
+            }
+        }
+    }
+
+    /// The uncut asteroid from above with its bays, in source space, or `None` if the model
+    /// is unknown. Cuts go by it.
+    fn plan(&self, models: &AsteroidModels) -> Option<CrossSection> {
+        match *self {
+            AsteroidSource::Procedural {
+                family,
+                seed,
+                radius,
+            } => Some(CrossSection::of_outline(
+                &RockPlan::new(family, seed, radius).outline,
+            )),
+            AsteroidSource::Model { model, scale } => {
+                Some(models.get(model)?.section.scaled(scale))
             }
         }
     }
@@ -65,6 +89,48 @@ pub struct Cut {
     pub normal: Vec2,
 }
 
+/// What `cuts` leave of an asteroid's `plan`, or `None` if nothing.
+fn carved_plan(plan: &CrossSection, cuts: &[Cut]) -> Option<CrossSection> {
+    cuts.iter().try_fold(plan.clone(), |left, cut| {
+        left.clipped(cut.point, cut.normal)
+    })
+}
+
+/// A cut that keeps the convex polygon `kept` and takes off `other`, halfway between them,
+/// or `None` if they overlap. Between two convex polygons that are apart, one of their edges
+/// always gives such a line.
+fn separating_cut(kept: &[Vec2], other: &[Vec2]) -> Option<Cut> {
+    let widest_gap = |from: &[Vec2], to: &[Vec2]| {
+        (0..from.len())
+            .filter_map(|index| {
+                let corner = from[index];
+                let outward = -(from[(index + 1) % from.len()] - corner)
+                    .try_normalize()?
+                    .perp();
+                let gap = to
+                    .iter()
+                    .map(|&point| (point - corner).dot(outward))
+                    .fold(f32::INFINITY, f32::min);
+                Some((gap, corner + outward * gap * 0.5, outward))
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+    };
+    let (from_kept, point, outward) = widest_gap(kept, other)?;
+    let (from_other, other_point, other_outward) = widest_gap(other, kept)?;
+    let cut = if from_kept >= from_other {
+        Cut {
+            point,
+            normal: -outward,
+        }
+    } else {
+        Cut {
+            point: other_point,
+            normal: other_outward,
+        }
+    };
+    (from_kept.max(from_other) > 0.0).then_some(cut)
+}
+
 /// Gameplay shape of an asteroid plus how it was made.
 ///
 /// Immutable: a chip replaces the whole shape, so `Insert` observers (the mesh and its
@@ -75,16 +141,16 @@ pub struct Cut {
 pub struct AsteroidShape {
     pub source: AsteroidSource,
     /// Cuts that carved this asteroid out of its source, oldest first. Only cuts that
-    /// still form an edge of the outline are kept: a deeper chip at the same spot replaces
+    /// still form an edge of the outline (or keep another piece of the rock away) are kept: a deeper chip at the same spot replaces
     /// the shallower one, so the list stays short however often a rock is hit.
     pub cuts: Vec<Cut>,
     /// Where this asteroid's local origin lies in source space. Asteroids keep the
     /// orientation of their source, so this offset is the only difference between frames.
     pub source_offset: Vec2,
-    /// Convex outline in local space, counter-clockwise: the source outline clipped by
-    /// `cuts`, the mesh's silhouette from above (its hull, for a concave model). Chips,
-    /// splits, health and crystal slots follow it; the collider is the mesh's
-    /// cross-section ([`crate::rock_mesh::RockMesh::cross_section`]). Centred on the centroid when the
+    /// Convex outline in local space, counter-clockwise: the hull of what `cuts` leave of
+    /// the source, seen from above. Chips, splits and health follow it. Where the rock's
+    /// surface really is, bays and all, says the mesh's cross-section
+    /// ([`crate::rock_mesh::RockMesh::cross_section`]): the collider, and what things stand on. Centred on the centroid when the
     /// asteroid is spawned or split off; chips keep the frame (so welds, beam anchors and
     /// crystal slots stay put) and leave the centroid off the origin.
     pub vertices: Vec<Vec2>,
@@ -95,15 +161,22 @@ pub struct AsteroidShape {
     pub height: f32,
 }
 
-/// A chip taken off an asteroid by [`AsteroidShape::chip`].
+/// A piece cut off an asteroid.
+#[derive(Debug, Clone)]
+pub struct RockPiece {
+    /// Centred on its own centroid.
+    pub shape: AsteroidShape,
+    /// That centroid, in the frame of the asteroid it was cut from.
+    pub centroid: Vec2,
+}
+
+/// An asteroid after a chip came off it ([`AsteroidShape::chip`]).
 #[derive(Debug, Clone)]
 pub struct Chipped {
     /// The asteroid without the chip, in the same local frame.
     pub rest: AsteroidShape,
-    /// The chip, centred on its own centroid.
-    pub chip: AsteroidShape,
-    /// Centroid of the chip in the asteroid's local frame.
-    pub chip_centroid: Vec2,
+    /// What came off: the chip, or several pieces if it spanned a bay or broke a neck.
+    pub chips: Vec<RockPiece>,
 }
 
 impl AsteroidShape {
@@ -116,6 +189,9 @@ impl AsteroidShape {
     /// Distance (m) within which an outline vertex counts as lying on a cut line.
     const ON_CUT: f32 = 1e-3;
 
+    /// A cut that takes less than this (m²) off a piece doesn't matter to it.
+    const MATTERING_AREA: f32 = 1e-3;
+
     /// Height of the tallest asteroid (m). Bounds the 2D light field's shadow rays.
     pub const MAX_HEIGHT: f32 = 6.0;
 
@@ -125,12 +201,21 @@ impl AsteroidShape {
         (radius * 0.8).clamp(0.4, Self::MAX_HEIGHT)
     }
 
-    pub fn procedural(seed: u64, radius: f32) -> Self {
-        let height = Self::procedural_height(radius);
+    /// Height of a rock whose outline is this narrow (m).
+    pub(crate) fn height_for_width(width: f32) -> f32 {
+        Self::procedural_height(width / Self::WIDTH_PER_RADIUS)
+    }
+
+    pub fn procedural(family: RockFamily, seed: u64, radius: f32) -> Self {
+        let plan = RockPlan::new(family, seed, radius);
         Self::uncut(
-            AsteroidSource::Procedural { seed, radius },
-            procedural_outline(seed, radius),
-            height,
+            AsteroidSource::Procedural {
+                family,
+                seed,
+                radius,
+            },
+            convex_hull(&plan.outline),
+            plan.height,
         )
     }
 
@@ -158,63 +243,131 @@ impl AsteroidShape {
         }
     }
 
-    /// The piece on the `normal` side of the line through `point` (both in local space),
-    /// re-centred on its own centroid. Returns the piece and its centroid in the old local
-    /// frame, or `None` if nothing (or only a sliver) is left on that side.
+    /// What is left on the `normal` side of the line through `point` (both in local space),
+    /// each piece centred on its own centroid, the biggest first. A cut across a bay can
+    /// leave several; none if there is nothing on that side.
     ///
-    /// The piece is as tall as a procedural rock of its thickness, but never taller than
+    /// A piece is as tall as a procedural rock of its thickness, but never taller than
     /// this one: cuts are vertical, so a thin slice would otherwise stand as a tall wall.
-    pub fn cut(&self, point: Vec2, normal: Vec2) -> Option<(Self, Vec2)> {
-        let piece = self.clipped(point, normal)?;
-        let centroid = polygon_centroid(&piece.vertices);
-        let fragment = Self {
-            source_offset: self.source_offset + centroid,
-            vertices: piece.vertices.iter().map(|&v| v - centroid).collect(),
-            ..piece
-        };
-        Some((fragment, centroid))
+    pub fn cut(&self, models: &AsteroidModels, point: Vec2, normal: Vec2) -> Vec<RockPiece> {
+        self.clipped(models, point, normal)
+            .into_iter()
+            .map(Self::recentred)
+            .collect()
     }
 
-    /// Cuts off the piece on the `-normal` side of the line through `point` (local space).
-    /// The rest keeps this frame; `None` if either side is empty.
-    pub fn chip(&self, point: Vec2, normal: Vec2) -> Option<Chipped> {
-        let rest = self.clipped(point, normal)?;
-        let (chip, chip_centroid) = self.cut(point, -normal)?;
-        Some(Chipped {
-            rest,
-            chip,
-            chip_centroid,
-        })
-    }
-
-    /// The part on the `normal` side, in this frame, with the cut appended and the cuts
-    /// that no longer form an edge dropped.
-    fn clipped(&self, point: Vec2, normal: Vec2) -> Option<Self> {
-        let vertices = clip_half_plane(&self.vertices, point, normal);
-        if vertices.len() < 3 {
+    /// Cuts off what is on the `-normal` side of the line through `point` (local space).
+    /// The rest keeps this frame; `None` if either side is empty. Where the cut leaves the
+    /// rest in several pieces, all but the biggest come off too.
+    pub fn chip(&self, models: &AsteroidModels, point: Vec2, normal: Vec2) -> Option<Chipped> {
+        let mut kept = self.clipped(models, point, normal).into_iter();
+        let rest = kept.next()?;
+        let mut chips = self.cut(models, point, -normal);
+        if chips.is_empty() {
             return None;
         }
-        let in_source: Vec<Vec2> = vertices.iter().map(|&v| v + self.source_offset).collect();
+        chips.extend(kept.map(Self::recentred));
+        Some(Chipped { rest, chips })
+    }
+
+    fn recentred(self) -> RockPiece {
+        let centroid = self.centroid();
+        RockPiece {
+            shape: Self {
+                source_offset: self.source_offset + centroid,
+                vertices: self.vertices.iter().map(|&v| v - centroid).collect(),
+                ..self
+            },
+            centroid,
+        }
+    }
+
+    /// The pieces on the `normal` side, in this frame, the biggest first.
+    ///
+    /// Goes by the rock as seen from above with its bays, not by the outline: a piece's
+    /// outline spans what rock there is, and what a cut leaves apart becomes several
+    /// pieces, each with the cuts that separate it from the others.
+    fn clipped(&self, models: &AsteroidModels, point: Vec2, normal: Vec2) -> Vec<Self> {
+        let Some(normal) = normal.try_normalize() else {
+            return Vec::new();
+        };
+        let plan = self.source.plan(models).unwrap_or_else(|| {
+            let outline: Vec<Vec2> = self
+                .vertices
+                .iter()
+                .map(|&v| v + self.source_offset)
+                .collect();
+            CrossSection::convex(&outline)
+        });
         let mut cuts = self.cuts.clone();
         cuts.push(Cut {
             point: point + self.source_offset,
             normal,
         });
-        cuts.retain(|cut| {
-            in_source
+        let Some(left) = carved_plan(&plan, &cuts) else {
+            return Vec::new();
+        };
+        let islands = left.island_hulls();
+        let separated: Option<Vec<Vec<Cut>>> = (0..islands.len())
+            .map(|island| {
+                let mut cuts = cuts.clone();
+                for other in (0..islands.len()).filter(|&other| other != island) {
+                    cuts.push(separating_cut(&islands[island], &islands[other])?);
+                }
+                Some(cuts)
+            })
+            .collect();
+        match separated {
+            Some(cuts) => islands
+                .into_iter()
+                .zip(cuts)
+                .map(|(outline, cuts)| self.piece(&plan, outline, cuts))
+                .collect(),
+            // One reaches into another's bay, so no straight cut parts them: they stay one
+            // rock.
+            None => vec![self.piece(&plan, convex_hull(&islands.concat()), cuts)],
+        }
+    }
+
+    /// The piece of this rock with `outline` (source space) that `cuts` carve out of its
+    /// `plan`, without the cuts that don't matter any more.
+    fn piece(&self, plan: &CrossSection, outline: Vec<Vec2>, mut cuts: Vec<Cut>) -> Self {
+        let forms_an_edge = |cut: &Cut| {
+            outline
                 .iter()
-                .filter(|&&v| (v - cut.point).dot(cut.normal).abs() < Self::ON_CUT)
+                .filter(|&&corner| (corner - cut.point).dot(cut.normal).abs() < Self::ON_CUT)
                 .count()
                 >= 2
-        });
-        Some(Self {
+        };
+        // A cut through thin air next to the piece may still keep another piece away.
+        let area = |cuts: &[Cut]| carved_plan(plan, cuts).map_or(0.0, |left| left.area());
+        let is_concave = plan.parts().len() > 1;
+        let mut index = 0;
+        while index < cuts.len() {
+            let cut = cuts.remove(index);
+            let matters = forms_an_edge(&cut)
+                || is_concave && {
+                    let without = area(&cuts);
+                    cuts.insert(index, cut);
+                    let with = area(&cuts);
+                    cuts.remove(index);
+                    without - with > Self::MATTERING_AREA
+                };
+            if matters {
+                cuts.insert(index, cut);
+                index += 1;
+            }
+        }
+        Self {
             source: self.source.clone(),
             cuts,
             source_offset: self.source_offset,
-            height: Self::procedural_height(polygon_width(&vertices) / Self::WIDTH_PER_RADIUS)
-                .min(self.height),
-            vertices,
-        })
+            height: Self::height_for_width(polygon_width(&outline)).min(self.height),
+            vertices: outline
+                .into_iter()
+                .map(|corner| corner - self.source_offset)
+                .collect(),
+        }
     }
 
     pub fn centroid(&self) -> Vec2 {
@@ -223,6 +376,14 @@ impl AsteroidShape {
 
     pub fn area(&self) -> f32 {
         polygon_area(&self.vertices)
+    }
+
+    /// How far the outline reaches from the local origin (m).
+    pub fn reach(&self) -> f32 {
+        self.vertices
+            .iter()
+            .map(|vertex| vertex.length())
+            .fold(0.0, f32::max)
     }
 
     /// Narrowest width of the outline (m).
@@ -295,6 +456,9 @@ impl AsteroidFieldConfig {
     /// `max_chip_width_per_depth` allows), the nearest corner is cut off along its bisector
     /// instead, as deep as gives the largest chip allowed. A convex rock cannot lose a cap
     /// from the middle of a flat face and stay convex.
+    ///
+    /// A hit deeper in a bay than the chip is leaves none: a straight cut there would take
+    /// off the bay's shoulders, metres from the hit.
     pub fn chip_line(
         &self,
         shape: &AsteroidShape,
@@ -308,6 +472,9 @@ impl AsteroidFieldConfig {
         };
 
         let (surface, outward) = nearest_surface(&shape.vertices, local_hit)?;
+        if (surface - local_hit).dot(outward) > depth {
+            return None;
+        }
         let parallel = surface - outward * depth;
         if removed(parallel, outward) <= max_area {
             return Some((parallel, -outward));
@@ -362,7 +529,7 @@ impl Default for AsteroidFieldConfig {
             max_chip_depth: 1.5,
             max_chip_width_per_depth: 5.0,
             chip_speed: 2.5,
-            custom_model_share: 0.5,
+            custom_model_share: 0.1,
         }
     }
 }
@@ -437,24 +604,6 @@ fn build_rock(
     };
 }
 
-/// Convex outline of a procedural asteroid: points around a circle with jittered radius,
-/// then hulled, centred on the centroid. Depends only on `seed` and `radius`, so clients
-/// can rebuild it from a replicated [`AsteroidSource::Procedural`].
-pub fn procedural_outline(seed: u64, radius: f32) -> Vec<Vec2> {
-    let mut rng = ChaCha8Rng::seed_from_u64(seed);
-    let n = rng.random_range(7..14);
-    let points: Vec<Vec2> = (0..n)
-        .map(|i| {
-            let angle = (i as f32 + rng.random_range(-0.35..0.35)) / n as f32 * TAU;
-            let r = radius * rng.random_range(0.65..1.0);
-            Vec2::from_angle(angle) * r
-        })
-        .collect();
-    let hull = convex_hull(&points);
-    let centroid = polygon_centroid(&hull);
-    hull.into_iter().map(|p| p - centroid).collect()
-}
-
 /// Physics, shape and health for an asteroid.
 pub fn asteroid_bundle(
     shape: AsteroidShape,
@@ -494,6 +643,7 @@ pub(crate) fn spawn_asteroid_field(
     zones: Query<&ExtractionZone>,
 ) {
     let model_ids: Vec<AsteroidModelId> = models.ids().collect();
+    // Where each rock is and its radius, which doesn't tell its family: what deposits go by.
     let mut placed: Vec<(Vec2, f32)> = Vec::new();
     let mut rocks: Vec<(AsteroidShape, Vec2, Vec2, f32)> = Vec::new();
     let mut attempts = 0;
@@ -503,24 +653,6 @@ pub(crate) fn spawn_asteroid_field(
         // Bias towards smaller asteroids: lots of small, few big.
         let t: f32 = rng.random_range(0.0..1.0);
         let radius = field.min_radius + (field.max_radius - field.min_radius) * t * t;
-        let pos = Vec2::from_angle(rng.random_range(0.0..TAU))
-            * rng.random_range(0.0..1.0f32).sqrt()
-            * (arena.radius - radius - 5.0);
-
-        if pos.length() < field.spawn_clearance + radius
-            || !footprint.is_clear(pos, radius + 2.0)
-            || !clear_of_zones(zones.iter(), pos, radius + 2.0)
-        {
-            continue;
-        }
-        if placed
-            .iter()
-            .any(|&(p, r)| p.distance(pos) < r + radius + 1.0)
-        {
-            continue;
-        }
-        placed.push((pos, radius));
-
         let shape = if !model_ids.is_empty()
             && rng.random_bool(field.custom_model_share.clamp(0.0, 1.0).into())
         {
@@ -528,8 +660,26 @@ pub(crate) fn spawn_asteroid_field(
             let model = models.get(id).expect("id comes from the registry");
             AsteroidShape::model(id, model, radius)
         } else {
-            AsteroidShape::procedural(rng.random(), radius)
+            AsteroidShape::procedural(RockFamily::draw(&mut *rng), rng.random(), radius)
         };
+        let reach = shape.reach();
+        let pos = Vec2::from_angle(rng.random_range(0.0..TAU))
+            * rng.random_range(0.0..1.0f32).sqrt()
+            * (arena.radius - reach - 5.0);
+
+        if pos.length() < field.spawn_clearance + reach
+            || !footprint.is_clear(pos, reach + 2.0)
+            || !clear_of_zones(zones.iter(), pos, reach + 2.0)
+        {
+            continue;
+        }
+        if rocks
+            .iter()
+            .any(|(other, p, ..)| p.distance(pos) < other.reach() + reach + 1.0)
+        {
+            continue;
+        }
+        placed.push((pos, radius));
         let velocity = Vec2::from_angle(rng.random_range(0.0..TAU))
             * rng.random_range(0.0..field.max_initial_speed);
         let spin = rng.random_range(-field.max_initial_spin..field.max_initial_spin);
@@ -577,6 +727,7 @@ pub(crate) fn chip_asteroids(
     config: Res<AsteroidFieldConfig>,
     crystal_config: Res<CrystalConfig>,
     pickup_config: Res<PickupConfig>,
+    models: Res<AsteroidModels>,
     mut asteroids: Query<
         (
             &AsteroidShape,
@@ -593,7 +744,7 @@ pub(crate) fn chip_asteroids(
     // Shapes are inserted at the end: a rock hit twice in one tick is chipped twice.
     let mut chipped: EntityHashMap<AsteroidShape> = EntityHashMap::default();
     for hit in hits.read() {
-        let Ok((shape, deposit, mut health, position, rotation, lin_vel, ang_vel)) =
+        let Ok((shape, mut deposit, mut health, position, rotation, lin_vel, ang_vel)) =
             asteroids.get_mut(hit.target)
         else {
             continue;
@@ -606,12 +757,7 @@ pub(crate) fn chip_asteroids(
         let Some((cut_point, cut_normal)) = config.chip_line(&shape, local_hit, hit.amount) else {
             continue;
         };
-        let Some(Chipped {
-            rest,
-            chip,
-            chip_centroid,
-        }) = shape.chip(cut_point, cut_normal)
-        else {
+        let Some(Chipped { rest, chips }) = shape.chip(&models, cut_point, cut_normal) else {
             continue;
         };
         if !config.is_fragment(&rest) {
@@ -619,51 +765,62 @@ pub(crate) fn chip_asteroids(
         }
 
         let area = shape.area().max(1e-6);
-        let chip_deposit =
-            deposit.map(|mut deposit| deposit.take_chip(&mut rng, chip.area() / area));
         health.max = (rest.area() * config.health_per_area).max(1.0);
         health.current *= rest.area() / area;
 
         let normal = *rotation * -cut_normal;
-        let offset = *rotation * (chip_centroid - shape.centroid());
-        let surface_velocity = lin_vel.0 + ang_vel.0 * offset.perp();
         let shot = hit.direction.normalize_or_zero();
         let along_surface = shot - normal * shot.dot(normal);
-        let chip_velocity =
-            surface_velocity + (normal + along_surface * CHIP_SHOT_SHARE) * config.chip_speed;
+        let mut area_left = area;
+        for RockPiece {
+            shape: chip,
+            centroid: chip_centroid,
+        } in chips
+        {
+            // Of what the pieces before it left.
+            let share = (chip.area() / area_left).min(1.0);
+            area_left = (area_left - chip.area()).max(1e-6);
+            let chip_deposit = deposit
+                .as_deref_mut()
+                .map(|deposit| deposit.take_chip(&mut rng, share));
+            let offset = *rotation * (chip_centroid - shape.centroid());
+            let surface_velocity = lin_vel.0 + ang_vel.0 * offset.perp();
+            let chip_velocity =
+                surface_velocity + (normal + along_surface * CHIP_SHOT_SHARE) * config.chip_speed;
 
-        // A chip too small to be a fragment is dust.
-        if config.is_fragment(&chip) {
-            let mut fragment = commands.spawn((
-                asteroid_bundle(
-                    chip,
-                    &config,
-                    position.0 + *rotation * chip_centroid,
-                    rotation.as_radians(),
-                ),
-                LinearVelocity(chip_velocity),
-                AngularVelocity(ang_vel.0),
-            ));
-            if let Some(chip_deposit) = chip_deposit {
-                fragment.insert(chip_deposit);
+            // A chip too small to be a fragment is dust.
+            if config.is_fragment(&chip) {
+                let mut fragment = commands.spawn((
+                    asteroid_bundle(
+                        chip,
+                        &config,
+                        position.0 + *rotation * chip_centroid,
+                        rotation.as_radians(),
+                    ),
+                    LinearVelocity(chip_velocity),
+                    AngularVelocity(ang_vel.0),
+                ));
+                if let Some(chip_deposit) = chip_deposit {
+                    fragment.insert(chip_deposit);
+                }
+            } else if let Some(chip_deposit) = chip_deposit {
+                let spilled = whole_units(
+                    &mut rng,
+                    chip_deposit.reserve as f32 * crystal_config.blasting_efficiency,
+                );
+                spawn_crystal_pickups(
+                    &mut commands,
+                    &mut rng,
+                    &pickup_config,
+                    &crystal_config,
+                    Spill {
+                        crystals: Crystals::of(chip_deposit.kind, spilled),
+                        origin: hit.point + normal * (pickup_config.radius + 0.3),
+                        velocity: surface_velocity,
+                        direction: normal,
+                    },
+                );
             }
-        } else if let Some(chip_deposit) = chip_deposit {
-            let spilled = whole_units(
-                &mut rng,
-                chip_deposit.reserve as f32 * crystal_config.blasting_efficiency,
-            );
-            spawn_crystal_pickups(
-                &mut commands,
-                &mut rng,
-                &pickup_config,
-                &crystal_config,
-                Spill {
-                    crystals: Crystals::of(chip_deposit.kind, spilled),
-                    origin: hit.point + normal * (pickup_config.radius + 0.3),
-                    velocity: surface_velocity,
-                    direction: normal,
-                },
-            );
         }
         chipped.insert(hit.target, rest);
     }
@@ -686,6 +843,7 @@ pub(crate) fn split_asteroids(
     mut rng: ResMut<SimRng>,
     config: Res<AsteroidFieldConfig>,
     crystal_config: Res<CrystalConfig>,
+    models: Res<AsteroidModels>,
     asteroids: Query<
         (
             &AsteroidShape,
@@ -699,6 +857,7 @@ pub(crate) fn split_asteroids(
     >,
 ) {
     for event in destroyed.read() {
+        let models = &*models;
         let Ok((shape, deposit, position, rotation, lin_vel, ang_vel)) =
             asteroids.get(event.entity)
         else {
@@ -719,13 +878,19 @@ pub(crate) fn split_asteroids(
         let pieces: Vec<(AsteroidShape, Vec2, Vec2)> = if shape.area() < config.crumble_area {
             [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)]
                 .into_iter()
-                .filter_map(|(along, across)| {
-                    let (half, half_centroid) = shape.cut(centroid, local_dir * along)?;
-                    let (quarter, quarter_centroid) =
-                        half.cut(centroid - half_centroid, local_normal * across)?;
-                    let piece_centroid = half_centroid + quarter_centroid;
+                .flat_map(|(along, across)| {
+                    let halves = shape.cut(models, centroid, local_dir * along);
+                    halves.into_iter().flat_map(move |half| {
+                        let line = centroid - half.centroid;
+                        half.shape
+                            .cut(models, line, local_normal * across)
+                            .into_iter()
+                            .map(move |quarter| (quarter.shape, half.centroid + quarter.centroid))
+                    })
+                })
+                .map(|(quarter, piece_centroid)| {
                     let push = (piece_centroid - centroid).normalize_or_zero() * config.chip_speed;
-                    Some((quarter, piece_centroid, push))
+                    (quarter, piece_centroid, push)
                 })
                 .collect()
         } else {
@@ -733,13 +898,12 @@ pub(crate) fn split_asteroids(
             let local_point = local_hit.lerp(centroid, config.split_centroid_pull.clamp(0.0, 1.0));
             [1.0, -1.0]
                 .into_iter()
-                .filter_map(|side| {
-                    let (half, half_centroid) = shape.cut(local_point, local_normal * side)?;
-                    Some((
-                        half,
-                        half_centroid,
-                        local_normal * side * config.split_separation_speed,
-                    ))
+                .flat_map(|side| {
+                    let push = local_normal * side * config.split_separation_speed;
+                    shape
+                        .cut(models, local_point, local_normal * side)
+                        .into_iter()
+                        .map(move |piece| (piece.shape, piece.centroid, push))
                 })
                 .collect()
         };
@@ -774,17 +938,31 @@ pub(crate) fn split_asteroids(
 mod tests {
     use super::*;
 
+    fn biggest(shape: &AsteroidShape, point: Vec2, normal: Vec2) -> AsteroidShape {
+        let models = AsteroidModels::default();
+        shape.cut(&models, point, normal).swap_remove(0).shape
+    }
+
+    fn section(shape: &AsteroidShape) -> CrossSection {
+        RockMesh::new(shape, &AsteroidModels::default(), None)
+            .and_then(|mesh| mesh.cross_section())
+            .expect("a rock on the plane")
+    }
+
+    /// Whether the rock hangs together, but for crumbs where its mesh rounds its outline.
+    fn is_in_one_piece(shape: &AsteroidShape) -> bool {
+        let islands = section(shape).island_hulls();
+        let crumbs: f32 = islands[1..].iter().map(|crumb| polygon_area(crumb)).sum();
+        crumbs < 0.01 * shape.area()
+    }
+
     /// The client rebuilds fragment meshes from the source and the cuts, so a fragment's
     /// outline must equal the source outline clipped by its cuts, shifted into local space.
     #[test]
     fn fragment_outline_matches_source_clipped_by_cuts() {
-        let source = AsteroidShape::procedural(42, 5.0);
-        let (first, _) = source
-            .cut(Vec2::new(0.5, 0.2), Vec2::new(1.0, 0.3).normalize())
-            .unwrap();
-        let (second, _) = first
-            .cut(Vec2::new(-0.4, 0.8), Vec2::new(-0.2, 1.0).normalize())
-            .unwrap();
+        let source = AsteroidShape::procedural(RockFamily::Boulder, 42, 5.0);
+        let first = biggest(&source, Vec2::new(0.5, 0.2), Vec2::new(1.0, 0.3));
+        let second = biggest(&first, Vec2::new(-0.4, 0.8), Vec2::new(-0.2, 1.0));
         assert_eq!(second.cuts.len(), 2);
 
         let mut expected = source.vertices.clone();
@@ -806,10 +984,10 @@ mod tests {
 
     #[test]
     fn thin_fragments_are_lower_and_cast_shorter_shadows() {
-        let rock = AsteroidShape::procedural(42, 8.0);
+        let rock = AsteroidShape::procedural(RockFamily::Boulder, 42, 8.0);
         let edge = rock.vertices.iter().map(|v| v.x).fold(f32::MIN, f32::max);
-        let (sliver, _) = rock.cut(Vec2::new(edge - 0.8, 0.0), Vec2::X).unwrap();
-        let (chipped, _) = rock.cut(Vec2::new(edge - 0.8, 0.0), -Vec2::X).unwrap();
+        let sliver = biggest(&rock, Vec2::new(edge - 0.8, 0.0), Vec2::X);
+        let chipped = biggest(&rock, Vec2::new(edge - 0.8, 0.0), -Vec2::X);
         assert!(sliver.thickness() < 0.85);
         assert!(
             sliver.height < rock.height * 0.25,
@@ -831,16 +1009,119 @@ mod tests {
         };
         assert!(top(&sliver) < top(&rock) * 0.25);
 
-        let (sliver_of_sliver, _) = sliver.cut(Vec2::ZERO, Vec2::Y).unwrap();
+        let sliver_of_sliver = biggest(&sliver, Vec2::ZERO, Vec2::Y);
         assert!(
             sliver_of_sliver.height <= sliver.height,
             "never taller than the parent"
         );
     }
 
+    /// A cut right across a bay, below its bottom's level, leaves its two shoulders: two
+    /// pieces, each with its own outline and mesh, not one with a gap.
     #[test]
-    fn procedural_outline_is_reproducible() {
-        assert_eq!(procedural_outline(9, 3.0), procedural_outline(9, 3.0));
-        assert_ne!(procedural_outline(9, 3.0), procedural_outline(10, 3.0));
+    fn a_cut_across_a_bay_leaves_two_pieces() {
+        let models = AsteroidModels::default();
+        for seed in 0..10 {
+            let rock = AsteroidShape::procedural(RockFamily::Bitten, seed, 6.0);
+            let section = section(&rock);
+            // Where the bay is: the outline's point farthest from the rock.
+            let (mouth, outward) = (0..rock.vertices.len())
+                .map(|index| {
+                    let next = rock.vertices[(index + 1) % rock.vertices.len()];
+                    let edge = next - rock.vertices[index];
+                    let middle = rock.vertices[index].midpoint(next);
+                    (middle, -edge.perp().normalize())
+                })
+                .max_by(|a, b| section.distance(a.0).total_cmp(&section.distance(b.0)))
+                .unwrap();
+            let depth = section.distance(mouth);
+            assert!(depth > 1.0, "seed {seed}: a bay {depth} m deep");
+            let shoulders = rock.cut(&models, mouth - outward * depth * 0.5, outward);
+            assert_eq!(shoulders.len(), 2, "seed {seed}");
+            for shoulder in &shoulders {
+                let area = self::section(&shoulder.shape).area();
+                assert!(area > 0.8 * shoulder.shape.area(), "seed {seed}: no gap");
+                assert!(is_in_one_piece(&shoulder.shape), "seed {seed}");
+            }
+        }
+    }
+
+    /// Cutting any family any way loses no rock and leaves only pieces that hang together,
+    /// with outlines that span them and meshes of their own.
+    #[test]
+    fn cuts_of_every_family_keep_all_the_rock_in_whole_pieces() {
+        let models = AsteroidModels::default();
+        for family in RockFamily::ALL {
+            for seed in 0..12 {
+                let rock = AsteroidShape::procedural(family, seed, 5.0);
+                let mut pieces = vec![rock.clone()];
+                for turn in 0..3 {
+                    let normal = Vec2::from_angle(seed as f32 + turn as f32 * 2.1);
+                    pieces = pieces
+                        .iter()
+                        .flat_map(|piece| {
+                            let mut halves = piece.cut(&models, Vec2::ZERO, normal);
+                            halves.extend(piece.cut(&models, Vec2::ZERO, -normal));
+                            halves
+                        })
+                        .map(|piece| piece.shape)
+                        .collect();
+                }
+                let mut area = 0.0;
+                for piece in &pieces {
+                    let section = section(piece);
+                    area += section.area();
+                    if piece.area() < 0.5 {
+                        continue;
+                    }
+                    assert!(is_in_one_piece(piece), "{family:?} {seed}");
+                    let hull = convex_hull(&section.parts().concat());
+                    assert!(
+                        (polygon_area(&hull) - piece.area()).abs() < 0.06 * piece.area().max(1.0),
+                        "{family:?} {seed}: outline {} around {}",
+                        piece.area(),
+                        polygon_area(&hull)
+                    );
+                }
+                let whole = self::section(&rock).area();
+                assert!(
+                    (area - whole).abs() < 0.01 * whole,
+                    "{family:?} {seed}: {area} of {whole}"
+                );
+            }
+        }
+    }
+
+    /// A hit on the bottom of a bay leaves the shoulders alone.
+    #[test]
+    fn a_hit_deep_in_a_bay_takes_no_chip() {
+        let config = AsteroidFieldConfig::default();
+        let rock = AsteroidShape::procedural(RockFamily::Bitten, 3, 8.0);
+        let deepest = section(&rock)
+            .surface()
+            .iter()
+            .map(|edge| edge[0])
+            .max_by(|&a, &b| {
+                let depth = |point| crate::geometry::polygon_distance(&rock.vertices, point);
+                depth(a).total_cmp(&depth(b))
+            })
+            .unwrap();
+        assert!(config.chip_line(&rock, deepest, 10.0).is_none());
+        assert!(config.chip_line(&rock, rock.vertices[0], 10.0).is_some());
+    }
+
+    /// The families take the same share of the field: about the same area at a radius.
+    #[test]
+    fn families_are_about_as_big_as_each_other() {
+        let mean_area = |family| {
+            let area = |seed| section(&AsteroidShape::procedural(family, seed, 5.0)).area();
+            (0..40).map(area).sum::<f32>() / 40.0
+        };
+        let boulder = mean_area(RockFamily::Boulder);
+        for family in RockFamily::ALL {
+            let share = mean_area(family) / boulder;
+            println!("{family:?}: {share}");
+            assert!((0.75..1.15).contains(&share), "{family:?}: {share}");
+        }
     }
 }

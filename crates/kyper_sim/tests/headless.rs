@@ -568,7 +568,7 @@ fn on_several_seeds<T: Send>(scene: impl Fn(u64) -> T + Sync) -> Vec<T> {
 fn spawn_test_asteroid(app: &mut App, position: Vec2, radius: f32) -> Entity {
     use kyper_sim::asteroid::{AsteroidFieldConfig, asteroid_bundle};
     let config = app.world().resource::<AsteroidFieldConfig>().clone();
-    let shape = AsteroidShape::procedural(7, radius);
+    let shape = AsteroidShape::procedural(RockFamily::Boulder, 7, radius);
     app.world_mut()
         .spawn(asteroid_bundle(shape, &config, position, 0.0))
         .id()
@@ -2534,7 +2534,11 @@ fn a_chip_under_a_rig_knocks_it_loose() {
         let shape = app.world().get::<AsteroidShape>(rock).unwrap().clone();
         let (surface, outward) = nearest_surface(&shape.vertices, point).unwrap();
         let rest = shape
-            .chip(surface - outward * 0.3, -outward)
+            .chip(
+                &AsteroidModels::default(),
+                surface - outward * 0.3,
+                -outward,
+            )
             .expect("a chip")
             .rest;
         app.world_mut().entity_mut(rock).insert(rest);
@@ -10199,12 +10203,7 @@ fn spawn_test_sentry(app: &mut App, rock: Entity, direction: Vec2) -> Entity {
     let config = app.world().resource::<SentryConfig>().clone();
     let rock_position = app.world().get::<Position>(rock).unwrap().0;
     let rock_rotation = Rot2::from(*app.world().get::<Rotation>(rock).unwrap());
-    let outline = app
-        .world()
-        .get::<AsteroidShape>(rock)
-        .unwrap()
-        .vertices
-        .clone();
+    let section = app.world().get::<CrossSection>(rock).unwrap().clone();
     let sentry = {
         let mut commands = app.world_mut().commands();
         kyper_sim::sentry::spawn_sentry(
@@ -10213,7 +10212,7 @@ fn spawn_test_sentry(app: &mut App, rock: Entity, direction: Vec2) -> Entity {
             rock,
             rock_position,
             rock_rotation,
-            &outline,
+            &section,
             direction,
         )
     };

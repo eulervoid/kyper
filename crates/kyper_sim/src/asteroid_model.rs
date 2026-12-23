@@ -1,15 +1,18 @@
 //! Custom asteroid meshes, loaded from glTF files.
 //!
-//! The simulation only uses a model's top-down outline (the convex hull of its vertices
-//! projected onto the XY plane). The triangles are kept here so the client can build
-//! visuals from the same data the server used, but the sim never looks at them.
+//! Cuts and health go by a model's outline from above, and its collider is its
+//! cross-section, so it may be concave. The rock's mesh is built from the same triangles on
+//! the server and the clients ([`crate::rock_mesh`]).
 
 use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use parry3d::shape::{TriMesh, TriMeshFlags};
+
 use crate::geometry::{convex_hull, polygon_area, polygon_centroid};
+use crate::slice::CrossSection;
 
 /// Index into [`AsteroidModels`]. Server and clients load the same directory in the same
 /// (sorted) order, so ids agree across the network.
@@ -26,6 +29,8 @@ pub struct AsteroidModel {
     pub triangles: Vec<[u32; 3]>,
     /// Convex, counter-clockwise footprint of the mesh, centred on its centroid.
     pub outline: Vec<Vec2>,
+    /// Where the mesh crosses the plane, bays and all.
+    pub section: CrossSection,
     /// Vertical extent in model space.
     pub height: f32,
 }
@@ -65,11 +70,24 @@ impl AsteroidModel {
         });
         let center = centroid.extend((min_z + max_z) * 0.5);
 
+        let positions: Vec<Vec3> = positions.iter().map(|&p| (p - center) / radius).collect();
+        let outline: Vec<Vec2> = hull.iter().map(|&v| (v - centroid) / radius).collect();
+        // glTF splits vertices along normal and UV seams; the section needs them merged.
+        let section = TriMesh::with_flags(
+            positions.clone(),
+            triangles.clone(),
+            TriMeshFlags::MERGE_DUPLICATE_VERTICES,
+        )
+        .ok()
+        .and_then(|mesh| CrossSection::of_mesh(mesh.vertices(), mesh.indices()))
+        .unwrap_or_else(|| CrossSection::convex(&outline));
+
         Ok(Self {
             name: name.into(),
-            positions: positions.iter().map(|&p| (p - center) / radius).collect(),
+            positions,
             triangles,
-            outline: hull.iter().map(|&v| (v - centroid) / radius).collect(),
+            outline,
+            section,
             height: (max_z - min_z) / radius,
         })
     }

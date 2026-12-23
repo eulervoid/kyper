@@ -784,6 +784,8 @@ A ship can launch a **probe** along its aim: a small body that scans its surroun
   | time on ambush | – | 0.1 % (0.2) | – | 0.1 % (0.2) |
   | time on take cover | – | 0.0 % (0.1) | – | 0.0 % (0.0) |
 
+  With docking by beam (§6.5; 2026-12-23, with the Guards), all of it within chance of the "now, Guards" column: 62.5 % (28.9) of the pilots out, 92.0 (50.5) credits banked, 10.9 % (15.7) destroyed on the way out. They spend longer evacuating, 10.4 % (4.6) of their time instead of 6.2 %, as docking takes longer than touching the hull did.
+
   Pilots get out four times as often as before and bank six times as much, without Guards two and a half times as often and twice as much. Rocks, hazards and the clock, which took over half of them, take next to none. Not all of it need be the pilots' doing, as the world changed a little meanwhile, too (rigs, §6.4). What got worse: rivals destroy more of them (21.9 % against 12.5 %, 1.4 standard errors, and one without Guards, so it may be chance), probably since those who used to die on rocks now live to meet each other, and fight more (`engage`). Of 24 ships destroyed by other ships 22 were fleeing. The Guards' share is the same, though pilots live through more of their match. Pilots also wander more (5 % of the time), as they leave alone what they gave up on or a sentry covers. A tick takes about as long as before (0.3 ms more at most, `soak_extraction_under_guards` below).
 
   Parts that break one by one (§3.3) came after this table and left it within chance (2026-12-23, seeds 1–16, with Guards; "now" → with parts): credits 76.8 → 94.7 (sd 38.7; 1.2 standard errors), out 62.5 % → 62.5 %, destroyed by the Guards 15.6 % → 12.5 %, by rivals 21.9 % → 21.9 %, by the arena 0.0 % → 3.1 %.

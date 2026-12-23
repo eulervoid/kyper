@@ -98,8 +98,9 @@
 //! their strength for the whole match (`0` is broken; parts in the order of
 //! `ShipStats::breakable_parts`, the ones left out stay whole), to look at damaged ships and
 //! their HUD (local matches only).
-//! `KYPER_SHIELD=<share>` sets every shield's charge once, half a second into the match (or as a
-//! transport appears), and `KYPER_TRANSPORT_AT=<x>,<y>` puts a waiting transport there, to look
+//! `KYPER_SHIELD=<share>` sets the local ships' shields to that share of their charge once, half a
+//! second into the match, and holds all others there, so held fire keeps hitting (or breaking) the
+//! same shield. `KYPER_TRANSPORT_AT=<x>,<y>` puts a waiting transport there, to look
 //! at shields being hit and recharged (local matches only).
 //! `KYPER_NOTICES=1` keeps the longest notices showing in every view's notice area, and
 //! the longest salvage and canister prompts in its prompt slot, to check that nothing in
@@ -175,7 +176,7 @@ use crate::input::{ControlledShip, HeldInput, HeldPress, PlayerController};
 use crate::livery;
 use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster};
 use crate::ui::{self, UiFont, colors};
-use crate::{GameState, LocalShips, net};
+use crate::{GameState, LocalShip, LocalShips, net};
 
 mod motion_report;
 mod pipeline_report;
@@ -300,7 +301,7 @@ pub fn plugin(app: &mut App) {
             drop_guard_probe_once.run_if(|| std::env::var_os("KYPER_GUARD_PROBE_AT").is_some()),
             line_up_breakups.run_if(|| std::env::var_os("KYPER_BREAKUPS").is_some()),
             hold_part_damage.run_if(|| std::env::var_os("KYPER_PART_DAMAGE").is_some()),
-            set_shields_once.run_if(|| std::env::var_os("KYPER_SHIELD").is_some()),
+            hold_shields.run_if(|| std::env::var_os("KYPER_SHIELD").is_some()),
             spawn_scout_once.run_if(|| std::env::var_os("KYPER_GUARD_SCOUT").is_some()),
         )
             .chain()
@@ -1188,15 +1189,11 @@ fn hold_part_damage(mut ships: Query<&mut PartConditions, With<Ship>>) {
     }
 }
 
-/// On what `KYPER_SHIELD` has set.
-#[derive(Component)]
-struct ShieldSet;
-
 /// `KYPER_SHIELD`, see the module docs.
-fn set_shields_once(
+fn hold_shields(
     tick: Res<SimTick>,
-    mut shields: Query<(Entity, &mut Shield), Without<ShieldSet>>,
-    mut commands: Commands,
+    mut shields: Query<(&mut Shield, Has<LocalShip>)>,
+    mut local_ones_set: Local<bool>,
 ) {
     const SETTLED_TICK: u64 = 32;
     let share = std::env::var("KYPER_SHIELD")
@@ -1205,14 +1202,20 @@ fn set_shields_once(
     let Some(share) = share.filter(|_| tick.0 >= SETTLED_TICK) else {
         return;
     };
-    for (entity, mut shield) in &mut shields {
-        shield.charge = shield.max * share.clamp(0.0, 1.0);
-        commands.entity(entity).insert(ShieldSet);
+    for (mut shield, is_local) in &mut shields {
+        if !(is_local && *local_ones_set) {
+            shield.charge = shield.max * share.clamp(0.0, 1.0);
+        }
     }
+    *local_ones_set = true;
 }
 
 /// `KYPER_TRANSPORT_AT`, see the module docs.
-fn spawn_waiting_transport(mut commands: Commands, config: Res<TransportConfig>) {
+fn spawn_waiting_transport(
+    mut commands: Commands,
+    config: Res<TransportConfig>,
+    ships: Res<ShipConfig>,
+) {
     let value = std::env::var("KYPER_TRANSPORT_AT").unwrap_or_default();
     let place = value
         .split_once(',')
@@ -1224,9 +1227,9 @@ fn spawn_waiting_transport(mut commands: Commands, config: Res<TransportConfig>)
     let state = TransportState::Waiting {
         departs_tick: u64::MAX,
     };
-    // Nobody called it, so nobody docks.
-    let nobody = commands.spawn(DespawnOnExit(MatchState::Running)).id();
-    commands.spawn(transport_bundle(&config, nobody, place, Vec2::Y, state));
+    // It leaves without a caller in play: an unpiloted ship that never comes to dock.
+    let caller = spawn_ship(&mut commands, &ships, place + Vec2::new(0.0, 60.0));
+    commands.spawn(transport_bundle(&config, caller, place, Vec2::Y, state));
 }
 
 /// `KYPER_BREAKUPS`, see the module docs.

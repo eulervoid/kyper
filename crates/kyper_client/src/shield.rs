@@ -47,21 +47,21 @@ const RECHARGED: Film = Film {
 };
 /// A strike on a full shield and on a nearly empty one. In between, it blends.
 const STRIKE_FULL: StrikeLook = StrikeLook {
-    reach: 0.8,
-    brightness: 2.4,
-    film: 0.55,
+    reach: 0.75,
+    brightness: 4.0,
+    film: 0.45,
     secs: 0.35,
     flicker: 0.0,
 };
 const STRIKE_EMPTY: StrikeLook = StrikeLook {
-    reach: 1.5,
-    brightness: 1.2,
+    reach: 1.6,
+    brightness: 2.2,
     film: 0.4,
     secs: 0.55,
     flicker: 0.8,
 };
 /// How far a strike has spread by its end, of its reach: it starts at half.
-const STRIKE_SPREAD: f32 = 1.4;
+const STRIKE_SPREAD: f32 = 1.5;
 /// How often (Hz) a flickering strike or crackle changes brightness.
 const FLICKER_HZ: f32 = 28.0;
 /// Below this share of its charge a shield crackles between hits, more often the emptier
@@ -70,7 +70,7 @@ const CRACKLE_BELOW: f32 = 0.35;
 const CRACKLE_RATE: f32 = 4.0;
 const CRACKLE_LOOK: StrikeLook = StrikeLook {
     reach: 0.6,
-    brightness: 1.0,
+    brightness: 2.0,
     film: 0.12,
     secs: 0.14,
     flicker: 1.0,
@@ -139,19 +139,18 @@ pub(crate) struct ShieldOutline {
     bounds: Rect,
     /// How far (m) out it stands.
     margin: f32,
-    /// Height (m) it is drawn at.
+    /// How softly (m) its corners bend.
+    smoothing: f32,
+    /// Height (m) it is drawn at. It covers the body even where that is higher.
     z: f32,
 }
 
 impl ShieldOutline {
-    /// How softly (m) the corners bend.
-    const SMOOTHING: f32 = 0.3;
-    const SHIP_MARGIN: f32 = 0.65;
-    const TRANSPORT_MARGIN: f32 = 1.1;
+    const SHIP_MARGIN: f32 = 0.5;
+    const TRANSPORT_MARGIN: f32 = 0.9;
 
-    /// Above the hull and turret.
     fn ship(stats: &ShipStats, modules: &ModuleConfig) -> Self {
-        Self::around(&stats.outline(modules), Self::SHIP_MARGIN, 0.5)
+        Self::around(&stats.outline(modules), Self::SHIP_MARGIN, 0.14, 0.5)
     }
 
     fn transport(config: &TransportConfig) -> Self {
@@ -162,10 +161,10 @@ impl ShieldOutline {
             half * Vec2::new(1.0, -1.0),
             half * Vec2::new(-1.0, 1.0),
         ];
-        Self::around(&corners, Self::TRANSPORT_MARGIN, 1.2)
+        Self::around(&corners, Self::TRANSPORT_MARGIN, 0.55, 0.5)
     }
 
-    fn around(body: &[Vec2], margin: f32, z: f32) -> Self {
+    fn around(body: &[Vec2], margin: f32, smoothing: f32, z: f32) -> Self {
         let corners = convex_hull(body);
         let next = corners.iter().cycle().skip(1);
         let mut sides: Vec<(Vec2, Vec2)> = corners.iter().copied().zip(next.copied()).collect();
@@ -193,6 +192,7 @@ impl ShieldOutline {
                     .unwrap_or_default(),
             ),
             margin,
+            smoothing,
             z,
         }
     }
@@ -207,9 +207,9 @@ impl ShieldOutline {
         };
         let nearest = distances().fold(f32::NEG_INFINITY, f32::max);
         let sum: f32 = distances()
-            .map(|distance| ((distance - nearest) / Self::SMOOTHING).exp())
+            .map(|distance| ((distance - nearest) / self.smoothing).exp())
             .sum();
-        nearest + Self::SMOOTHING * sum.ln() - self.margin
+        nearest + self.smoothing * sum.ln() - self.margin
     }
 
     /// Where a shot that reached `point` (local) flying along `direction` (local, unit)
@@ -252,6 +252,11 @@ impl ShieldOutline {
         mesh
     }
 
+    /// How far (m) its middle lies in from the rim.
+    fn depth(&self) -> f32 {
+        -self.signed_distance(self.bounds.center())
+    }
+
     fn write_to(&self, params: &mut ShieldParams) {
         params.edges = [Vec4::ZERO; MAX_EDGES];
         for (packed, &(normal, offset)) in params.edges.iter_mut().zip(&self.edges) {
@@ -259,8 +264,8 @@ impl ShieldOutline {
         }
         params.edge_count = self.edges.len() as u32;
         params.margin = self.margin;
-        params.smoothing = Self::SMOOTHING;
-        params.depth = -self.signed_distance(self.bounds.center());
+        params.smoothing = self.smoothing;
+        params.depth = self.depth();
     }
 }
 
@@ -510,17 +515,26 @@ fn detect_shield_impacts(
 
 fn show_shield_strikes(
     mut landed: MessageReader<ShotLanded>,
-    mut shielded: Query<(&Position, &Transform, &Shield, &mut ShieldBubble)>,
+    mut shielded: Query<(
+        &Position,
+        &Transform,
+        &Shield,
+        &ShieldOutline,
+        &mut ShieldBubble,
+    )>,
 ) {
     for shot in landed.read() {
         if shot.surface != HitSurface::Shield {
             continue;
         }
-        let Ok((center, transform, shield, mut bubble)) = shielded.get_mut(shot.target) else {
+        let Ok((center, transform, shield, outline, mut bubble)) = shielded.get_mut(shot.target)
+        else {
             continue;
         };
         let local = transform.rotation.inverse() * (shot.at - center.0).extend(0.0);
-        let look = StrikeLook::for_charge(shield.fraction());
+        let mut look = StrikeLook::for_charge(shield.fraction());
+        // Wider on a big shield, or it would be lost on it.
+        look.reach *= outline.depth().max(1.0).sqrt();
         bubble.strike(local.truncate(), look, shot.seed);
         bubble.light_up(Film {
             brightness: look.film,

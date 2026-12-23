@@ -33,8 +33,8 @@ struct ShieldParams {
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> params: ShieldParams;
 
-const DEEP_BLUE: vec3<f32> = vec3(0.10, 0.42, 1.0);
-const PALE_BLUE: vec3<f32> = vec3(0.35, 0.85, 1.0);
+const DEEP_BLUE: vec3<f32> = vec3(0.03, 0.26, 1.0);
+const PALE_BLUE: vec3<f32> = vec3(0.12, 0.60, 1.0);
 const WHITE_HOT: vec3<f32> = vec3(0.75, 0.95, 1.0);
 /// How high the bubble arches, as a share of its half width.
 const ARCH: f32 = 0.7;
@@ -95,8 +95,9 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     let sheen = 0.5 * pow(facing, 60.0) + 0.14 * pow(facing, 9.0);
 
     // The whole film. A weak one is patchy.
-    let patches = noise(point * 2.6 + vec2(floor(params.seconds * 14.0) * 3.7));
-    let whole = mix(1.0, smoothstep(0.3, 0.7, patches) * 1.2, params.weakness);
+    let jump = vec2(floor(params.seconds * 14.0) * 3.7);
+    let patches = 0.6 * noise(point * 1.9 + jump) + 0.4 * noise(point * 5.3 - jump);
+    let whole = mix(1.0, 0.25 + 0.95 * smoothstep(0.25, 0.75, patches), params.weakness);
     let film = 0.07 + rim + sheen;
     let tint = mix(PALE_BLUE, DEEP_BLUE, pow(lean, 2.0));
     var color = tint * film * params.film * whole;
@@ -132,8 +133,8 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     // Breaking: the rim flies apart, tearing into shreds.
     if params.burst > 0.0 {
         let torn = smoothstep(1.0 - params.burst, 1.25 - params.burst, noise(point * 1.7 + 11.0));
-        let shell = exp(-inset / 0.3) + 0.12 * lean;
-        color += mix(DEEP_BLUE, WHITE_HOT, params.burst) * shell * torn * params.burst * 5.0;
+        let shell = exp(-inset / 0.18) + 0.03 * lean;
+        color += mix(DEEP_BLUE, PALE_BLUE, params.burst) * shell * torn * params.burst * 5.0;
     }
     color *= inside;
 

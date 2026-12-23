@@ -3,9 +3,14 @@
 
 use bevy::{
     asset::{embedded_asset, embedded_path},
+    mesh::MeshVertexBufferLayoutRef,
+    pbr::{MaterialPipeline, MaterialPipelineKey},
     prelude::*,
     render::{
-        render_resource::{AsBindGroup, ShaderType},
+        render_resource::{
+            AsBindGroup, CompareFunction, RenderPipelineDescriptor, ShaderType,
+            SpecializedMeshPipelineError,
+        },
         storage::ShaderBuffer,
     },
     shader::ShaderRef,
@@ -90,6 +95,20 @@ impl Material for ShieldMaterial {
     /// Premultiplied with alpha 0: it only adds light.
     fn alpha_mode(&self) -> AlphaMode {
         AlphaMode::Premultiplied
+    }
+
+    /// Over the body, whatever of it stands higher than the panel: raised above it all, the
+    /// panel would slide off a big body away from the middle of the view.
+    fn specialize(
+        _pipeline: &MaterialPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        _key: MaterialPipelineKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if let Some(depth_stencil) = &mut descriptor.depth_stencil {
+            depth_stencil.depth_compare = Some(CompareFunction::Always);
+        }
+        Ok(())
     }
 }
 

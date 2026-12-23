@@ -34,14 +34,14 @@ const REPAIR_LIGHT_BRIGHTNESS: f32 = 0.6;
 /// Height (m) of the repair over the hull and turret.
 const REPAIR_Z: f32 = 0.6;
 /// Half the seam's length (m) along the hull, and how far it reaches past its sides.
-const SEAM_HALF_LENGTH: f32 = 0.45;
-const SEAM_OVERHANG: f32 = 0.2;
+const SEAM_HALF_LENGTH: f32 = 0.4;
+const SEAM_OVERHANG: f32 = 0.35;
 /// How often the seam runs over the whole hull during one use.
 const SEAM_RUNS: f32 = 3.0;
 /// Crosses a second, how long (s) each shows, and their size (m).
 const CROSSES_HZ: f32 = 16.0;
 const CROSS_SECS: f32 = 0.45;
-const CROSS_SIZE: f32 = 0.45;
+const CROSS_SIZE: f32 = 0.35;
 /// The finish: how long (s) it takes, and the crosses that fly off and how fast (m/s).
 const FINISH_SECS: f32 = 0.6;
 const FINISH_CROSSES: u32 = 10;
@@ -414,17 +414,20 @@ fn seam_mesh() -> Mesh {
         (0.3, 0.12),
         (1.0, 0.0),
     ];
-    let mut positions = Vec::new();
-    let mut brightness = Vec::new();
-    let mut indices = Vec::new();
-    for (row, (y, level)) in rows.into_iter().enumerate() {
-        positions.extend([[-1.0, y, 0.0], [1.0, y, 0.0]]);
-        brightness.extend([level, level]);
-        if row > 0 {
-            let first = row as u32 * 2 - 2;
-            indices.extend([first, first + 1, first + 3, first, first + 3, first + 2]);
-        }
-    }
+    // (x, share of the row's brightness): it fades out past the hull's sides.
+    let columns = [(-1.0, 0.0), (-0.6, 1.0), (0.6, 1.0), (1.0, 0.0)];
+    let vertices = rows
+        .iter()
+        .flat_map(|&(y, row)| columns.map(|(x, column)| ([x, y, 0.0], row * column)));
+    let (positions, brightness) = vertices.unzip();
+    let width = columns.len() as u32;
+    let indices = (0..rows.len() as u32 - 1)
+        .flat_map(|row| (0..width - 1).map(move |column| row * width + column))
+        .flat_map(|first| {
+            let above = first + width;
+            [first, first + 1, above + 1, first, above + 1, above]
+        })
+        .collect();
     glow_mesh(positions, brightness, indices)
 }
 

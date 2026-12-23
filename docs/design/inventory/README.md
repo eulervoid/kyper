@@ -25,3 +25,7 @@ match (`KYPER_QUICKSTART=1 KYPER_SEED=7 KYPER_NO_AI=1`, quantised to 256 colours
   KYPER_HOLD=beam@0.5-3,reel_in@0.5-3,inventory@4-4.1 KYPER_CAMERA_HEIGHT=20`,
   `KYPER_SCREENSHOT_SECS=5`): it hangs on the cargo pod's left flank, its fill strip showing,
   and is a HOLD row under `ON THE HULL`.
+- `scrolled.png`, `split_scrolled.png`: a hold with more kinds than fit (one of everything, put
+  there by a temporary patch): the list followed the focus down to a module, and in split-screen
+  the wheel scrolled only the left player's list. The other screenshots are from before the
+  panel had a fixed size.

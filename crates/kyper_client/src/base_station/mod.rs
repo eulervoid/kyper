@@ -31,7 +31,6 @@ mod loadout_draft;
 mod loadout_tab;
 mod match_tab;
 mod profiles;
-mod scroll_list;
 mod ship_drawing;
 mod trade_tab;
 
@@ -73,7 +72,6 @@ pub fn plugin(app: &mut App) {
     app.add_plugins((
         fitting_stats::plugin,
         loadout_tab::plugin,
-        scroll_list::plugin,
         trade_tab::plugin,
         match_tab::plugin,
     ))

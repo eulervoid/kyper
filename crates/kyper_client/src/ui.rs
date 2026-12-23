@@ -241,6 +241,14 @@ pub struct Step {
     pub by: i32,
 }
 
+/// The player on `device` pressed `direction`, whether or not the focus had anywhere to go: for
+/// screens with something to scroll instead.
+#[derive(Event, Debug, Clone, Copy)]
+pub struct Navigated {
+    pub device: InputDevice,
+    pub direction: CompassOctant,
+}
+
 /// Switch to the tab `by` tabs over, on screens with tabs.
 #[derive(Event, Debug, Clone, Copy)]
 pub struct SwitchTab {
@@ -496,6 +504,10 @@ fn navigate_menus(
 
         if let Some(direction) = direction {
             let octant = CompassOctant::from(direction);
+            commands.trigger(Navigated {
+                device: *device,
+                direction: octant,
+            });
             let sideways = matches!(octant, CompassOctant::East | CompassOctant::West);
             let stepper =
                 focus.and_then(|focused| Some((focused, steppers.get_mut(focused).ok()?)));

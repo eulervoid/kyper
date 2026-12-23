@@ -51,6 +51,7 @@ mod results;
 mod rock_dust;
 mod roster;
 mod salvage;
+mod scroll_list;
 mod shield;
 mod ship_model;
 mod shot;
@@ -142,7 +143,7 @@ fn main() -> AppExit {
             ui::plugin,
             (base_station::plugin, preferences::plugin),
             match_menu::plugin,
-            results::plugin,
+            (results::plugin, scroll_list::plugin),
             models::plugin,
             ship_model::plugin,
             salvage::plugin,

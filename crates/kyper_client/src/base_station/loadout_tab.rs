@@ -5,7 +5,9 @@
 //! A thing goes onto the ship from either end: pick a slot, and the stash lists what fits it, or
 //! pick a thing in the stash, and the slots that take it light up ([`Picked`]). The focus goes
 //! along to the other side, and back once the thing is fitted; moving it anywhere else lets go
-//! of what was picked. Items go straight into the hold, and weapons either way.
+//! of what was picked. A double click on a thing in the stash fits it at once, where it most
+//! likely goes ([`LoadoutDraft::best_slot`]). Items go straight into the hold, and weapons either
+//! way.
 //!
 //! Damaged parts are repaired here, for credits: with the slot picked if they are on the ship, from
 //! their row if they are in the stash, or all at once ([`RepairAllButton`]).
@@ -14,6 +16,7 @@ use bevy::{
     ecs::system::SystemParam,
     input_focus::{FocusCause, InputFocus, directional_navigation::DirectionalNavigationMap},
     math::CompassOctant,
+    picking::{PickingSettings, pointer::PointerButton},
     prelude::*,
     ui::{InteractionDisabled, Pressed},
     ui_widgets::Activate,
@@ -27,7 +30,6 @@ use super::loadout_draft::{
     LoadoutDraft, LoadoutDrafts, ShipChoice, ShipSlot, all_damaged_parts, repair_costs,
 };
 use super::profiles::Profiles;
-use super::scroll_list::{DOWN_TO_RULE, ListedRows, lead, spawn_scroll_list};
 use super::ship_drawing::{
     self, CROSS, SHEET_SIZE, SLOT_CONE, SlotNode, draw_ship, neighbour, show_slots,
     spawn_drafting_sheet,
@@ -39,6 +41,7 @@ use super::{
 use crate::GameState;
 use crate::icons::accent_color;
 use crate::key_hints::KeyHint;
+use crate::scroll_list::{DOWN_TO_RULE, ListedRows, lead, spawn_scroll_list};
 use crate::ui::{self, GAP, QuickMove, RowButton, TEXT_SIZE, UiFont, colors};
 use crate::units;
 
@@ -46,6 +49,7 @@ pub(super) fn plugin(app: &mut App) {
     app.init_resource::<LoadoutDrafts>()
         .init_resource::<Picked>()
         .init_resource::<FocusPlan>()
+        .init_resource::<StashPress>()
         .init_resource::<ship_drawing::PreviewMaterials>()
         .add_systems(OnEnter(GameState::BaseStation), ship_drawing::spawn_preview)
         .add_systems(
@@ -68,6 +72,7 @@ pub(super) fn plugin(app: &mut App) {
                 link_columns.in_set(PageSet::Link),
             ),
         )
+        .add_observer(fit_on_double_click)
         .add_observer(act_on_confirm)
         .add_observer(act_on_quick_move);
 }
@@ -82,6 +87,26 @@ pub(super) enum Picked {
     /// The slots that take it light up.
     Thing(Thing),
 }
+
+/// The last mouse press on the stash, to tell a double click. The picking's own count is of
+/// clicks on one entity, but the first click may respawn or move the rows: a module picked on the
+/// free ship brings in the own one, which takes its parts out of the stash.
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
+enum StashPress {
+    #[default]
+    None,
+    /// It may become a double click on `row`.
+    First {
+        row: StashRow,
+        at_secs: f64,
+        position: Vec2,
+    },
+    /// It made a double click, so it does nothing to the row it is on.
+    Second,
+}
+
+/// How far (px) apart the presses of a double click may be.
+const DOUBLE_CLICK_DISTANCE: f32 = 6.0;
 
 /// A row of the stash.
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
@@ -1082,6 +1107,16 @@ impl LoadoutEditor<'_, '_> {
         }
     }
 
+    /// A double click on `thing`, whose first click picked it. If that did something else (fitted
+    /// it to a picked slot, or nothing), there is nothing left to do.
+    fn fit_picked(&mut self, thing: Thing) {
+        if *self.picked == Picked::Thing(thing)
+            && let Some(slot) = self.draft().and_then(|draft| draft.best_slot(thing))
+        {
+            self.confirm_slot(slot, true);
+        }
+    }
+
     /// Confirming on a slot, by a click or not.
     fn confirm_slot(&mut self, slot: ShipSlot, clicked: bool) {
         match *self.picked {
@@ -1104,9 +1139,56 @@ impl LoadoutEditor<'_, '_> {
     }
 }
 
+/// The second press of a double click on a row of the stash fits its thing. The buttons in the rows
+/// keep their presses to themselves.
+fn fit_on_double_click(
+    press: On<PointerPress>,
+    stash_rows: Query<&StashRow>,
+    stash_lists: Query<(), With<StashList>>,
+    time: Res<Time<Real>>,
+    settings: Res<PickingSettings>,
+    mut last_press: ResMut<StashPress>,
+    mut editor: LoadoutEditor,
+) {
+    let row = stash_rows.get(press.entity).ok().copied();
+    // The rows may have moved away from under the cursor.
+    let on_stash = row.is_some() || stash_lists.contains(press.entity);
+    if !on_stash || press.button != PointerButton::Primary {
+        return;
+    }
+    let (now_secs, now_at) = (time.elapsed_secs_f64(), press.pointer.position);
+    let first_row = match *last_press {
+        StashPress::First {
+            row,
+            at_secs,
+            position,
+        } if now_secs - at_secs <= settings.multi_click_interval.as_secs_f64()
+            && now_at.distance(position) <= DOUBLE_CLICK_DISTANCE =>
+        {
+            Some(row)
+        }
+        StashPress::First { .. } | StashPress::Second | StashPress::None => None,
+    };
+    *last_press = match (first_row, row) {
+        (Some(first_row), _) => {
+            if let StashRow::Thing(thing) = first_row {
+                editor.fit_picked(thing);
+            }
+            StashPress::Second
+        }
+        (None, Some(row)) => StashPress::First {
+            row,
+            at_secs: now_secs,
+            position: now_at,
+        },
+        (None, None) => StashPress::None,
+    };
+}
+
 /// Enter, South or a click on a row or a slot. A click activates it while it is [`Pressed`].
 fn act_on_confirm(
     activate: On<Activate>,
+    stash_press: Res<StashPress>,
     stash_rows: Query<&StashRow>,
     hold_rows: Query<&HoldRow>,
     slots: Query<&SlotNode>,
@@ -1115,7 +1197,9 @@ fn act_on_confirm(
 ) {
     let clicked = pressed.contains(activate.entity);
     if let Ok(&row) = stash_rows.get(activate.entity) {
-        editor.confirm_row(row, clicked);
+        if !clicked || *stash_press != StashPress::Second {
+            editor.confirm_row(row, clicked);
+        }
     } else if let Ok(node) = slots.get(activate.entity) {
         editor.confirm_slot(node.slot, clicked);
     } else if let Ok(row) = hold_rows.get(activate.entity)
@@ -1604,7 +1688,11 @@ mod tests {
                 .init_resource::<Picked>()
                 .init_resource::<InputFocus>()
                 .init_resource::<FocusPlan>()
+                .init_resource::<StashPress>()
+                .init_resource::<Time<Real>>()
+                .init_resource::<PickingSettings>()
                 .init_resource::<Tab>()
+                .add_observer(fit_on_double_click)
                 .add_observer(act_on_confirm)
                 .add_observer(act_on_quick_move);
             Self { app }
@@ -1637,6 +1725,16 @@ mod tests {
 
         fn click(&mut self, entity: Entity) {
             click(&mut self.app, entity);
+        }
+
+        fn double_click(&mut self, entity: Entity) {
+            self.click(entity);
+            self.click(entity);
+        }
+
+        fn wait(&mut self, secs: f32) {
+            let mut time = self.app.world_mut().resource_mut::<Time<Real>>();
+            time.advance_by(std::time::Duration::from_secs_f32(secs));
         }
 
         fn picked(&self) -> Picked {
@@ -1928,5 +2026,120 @@ mod tests {
         bench.confirm(button);
         assert_eq!(bench.stash().count(worn()), 2);
         assert_eq!(bench.stash().credits(), cost);
+    }
+
+    #[test]
+    fn a_double_click_fits_a_part_into_the_only_slot_that_takes_it() {
+        let ram = Thing::Module(Module::Bow(Bow::Ram));
+        let basic = Thing::Module(Module::Bow(Bow::Basic));
+        let mut bench = Bench::with_worn_engine(&[ram, basic], 0);
+        let (ram_row, basic_row) = (bench.row(ram), bench.row(basic));
+        for (row, fitted) in [(basic_row, basic), (ram_row, ram)] {
+            bench.double_click(row);
+            assert_eq!(bench.draft().thing_in(ShipSlot::Bow), Some(fitted));
+            assert_eq!(bench.picked(), Picked::Nothing);
+            // The focus stays in the stash, as after a click on the slot.
+            let next = bench.next_focus();
+            assert!(matches!(next, Some(FocusTarget::Stash { .. })), "{next:?}");
+            bench.wait(1.0);
+        }
+        let draft = bench.draft();
+        assert_eq!(draft.spare_count(bench.stash(), basic), 1, "back again");
+        assert_eq!(draft.spare_count(bench.stash(), ram), 0);
+
+        // Two clicks with a pause only pick it.
+        bench.click(basic_row);
+        bench.wait(1.0);
+        bench.click(basic_row);
+        assert_eq!(bench.picked(), Picked::Thing(basic));
+        assert_eq!(bench.draft(), draft);
+    }
+
+    #[test]
+    fn a_double_click_prefers_an_empty_slot() {
+        let frame = Thing::Module(Module::Frame);
+        let mut bench = Bench::with_worn_engine(&[ENGINE, ENGINE, frame], 0);
+        let (engine, frame) = (bench.row(ENGINE), bench.row(frame));
+        bench.double_click(frame);
+        bench.wait(1.0);
+        bench.double_click(engine);
+        let draft = bench.draft();
+        assert_eq!(draft.thing_in(ShipSlot::SternEngine), Some(worn()));
+        let flank_engines = |draft: &LoadoutDraft| {
+            let slots = draft.slots().into_iter();
+            slots
+                .filter(|&slot| matches!(slot, ShipSlot::FlankEngine(..)))
+                .filter(|&slot| draft.thing_in(slot) == Some(ENGINE))
+                .count()
+        };
+        assert_eq!(flank_engines(&draft), 1, "one of the two");
+    }
+
+    #[test]
+    fn a_double_click_fits_a_damaged_part() {
+        let mut bench = Bench::with_worn_engine(&[], 0);
+        let (row, slot) = (bench.row(worn()), bench.slot(ShipSlot::SternEngine));
+        bench.quick_move(slot);
+        assert_eq!(bench.draft().thing_in(ShipSlot::SternEngine), None);
+        bench.double_click(row);
+        assert_eq!(bench.draft().thing_in(ShipSlot::SternEngine), Some(worn()));
+    }
+
+    /// A module brings in the own ship, which changes the stash between the clicks: the second one
+    /// may land on another row, or below the last. A weapon goes on the free ship.
+    #[test]
+    fn a_double_click_works_on_the_free_ship() {
+        let ram = Thing::Module(Module::Bow(Bow::Ram));
+        for lands_on_a_row in [true, false] {
+            let mut bench = Bench::new(&[ram, ENGINE]);
+            let first = bench.row(ram);
+            let second = match lands_on_a_row {
+                true => bench.row(ENGINE),
+                false => bench.app.world_mut().spawn(StashList::default()).id(),
+            };
+            bench.click(first);
+            bench.click(second);
+            let draft = bench.draft();
+            assert_eq!(draft.ship, ShipChoice::Own);
+            assert_eq!(draft.thing_in(ShipSlot::Bow), Some(ram));
+            assert_eq!(bench.picked(), Picked::Nothing);
+        }
+
+        let mut bench = Bench::new(&[LAUNCHER]);
+        let launcher = bench.row(LAUNCHER);
+        bench.double_click(launcher);
+        assert_eq!(bench.draft().ship, ShipChoice::Free);
+        assert_eq!(bench.loadout().weapon, WeaponKind::GrenadeLauncher);
+    }
+
+    /// The first click fits the thing into the picked slot; the second one, on whatever row is
+    /// there by now, does nothing more.
+    #[test]
+    fn a_double_click_with_a_slot_picked_fits_once() {
+        let mut bench = Bench::with_worn_engine(&[ENGINE, LAUNCHER], 0);
+        let (engine, launcher) = (bench.row(ENGINE), bench.row(LAUNCHER));
+        let slot = bench.slot(ShipSlot::SternEngine);
+        bench.confirm(slot);
+        bench.click(engine);
+        let fitted = bench.draft();
+        assert_eq!(fitted.thing_in(ShipSlot::SternEngine), Some(ENGINE));
+        bench.click(launcher);
+        assert_eq!(bench.draft(), fitted);
+        assert_eq!(bench.picked(), Picked::Nothing);
+    }
+
+    /// Two presses of the button, and nothing of the row's.
+    #[test]
+    fn a_double_click_on_a_button_presses_it_twice() {
+        let mut bench = Bench::new(&[LAUNCHER, LAUNCHER, LAUNCHER]);
+        let row = bench.row(LAUNCHER);
+        let button = (MoveButton, RowButton, ChildOf(row));
+        let mut button = bench.app.world_mut().spawn(button);
+        let button = button.observe(move_on_click).id();
+        bench.double_click(button);
+        let draft = bench.draft();
+        assert_eq!(draft.carried.count_of(LAUNCHER), 2);
+        assert_eq!(draft.weapon(), Some(Loadout::FREE_WEAPON));
+        assert_eq!(bench.picked(), Picked::Nothing);
     }
 }

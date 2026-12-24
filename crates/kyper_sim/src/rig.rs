@@ -99,7 +99,7 @@ impl Default for RigConfig {
             brack_canister_units: 44,
             halcene_canister_units: 12,
             morvane_canister_units: 5,
-            // About 120 s, worth a third as much again as a mining rig's of brack.
+            // About 120 s, worth a third as much again as a mining rig's of Brack.
             pressed_canister_units: 10,
             brack_per_pressed: 8,
         }
@@ -371,7 +371,7 @@ pub fn spawn_rig(
         .id()
 }
 
-/// A compressing rig presses the brack in its store into pressed Brack, as soon as there
+/// A compressing rig presses the Brack in its store into pressed Brack, as soon as there
 /// are enough for a unit.
 fn press_brack(config: Res<RigConfig>, mut rigs: Query<(&mut Rig, &Machine)>) {
     for (mut rig, machine) in &mut rigs {

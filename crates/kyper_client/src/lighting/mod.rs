@@ -91,8 +91,9 @@ const FLARE_LIGHT_COLOR: LinearRgba = LinearRgba::rgb(1.35, 1.15, 0.8);
 /// A canister depot's work lights: cold white with a tinge of green, unlike a rig's sodium amber.
 pub const DEPOT_LIGHT_COLOR: LinearRgba = LinearRgba::rgb(0.8, 1.3, 1.15);
 pub const RIG_LIGHT_COLOR: LinearRgba = LinearRgba::rgb(1.6, 1.05, 0.5);
-/// A synthesizer's light while its core works: fused substance's violet, like no other light.
-pub const SYNTHESIZER_LIGHT_COLOR: LinearRgba = LinearRgba::rgb(1.25, 0.75, 2.2);
+/// A synthesizer's light while its core works: the pale yellow green of what it makes, like no
+/// other light.
+pub const SYNTHESIZER_LIGHT_COLOR: LinearRgba = LinearRgba::rgb(1.05, 1.2, 0.65);
 /// The star's light: the sun's colour and brightness (`star`), and what the media take where
 /// it reaches. (Glow materials pick their own glow per material.)
 pub const STAR_COLOR: Vec3 = Vec3::new(1.9, 1.8, 1.65);

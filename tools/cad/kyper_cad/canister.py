@@ -1,4 +1,4 @@
-"""The canister (PLAN §6.4): a portable crystal buffer, lying along +Y.
+"""The canister (PLAN §6.4): a portable buffer for substances, lying along +Y.
 
 It stays inside the sim's collider, a 0.9 × 1.4 m rectangle (`CanisterConfig::half_size`).
 Deployed, its foot (-Y) stands on the rock; the tow ring is at the other end. The game

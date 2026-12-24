@@ -1065,7 +1065,7 @@ fn add_projectile_visuals(
 }
 
 /// What every pickup hangs in (`Model::PickupBracket`) and its accent, both lit in the
-/// colour of its icon. Substance pickups are gems (`crate::substances`).
+/// colour of its icon. Substance pickups are chunks of their own look (`crate::substances`).
 #[derive(Resource)]
 struct PickupAssets {
     accents: Vec<(Thing, Handle<SceneMaterial>)>,

@@ -1,4 +1,4 @@
-"""The compressing rig (PLAN §6.4): a drill welded onto a rock that presses the common crystals
+"""The compressing rig (PLAN §6.4): a drill welded onto a rock that presses the Brack
 it gets into condensed ones.
 
 Its collider is a 2.8 × 2.4 m rectangle (`RigConfig::compressing`) with +Y pointing away from
@@ -48,7 +48,7 @@ def base():
 def _press():
     """The frame: a cylinder and an end block on each side, tied together past the bed."""
     pieces = []
-    # The bed, glowing where the crystals are pressed.
+    # The bed, glowing where the Brack is pressed.
     pieces.append(block(0, PRESS_Y, DECK_TOP, 900, 700, 50, style.DARK, "bed", 14))
     pieces.append(block(0, PRESS_Y, DECK_TOP + 50, 520, 480, 24, style.PRESS, "bed_glow"))
     for side in (-1, 1):
@@ -83,7 +83,7 @@ def _motor():
 
 
 def _store():
-    """The store of condensed crystal, its window over it, and the port beside it."""
+    """The store of pressed Brack, its window over it, and the port beside it."""
     x, y = 690, -400
     pieces = [paint(Pos(x, y, DECK_TOP) * rounded_box(560, 580, 260, 60, top_chamfer=40), style.PANEL, "store")]
     top = DECK_TOP + 260

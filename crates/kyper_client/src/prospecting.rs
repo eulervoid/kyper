@@ -1,7 +1,7 @@
 //! Prospectors on the client (`docs/PLAN.md` §3.4): what a ship's drones found
 //! ([`Survey`]) is news to its player alone. Each new find is a notice in their view
 //! ([`HudNotice`]) and a sound ([`ProspectorFound`], `crate::audio`); from then on the rock
-//! glows for them, hidden vein or not ([`KnownDeposits`], `crate::substances`), has a callout
+//! shows its veins to them, hidden vein or not ([`KnownDeposits`], `crate::substances`), has a callout
 //! while in view (`crate::hud`'s callouts) and an arrow at the view's edge while out of it
 //! (`crate::render`). Everyone who sees the drone sees it scan ([`draw_scans`]).
 
@@ -34,7 +34,7 @@ pub fn plugin(app: &mut App) {
 
 /// The deposits the local players know of: those that show, and the hidden veins their
 /// prospectors found. (Rocks look the same in both halves of a split screen, so a find of one
-/// local player glows for the other too; its marks are the finder's own.)
+/// local player shows for the other too; its marks are the finder's own.)
 #[derive(SystemParam)]
 pub struct KnownDeposits<'w, 's> {
     showing: Query<'w, 's, &'static SubstanceDeposit>,

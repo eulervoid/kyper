@@ -119,7 +119,7 @@
 //! `guard_scout`; local matches only).
 //! `KYPER_SHIP_ENDS=<dx>,<dy>,<secs>` puts a ship of every end that far (m) from the first local
 //! ship and destroys them `secs` into the match, 8 m apart along x: a derelict, an explosion and a
-//! Guard ship's derelict, all drifting to the right with 40 substances aboard (local matches only).
+//! Guard ship's derelict, all drifting to the right with 40 units aboard (local matches only).
 //! `KYPER_COLLISION_ASSIST=on|off` sets whether players' ships brake by themselves before
 //! obstacles (local matches and `KYPER_HOST`, also `kyper_server`; on a joined server, its
 //! setting counts). The tuning panel switches it during a local match.

@@ -48,7 +48,7 @@ pub struct HoldConfig {
     pub flare_grams: u32,
     pub smoke_grams: u32,
     pub decoy_grams: u32,
-    /// A mining rig: heavy, about twenty substances' worth.
+    /// A mining rig: heavy, about twenty units' worth.
     pub mining_rig_grams: u32,
     /// Half as heavy again.
     pub compressing_rig_grams: u32,
@@ -57,10 +57,10 @@ pub struct HoldConfig {
     pub synthesizer_grams: u32,
     pub sentry_kit_grams: u32,
     pub warp_beacon_grams: u32,
-    /// Any weapon, about ten substances' worth. All weigh the same, so swapping the fitted
+    /// Any weapon, about ten units' worth. All weigh the same, so swapping the fitted
     /// weapon for a carried one never changes the load.
     pub weapon_grams: u32,
-    /// Modules carried as gear: about ten substances' worth for a frame, more for an engine's
+    /// Modules carried as gear: about ten units' worth for a frame, more for an engine's
     /// machinery and the core. These say how much room a module takes up, and are well below
     /// what it weighs fitted to a ship (`ModuleSpec::mass`), so a hold takes a few of them.
     pub basic_bow_grams: u32,

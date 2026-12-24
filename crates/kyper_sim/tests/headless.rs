@@ -2759,7 +2759,7 @@ fn set_test_rig(app: &mut App, ship: Entity) -> Entity {
     try_set_rig(app, ship, RigKind::Mining).expect("a rig should be set")
 }
 
-/// A compressing rig presses the brack it drills into pressed Brack, 8 into 1, and pushes
+/// A compressing rig presses the Brack it drills into pressed Brack, 8 into 1, and pushes
 /// that out by the canister. It drills a little faster than a mining rig.
 #[test]
 fn a_compressing_rig_pushes_out_condensed_substance() {
@@ -2794,7 +2794,7 @@ fn a_compressing_rig_pushes_out_condensed_substance() {
     assert!(rate >= config.rate(RigKind::Mining, DepositKind::Brack, drill));
 }
 
-/// It is set on brack only; refused, it stays in the hold.
+/// It is set on Brack only; refused, it stays in the hold.
 #[test]
 fn a_compressing_rig_needs_common_substances() {
     for kind in [DepositKind::Halcene, DepositKind::Morvane] {

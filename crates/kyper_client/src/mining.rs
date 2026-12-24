@@ -11,7 +11,7 @@
 //! beacon turns, sweeping an amber light round it, its running lamps chase towards the rock,
 //! floodlights light the rock round the bit and the hopper glows in its substances' colour (the
 //! sim's `LightSource` adds its work lights' pool, `lighting::lamps`); a loose rig is dark.
-//! A compressing rig's jaws close on the glowing bed between them as the brack for the next
+//! A compressing rig's jaws close on the glowing bed between them as the Brack for the next
 //! unit come in, then slam shut with a flash and a thud, and open again ([`RigPressed`]).
 //! Presentation only: the sim's `Drill` and `Rig` say what happens.
 
@@ -98,7 +98,7 @@ const HOPPER_LIGHT_RADIUS: f32 = 3.5;
 const HOPPER_LIGHT_BRIGHTNESS: f32 = 1.5;
 /// How far (m) a press's jaws stand from the middle of its bed, open and pressing.
 const JAW_GAP: (f32, f32) = (0.28, 0.05);
-/// How far (0..1) they have closed when all but the last brack for a unit are in: the rest
+/// How far (0..1) they have closed when all but the last Brack for a unit are in: the rest
 /// they do at once.
 const JAWS_BEFORE_PRESSING: f32 = 0.7;
 /// How fast (1/s) they follow what is in the store.
@@ -322,7 +322,7 @@ pub struct RigPressed {
 /// How a compressing rig's press is drawn now.
 #[derive(Component, Default)]
 struct PressLook {
-    /// The brack in its store when it was last drawn: fewer now means it has pressed.
+    /// The Brack in its store when it was last drawn: fewer now means it has pressed.
     brack: u32,
     /// How far (0..1) the jaws have closed.
     closed: f32,

@@ -304,7 +304,7 @@ mod tests {
         }
     }
 
-    /// A full hold makes room for something better: gear it can't use first, then brack,
+    /// A full hold makes room for something better: gear it can't use first, then Brack,
     /// never more than the new thing is worth.
     #[test]
     fn a_full_pilot_throws_out_what_is_worth_less() {

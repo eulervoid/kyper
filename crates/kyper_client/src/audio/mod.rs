@@ -845,7 +845,9 @@ impl LoopSourceItem<'_, '_> {
                 (Some(clamp), _) => Some(drill_intensity(clamp.drill())),
                 (None, Some(machine)) => match machine.kind {
                     MachineKind::Rig(kind) => Some(rig_intensity(kind, &machine.state)),
-                    MachineKind::CanisterDepot | MachineKind::Synthesizer => None,
+                    MachineKind::CanisterDepot | MachineKind::Synthesizer | MachineKind::Sentry => {
+                        None
+                    }
                 },
                 (None, None) => None,
             },
@@ -855,7 +857,7 @@ impl LoopSourceItem<'_, '_> {
                         level: if machine.is_working() { 1.0 } else { 0.0 },
                         speed: 1.0,
                     }),
-                    MachineKind::Rig(_) | MachineKind::Synthesizer => None,
+                    MachineKind::Rig(_) | MachineKind::Synthesizer | MachineKind::Sentry => None,
                 })
             }
             LoopSound::Sampled(SampledLoop::Synthesis) => {
@@ -1278,6 +1280,7 @@ fn play_breakups(
             Breakable::Rig(RigKind::Mining) | Breakable::CanisterDepot => (0.9, 0.65, Some(1.3)),
             Breakable::Rig(RigKind::Compressing) => (1.0, 0.55, Some(1.2)),
             Breakable::Synthesizer => (1.0, 0.45, Some(1.0)),
+            Breakable::Sentry => (0.85, 0.7, Some(1.4)),
             Breakable::Canister => (0.8, 0.7, None),
             Breakable::ShipPart => (1.0, 0.75, Some(1.1)),
             Breakable::Nest => (1.0, 0.5, None),

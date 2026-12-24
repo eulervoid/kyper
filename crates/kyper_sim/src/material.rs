@@ -165,7 +165,7 @@ fn drop_drone_cores(
         let (offset, push) = match is_sentry {
             true => {
                 let outward = *rotation * Vec2::Y;
-                let clearance = sentry_config.half_size.y + config.radius * 1.5;
+                let clearance = sentry_config.body.half_size.y + config.radius * 1.5;
                 (outward * clearance, outward * config.drop_speed * 0.3)
             }
             false => (Vec2::ZERO, Vec2::ZERO),

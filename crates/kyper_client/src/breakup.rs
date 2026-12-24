@@ -19,7 +19,7 @@ use crate::blast_dust::{BLAST_DUST_TEXTURE_SLOTS, BlastDustModifier, DustLook, M
 use crate::explosion::{ExpiresAfter, FadingFlash, LIGHT_VIEW_PROPERTY, ReadsMediaGrid, ShownIn};
 use crate::guards::GUARD_ACCENT;
 use crate::hit::{HitAssets, spawn_spark_ring};
-use crate::lighting::{LightPool, MediaGrid};
+use crate::lighting::{LightPool, MediaGrid, PEACEFUL_SEARCHLIGHT_COLOR};
 use crate::render::{
     COLLECTOR_LENS_LIGHT, CRYSTAL_COLOR, DECOY_COLOR, GRAPPLER_LENS_LIGHT, LocalSight, PROBE_COLOR,
     SCAVENGER_LENS_LIGHT, SYNTHESIZER_COLOR,
@@ -123,6 +123,7 @@ fn breakup_look(of: Breakable) -> BreakupLook {
         }
         Breakable::CanisterDepot => wreckage(1.4, 1.6, Some(COLLECTOR_LENS_LIGHT.color)),
         Breakable::Synthesizer => wreckage(2.4, 2.4, lamp(SYNTHESIZER_COLOR)),
+        Breakable::Sentry => wreckage(1.0, 1.4, Some(PEACEFUL_SEARCHLIGHT_COLOR)),
         Breakable::ShipPart => wreckage(1.0, 1.2, None),
         // Long dead: nothing in it sparks any more.
         Breakable::DerelictShip => BreakupLook {

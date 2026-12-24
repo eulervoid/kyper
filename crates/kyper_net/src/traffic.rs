@@ -79,7 +79,7 @@ pub fn plugin(app: &mut App) {
                         count::<Synthesizer>,
                         count::<Packing>,
                     ),
-                    count::<Sentry>,
+                    (count::<Sentry>, count::<HostileTo>),
                     count::<Derelict>,
                     count::<Salvage>,
                     count::<Explosion>,

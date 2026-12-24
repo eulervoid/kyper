@@ -62,6 +62,7 @@ mod roster;
 mod salvage;
 mod screen_marks;
 mod scroll_list;
+mod sentry;
 mod shield;
 mod ship_breakdown;
 mod ship_model;
@@ -192,7 +193,12 @@ fn main() -> AppExit {
             (
                 canister::plugin,
                 machine::plugin,
-                (mining::plugin, depot::plugin, synthesizer::plugin),
+                (
+                    mining::plugin,
+                    depot::plugin,
+                    synthesizer::plugin,
+                    sentry::plugin,
+                ),
                 docking::plugin,
             ),
             (shot::plugin, megastructure::plugin),

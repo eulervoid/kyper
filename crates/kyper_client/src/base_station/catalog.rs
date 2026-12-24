@@ -130,6 +130,9 @@ pub(super) fn description(
         Thing::Item(ItemKind::Synthesizer) => {
             "A STATION THAT MAKES 1 FUSED CRYSTAL OF 6 COMMON AND 2 RARE. ITS 3 DRONES BRING IT YOUR RIGS' CANISTERS FROM WITHIN 60 M: ABOUT 3 RIGS KEEP IT BUSY. LOUD, BRIGHT AND WORTH ROBBING: GUARD IT."
         }
+        Thing::Item(ItemKind::SentryKit) => {
+            "YOUR OWN SENTRY. FIRES AT GUARDS AND HAZARDS, AT A SHIP ONLY FOR A MINUTE AFTER IT HARMED YOU OR YOUR MACHINES OR TOOK YOUR CANISTER. BLUE LIGHT: PEACEFUL. MAX 3."
+        }
         Thing::Item(ItemKind::WarpBeacon) => {
             "TAKES THE SHIP OUT ON THE SPOT WITH ALL IT CARRIES, AS IF A TRANSPORT HAD: NO ZONE, NO LANE. GOOD FOR ONE USE."
         }
@@ -292,6 +295,7 @@ pub(super) fn usage(
     modules: &ModuleConfig,
     impact: &ImpactConfig,
     machines: &MachineConfig,
+    sentries: &SentryConfig,
 ) -> PromptText {
     let item = buttons.item;
     let item_use = |how: &str| {
@@ -331,6 +335,11 @@ pub(super) fn usage(
         Thing::Item(ItemKind::Synthesizer) => item_use(&format!(
             "SET ON THE ROCK YOUR AIM POINTS AT, UP TO {} OFF, OR IN FREE SPACE, WHERE THERE IS ROOM. BEAM IT TO MOVE CRYSTALS BY HAND; ONCE IT IS EMPTY, HOLD THE BUTTON TO DRILL TO PACK IT UP",
             units::length(machines.reach)
+        )),
+        Thing::Item(ItemKind::SentryKit) => item_use(&format!(
+            "SET ON THE ROCK YOU AIM AT, UP TO {} OFF, NOT WITHIN {} OF AN EXTRACTION ZONE",
+            units::length(machines.reach),
+            units::length(sentries.range)
         )),
         Thing::Weapon(_) => prompt![
             "FIT IT, OR CARRY IT AS A SPARE. ",

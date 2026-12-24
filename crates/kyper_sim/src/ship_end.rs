@@ -83,11 +83,16 @@ impl ShipEndConfig {
     pub fn end(&self, damage: f32, kind: DamageKind, area: HitArea, hold: &Hold) -> ShipEnd {
         match (kind, area) {
             (DamageKind::Ion { .. }, _) => ShipEnd::Derelict,
-            (DamageKind::Force, HitArea::Blast { .. }) => ShipEnd::Explosion,
-            (DamageKind::Force, HitArea::Point) if damage >= self.explosive_damage_of(hold) => {
+            (DamageKind::Force | DamageKind::Collision { .. }, HitArea::Blast { .. }) => {
                 ShipEnd::Explosion
             }
-            (DamageKind::Force, HitArea::Point) => ShipEnd::Derelict,
+            (DamageKind::Force | DamageKind::Collision { .. }, HitArea::Point) => {
+                if damage >= self.explosive_damage_of(hold) {
+                    ShipEnd::Explosion
+                } else {
+                    ShipEnd::Derelict
+                }
+            }
         }
     }
 

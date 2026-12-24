@@ -27,8 +27,8 @@ use crate::render::{
     BEAM_Z, CANNON_COLOR, CHARGE_CANNON_COLOR, COMPRESSING_RIG_COLOR, CRYSTAL_COLOR, DECOY_COLOR,
     DROPPED_MINE_COLOR, EMP_COLOR, FLARE_COLOR, GRENADE_LAUNCHER_COLOR, ION_CANNON_COLOR,
     LocalSight, MINING_LASER_COLOR, MINING_RIG_COLOR, MODULE_COLOR, PROBE_COLOR, REPAIR_KIT_COLOR,
-    ROCKET_COLOR, SHIELD_CHARGE_COLOR, SMOKE_COLOR, SYNTHESIZER_COLOR, WARP_BEACON_COLOR,
-    glow_disc,
+    ROCKET_COLOR, SENTRY_KIT_COLOR, SHIELD_CHARGE_COLOR, SMOKE_COLOR, SYNTHESIZER_COLOR,
+    WARP_BEACON_COLOR, glow_disc,
 };
 use crate::roster::InputDevice;
 use crate::ship_model::{ShipFinish, ShipModelAssets, insert_ship_model};
@@ -90,6 +90,7 @@ struct SalvageAssets {
     mining_rig: Handle<SceneMaterial>,
     compressing_rig: Handle<SceneMaterial>,
     synthesizer: Handle<SceneMaterial>,
+    sentry_kit: Handle<SceneMaterial>,
     warp_beacon: Handle<SceneMaterial>,
     mining_laser: Handle<SceneMaterial>,
     cannon: Handle<SceneMaterial>,
@@ -149,6 +150,7 @@ impl FromWorld for SalvageAssets {
             mining_rig: glowing(MINING_RIG_COLOR, 3.0),
             compressing_rig: glowing(COMPRESSING_RIG_COLOR, 3.0),
             synthesizer: glowing(SYNTHESIZER_COLOR, 3.0),
+            sentry_kit: glowing(SENTRY_KIT_COLOR, 3.0),
             warp_beacon: glowing(WARP_BEACON_COLOR, 3.0),
             mining_laser: glowing(MINING_LASER_COLOR, 3.0),
             cannon: glowing(CANNON_COLOR, 3.0),
@@ -545,6 +547,7 @@ fn watch_salvage(
                     }
                     Pickup::Item(ItemKind::CompressingRig) => &assets.compressing_rig,
                     Pickup::Item(ItemKind::Synthesizer) => &assets.synthesizer,
+                    Pickup::Item(ItemKind::SentryKit) => &assets.sentry_kit,
                     Pickup::Item(ItemKind::WarpBeacon) => &assets.warp_beacon,
                     Pickup::Weapon(WeaponKind::MiningLaser) => &assets.mining_laser,
                     Pickup::Weapon(WeaponKind::Cannon) => &assets.cannon,

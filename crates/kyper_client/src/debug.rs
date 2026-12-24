@@ -93,7 +93,9 @@
 //! canister depot of that ship on the nearest rock, with that many of its canisters floating off
 //! its tip for the collectors to fetch. `KYPER_SYNTHESIZER=<dx>,<dy>,<canisters>` sets a synthesizer
 //! of that ship that far (m) from it in free space, with that many canisters around it for the
-//! collectors to fetch, two of common crystals to one of rare. `KYPER_CAMERA_HEIGHT=<m>` sets the
+//! collectors to fetch, two of common crystals to one of rare. `KYPER_SENTRY=own|peaceful|hostile`
+//! sets a sentry on the nearest rock, the ship's own or an AI ship's; a hostile one was shot at by
+//! the ship. `KYPER_CAMERA_HEIGHT=<m>` sets the
 //! follow camera's height (70 m with one view), to look at things closer up.
 //! `KYPER_GRAPPLERS=<count>` keeps that many grapplers within 30 m of the first local ship,
 //! new ones appearing 14 m off where `KYPER_AIM` points, so held fire shoots one after the
@@ -198,6 +200,7 @@ use kyper_sim::depot::spawn_depot;
 use kyper_sim::grappler::grappler_bundle;
 use kyper_sim::rig::spawn_rig;
 use kyper_sim::salvage::{DerelictLoot, Loot, Stowage};
+use kyper_sim::sentry::spawn_ship_sentry;
 use kyper_sim::synthesizer::spawn_synthesizer;
 use kyper_sim::transport::transport_bundle;
 use kyper_sim::{pickup::pickup_physics, prelude::*};
@@ -364,6 +367,7 @@ pub fn plugin(app: &mut App) {
         (
             fill_hatches.run_if(|| std::env::var_os("KYPER_LOOT").is_some()),
             ready_first_item.run_if(|| std::env::var_os("KYPER_ITEMS").is_some()),
+            set_sentry_once.run_if(|| std::env::var_os("KYPER_SENTRY").is_some()),
             set_rig_once.run_if(|| std::env::var_os("KYPER_RIG").is_some()),
             set_depot_once.run_if(|| std::env::var_os("KYPER_DEPOT").is_some()),
             set_synthesizer_once.run_if(|| std::env::var_os("KYPER_SYNTHESIZER").is_some()),
@@ -1025,6 +1029,7 @@ fn item_named(name: &str) -> Option<ItemKind> {
         "canister_depot" => Some(ItemKind::CanisterDepot),
         "synthesizer" => Some(ItemKind::Synthesizer),
         "compressing_rig" => Some(ItemKind::CompressingRig),
+        "sentry_kit" => Some(ItemKind::SentryKit),
         "warp_beacon" => Some(ItemKind::WarpBeacon),
         _ => None,
     }
@@ -1672,6 +1677,7 @@ fn line_up_breakups(
             "collector" => (Breakable::Collector, 0.5),
             "canister_depot" => (Breakable::CanisterDepot, 1.3),
             "synthesizer" => (Breakable::Synthesizer, 3.0),
+            "sentry" => (Breakable::Sentry, 0.6),
             "probe" => (Breakable::Probe, 0.25),
             "decoy" => (Breakable::Decoy, 0.3),
             "guard_probe" => (Breakable::GuardProbe, 0.55),
@@ -1690,6 +1696,51 @@ fn line_up_breakups(
             Position(ship.0 + SPACING * Vec2::new(slot, row as f32 + 1.0)),
         ));
     }
+}
+
+/// `KYPER_SENTRY`, see the module docs.
+fn set_sentry_once(
+    mut commands: Commands,
+    mut set: Local<bool>,
+    config: Res<SentryConfig>,
+    local_ships: Res<LocalShips>,
+    ships: Query<(Entity, &Position, &Name), With<Ship>>,
+    rocks: Query<(Entity, &CrossSection, &Position, &Rotation), With<CrystalDeposit>>,
+    mut damage: MessageWriter<kyper_sim::health::Damage>,
+) {
+    let own = local_ships.0.first().and_then(|&ship| ships.get(ship).ok());
+    let Some((ship, position, own_name)) = own.filter(|_| !*set) else {
+        return;
+    };
+    let rival_name = ships
+        .iter()
+        .map(|(_, _, name)| name)
+        .find(|name| *name != own_name);
+    let value = std::env::var("KYPER_SENTRY").unwrap_or_default();
+    let (owner, is_hostile) = match value.as_str() {
+        "peaceful" => (rival_name, false),
+        "hostile" => (rival_name, true),
+        _ => (Some(own_name), false),
+    };
+    // The rocks and the AI ships may come a frame after the ship.
+    let (Some(owner), Some((spot, pose))) = (owner, nearest_machine_spot(position.0, rocks.iter()))
+    else {
+        return;
+    };
+    *set = true;
+    let sentry = spawn_ship_sentry(&mut commands, &config, owner.clone(), spot, pose);
+    if is_hostile {
+        damage.write(kyper_sim::health::Damage {
+            target: sentry,
+            amount: 1.0,
+            point: spot.surface,
+            direction: Vec2::X,
+            area: HitArea::Point,
+            kind: kyper_sim::health::DamageKind::Force,
+            source: Some(ship),
+        });
+    }
+    info!("KYPER_SENTRY: sentry of {owner} set at {}", spot.surface);
 }
 
 /// `KYPER_RIG`, see the module docs.

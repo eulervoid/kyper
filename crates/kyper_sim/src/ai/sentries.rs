@@ -1,5 +1,6 @@
 //! The sentries a pilot knows of. It remembers one it has seen for a while, as a player
-//! would: a rock with a gun on it is no safer once it is out of sight.
+//! would: a rock with a gun on it is no safer once it is out of sight. Sentries of other ships
+//! count only while they are hostile to it.
 
 use avian2d::prelude::*;
 use bevy::prelude::*;
@@ -7,7 +8,8 @@ use bevy::prelude::*;
 use crate::SimTick;
 use crate::TICK_HZ;
 use crate::light::Sight;
-use crate::sentry::{Sentry, SentryConfig};
+use crate::machine::Machine;
+use crate::sentry::{HostileTo, Sentry, SentryConfig, endangers};
 
 /// A sentry as a pilot last saw it.
 #[derive(Reflect, Debug, Clone, Copy, PartialEq)]
@@ -26,12 +28,14 @@ pub(super) type SentryQuery<'w, 's> = Query<
     'w,
     's,
     (
-        &'static Sentry,
+        &'static Machine,
+        &'static HostileTo,
         &'static Position,
         &'static Rotation,
         &'static LinearVelocity,
         &'static AngularVelocity,
     ),
+    With<Sentry>,
 >;
 
 impl KnownSentry {
@@ -57,30 +61,35 @@ impl KnownSentry {
     }
 }
 
-/// Brings `known` up to date with what the pilot sees: new ones, where they are now, and
-/// which have gone dead.
+/// Brings `known` up to date with what the pilot named `pilot` sees: new ones, where they are
+/// now, and which have gone dead. One that is no longer hostile to it, it forgets at once: it
+/// knows what it did and when.
 pub(super) fn remember_sentries(
     known: &mut Vec<KnownSentry>,
+    pilot: &Name,
     sight: &Sight,
     sentries: &SentryQuery,
     tick: SimTick,
     memory_ticks: u32,
 ) {
     known.retain(|sentry| {
-        !sight.visible.contains(&sentry.entity) && tick.0 < sentry.seen_tick + memory_ticks as u64
+        let made_peace = sentries
+            .get(sentry.entity)
+            .is_ok_and(|(machine, hostile_to, ..)| !endangers(machine, hostile_to, pilot));
+        !sight.visible.contains(&sentry.entity)
+            && !made_peace
+            && tick.0 < sentry.seen_tick + memory_ticks as u64
     });
     known.extend(sight.visible.iter().filter_map(|&entity| {
-        let (sentry, position, rotation, velocity, spin) = sentries.get(entity).ok()?;
-        match sentry {
-            Sentry::Active { .. } => Some(KnownSentry {
-                entity,
-                seen_tick: tick.0,
-                seen_at: position.0,
-                velocity: velocity.0,
-                facing: rotation.as_radians(),
-                spin: spin.0,
-            }),
-            Sentry::Dead => None,
-        }
+        let (machine, hostile_to, position, rotation, velocity, spin) =
+            sentries.get(entity).ok()?;
+        endangers(machine, hostile_to, pilot).then(|| KnownSentry {
+            entity,
+            seen_tick: tick.0,
+            seen_at: position.0,
+            velocity: velocity.0,
+            facing: rotation.as_radians(),
+            spin: spin.0,
+        })
     }));
 }

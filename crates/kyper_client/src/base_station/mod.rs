@@ -1122,11 +1122,12 @@ fn show_details(
     caps: ButtonCaps,
     steering: Res<SteeringByDevice>,
     (graphics, render_scale): (Res<GraphicsMode>, Res<RenderScale>),
-    (impact, rockets, mines, machines): (
+    (impact, rockets, mines, machines, sentries): (
         Res<ImpactConfig>,
         Res<RocketConfig>,
         Res<MineConfig>,
         Res<MachineConfig>,
+        Res<SentryConfig>,
     ),
     tab: Res<Tab>,
     (things, descriptions): (Query<(&RowThing, Has<FreePart>)>, Query<&Description>),
@@ -1194,7 +1195,7 @@ fn show_details(
             }
             (Some(thing), DetailsText::Name) => prompt![ui::thing_name(thing)],
             (Some(thing), DetailsText::Description) => prompt![catalog::description(thing, &rockets, &mines)],
-            (Some(thing), DetailsText::Usage) => catalog::usage(thing, &buttons, &profiles.modules, &impact, &machines),
+            (Some(thing), DetailsText::Usage) => catalog::usage(thing, &buttons, &profiles.modules, &impact, &machines, &sentries),
             (Some(_), DetailsText::Facts) if is_free => {
                 prompt!["COMES WITH EVERY SHIP: NEVER LOST, AND NOT FOR SALE"]
             }

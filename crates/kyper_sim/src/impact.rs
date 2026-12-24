@@ -15,7 +15,7 @@ use bevy::{ecs::query::QueryData, prelude::*};
 use crate::SimTick;
 use crate::beam::ThrownBy;
 use crate::fitting::Bow;
-use crate::health::{Damage, DamageKind, Health, HitArea};
+use crate::health::{ClosedIn, Damage, DamageKind, Health, HitArea};
 use crate::pickup::Pickup;
 use crate::ship_stats::ShipStats;
 
@@ -216,6 +216,10 @@ fn impact_damage(
             body1.bow_hit(contact.anchor1, normal, &config),
             body2.bow_hit(contact.anchor2, -normal, &config),
         ];
+        let closed_in_by = [
+            body1.velocity.at(contact.anchor1).dot(normal),
+            body2.velocity.at(contact.anchor2).dot(-normal),
+        ];
         for (side, (target, other, direction)) in
             [(&body1, &body2, -normal), (&body2, &body1, normal)]
                 .into_iter()
@@ -236,10 +240,15 @@ fn impact_damage(
             }
             let [taken, dealt] = [bows[side], other_bow]
                 .map(|bow| bow.map_or(BowImpact::PLAIN, |bow| config.bow_impact(bow)));
+            let closed_in = if closed_in_by[1 - side] >= closed_in_by[side] {
+                ClosedIn::Source
+            } else {
+                ClosedIn::Target
+            };
             damage.write(Damage {
                 target: target.entity,
                 amount: config.damage(closing_speed, other.mass()) * taken.taken * dealt.dealt,
-                kind: DamageKind::Force,
+                kind: DamageKind::Collision { closed_in },
                 point: contact.point,
                 direction,
                 area: HitArea::Point,

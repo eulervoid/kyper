@@ -30,7 +30,7 @@ use crate::hold::Hold;
 use crate::input::{PreviousShipInput, ShipInput};
 use crate::item::{ItemKind, pressed_item};
 use crate::machine::{
-    Machine, MachineBody, MachineConfig, MachineKind, MachineSite, MachineSpot, PackedUp,
+    Machine, MachineBody, MachineConfig, MachineKind, MachineSite, MachineSpot, Owner, PackedUp,
     machine_bundle,
 };
 use crate::pickup::PickupConfig;
@@ -363,7 +363,7 @@ pub fn spawn_rig(
             Breakable::Rig(kind),
             machine_bundle(
                 MachineKind::Rig(kind),
-                owner,
+                Owner::Ship(owner),
                 body,
                 MachineSite::OnRock { spot, rock_pose },
             ),
@@ -381,7 +381,8 @@ fn press_commons(config: Res<RigConfig>, mut rigs: Query<(&mut Rig, &Machine)>) 
             }
             MachineKind::Rig(RigKind::Mining)
             | MachineKind::CanisterDepot
-            | MachineKind::Synthesizer => 0,
+            | MachineKind::Synthesizer
+            | MachineKind::Sentry => 0,
         };
         if units > 0 {
             let commons = units * config.commons_per_condensed;
@@ -408,7 +409,7 @@ pub(crate) fn push_out_canisters(
         commands.spawn(pushed_out_canister(
             &config.of(kind).body,
             &canister_config,
-            machine.owner.clone(),
+            &machine.owner,
             std::mem::take(&mut rig.store),
             (position, rotation, velocity),
         ));
@@ -434,7 +435,7 @@ fn leave_stores_behind(
             commands.spawn(pushed_out_canister(
                 &config.of(kind).body,
                 &canister_config,
-                machine.owner.clone(),
+                &machine.owner,
                 rig.store,
                 (position, rotation, velocity),
             ));
@@ -447,19 +448,22 @@ fn leave_stores_behind(
 fn pushed_out_canister(
     body: &MachineBody,
     canister_config: &CanisterConfig,
-    owner: Name,
+    owner: &Owner,
     crystals: Crystals,
     (position, rotation, velocity): (&Position, &Rotation, &LinearVelocity),
 ) -> impl Bundle + use<> {
+    let custody = match owner {
+        Owner::Arena => Custody::Unowned,
+        Owner::Ship(owner) => Custody::PushedOut {
+            owner: owner.clone(),
+        },
+    };
     let side = *rotation * Vec2::X;
     let offset = body.half_size.x + canister_config.half_size.x + 0.3;
     (
         canister_bundle(
             canister_config,
-            Canister {
-                crystals,
-                custody: Custody::PushedOut { owner },
-            },
+            Canister { crystals, custody },
             position.0 + side * offset,
             Rot2::from(*rotation),
         ),

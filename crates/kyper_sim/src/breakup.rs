@@ -6,7 +6,7 @@
 //!   client's effect for it follows from the exhaustive match on the enum.
 //! - What goes out with a blast (mines, seekers) leaves an
 //!   [`Explosion`](crate::explosion::Explosion) instead, and ships ([`crate::ship_end`]),
-//!   transports, sentries and rocks have ends of their own.
+//!   transports, the arena's sentries and rocks have ends of their own.
 //! - A [`Breakup`] is a short-lived entity rather than a message, for the same reasons as an
 //!   `Explosion`. A client can't go by the thing's despawn: things also despawn there when its
 //!   ships stop perceiving them, when a battery runs flat and when the match ends.
@@ -48,6 +48,8 @@ pub enum Breakable {
     Rig(RigKind),
     CanisterDepot,
     Synthesizer,
+    /// A ship's. The arena's stay as wrecks.
+    Sentry,
     Probe,
     Decoy,
     GuardProbe,

@@ -207,6 +207,10 @@ fn item_cost(kind: ItemKind) -> Option<Cost> {
             .material(Scrap, 12)
             .material(Electronics, 4)
             .material(DroneCore, 3),
+        ItemKind::SentryKit => Cost::credits(100)
+            .crystals(Rare, 5)
+            .material(Scrap, 6)
+            .material(Electronics, 4),
         ItemKind::WarpBeacon => return None,
     };
     Some(cost)

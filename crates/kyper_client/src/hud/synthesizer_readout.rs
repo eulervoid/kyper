@@ -148,7 +148,7 @@ fn update_readouts(
                 .iter()
                 .filter(|(entity, machine, _, transform)| {
                     beam.target() == Some(*entity)
-                        || (machine.owner == *name && distance(transform) <= RANGE)
+                        || (machine.owner.is(name) && distance(transform) <= RANGE)
                 })
                 .min_by(|a, b| distance(a.3).total_cmp(&distance(b.3)))?;
             let edge = transform.translation().truncate() + Vec2::X * READOUT_OFFSET;

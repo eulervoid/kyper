@@ -20,7 +20,7 @@ use crate::health::ShieldBroken;
 use crate::input::ShipInput;
 use crate::item::ItemUse;
 use crate::light::{LightConfig, Sight};
-use crate::machine::{Machine, makes_itself_known};
+use crate::machine::Machine;
 use crate::match_loop::MatchState;
 use crate::ship::{Propulsion, Ship, ShipInactive};
 use crate::ship_end::ShipEnd;
@@ -212,8 +212,8 @@ pub(crate) fn make_noises(
         }
     }
     for (entity, position, machine, synthesizer) in &machines {
-        if makes_itself_known(machine, synthesizer) {
-            noises.make(machine.kind.noise(), entity, position.0, *tick);
+        if let Some(noise) = machine.noise(synthesizer) {
+            noises.make(noise, entity, position.0, *tick);
         }
     }
     for (holder, position, beam) in &beams {

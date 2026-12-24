@@ -106,7 +106,7 @@ impl Damage {
     /// What it does to whatever isn't a shield: parts, hulls, rocks, canisters.
     pub fn past_shield(&self) -> f32 {
         match self.kind {
-            DamageKind::Force => self.amount,
+            DamageKind::Force | DamageKind::Collision { .. } => self.amount,
             DamageKind::Ion { hull_damage } => hull_damage,
         }
     }
@@ -115,12 +115,21 @@ impl Damage {
 /// What a hit is made of.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DamageKind {
-    /// Shots, blasts, rams: as hard on a shield as past it.
+    /// Shots and blasts: as hard on a shield as past it.
     Force,
+    /// Like `Force`, from running into something.
+    Collision { closed_in: ClosedIn },
     /// An ion cannon's shot: made for shields, past them it does only `hull_damage`, slows the
     /// ship's engines ([`EnginesStruck`]) and never blows it up
     /// ([`ShipEndConfig::end`](crate::ship_end::ShipEndConfig::end)).
     Ion { hull_damage: f32 },
+}
+
+/// Which side of a collision did more of the closing in, and so brought it about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClosedIn {
+    Source,
+    Target,
 }
 
 /// How much of a ship a hit lands on.
@@ -273,7 +282,7 @@ pub(crate) fn apply_damage(
                 DamageKind::Ion { .. } => {
                     engines_struck.write(EnginesStruck { ship: hit.target });
                 }
-                DamageKind::Force => {}
+                DamageKind::Force | DamageKind::Collision { .. } => {}
             }
             let hit = ShipHit::new(hit, position, rotation);
             for part in damage_parts(&hit, stats, &modules, &mut conditions, &mut hp) {

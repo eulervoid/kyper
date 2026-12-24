@@ -73,10 +73,15 @@ pub(crate) struct MediaSystems;
 
 /// The colour of ship lights: a cool white, the scale the client's lights are coloured on.
 const SHIP_LIGHT_COLOR: LinearRgba = LinearRgba::rgb(1.1, 1.15, 1.25);
-/// The colour of sentry searchlights: red, so a cone that means a gun is watching reads
+/// The colour of the arena's sentries' searchlights: red, so a cone that means a gun is watching reads
 /// apart from a rival's headlight, in fog and on the ship it catches. About as bright to the
 /// eye as `SHIP_LIGHT_COLOR`, since the sim lights both the same.
 pub const SEARCHLIGHT_COLOR: LinearRgba = LinearRgba::rgb(2.6, 0.7, 0.5);
+/// The searchlight of a ship's sentry that leaves the players of this client alone: blue, the
+/// far end from the arena's, also for the colour-blind.
+pub const PEACEFUL_SEARCHLIGHT_COLOR: LinearRgba = LinearRgba::rgb(0.35, 1.2, 2.3);
+/// The searchlight of a ship's sentry that is hostile to one of them.
+pub const HOSTILE_SEARCHLIGHT_COLOR: LinearRgba = LinearRgba::rgb(2.9, 0.45, 2.6);
 /// The colour of a burning flare (`kyper_sim::flare`): a warm white, a little warmer than a
 /// ship's light, as bright to the eye.
 const FLARE_LIGHT_COLOR: LinearRgba = LinearRgba::rgb(1.35, 1.15, 0.8);

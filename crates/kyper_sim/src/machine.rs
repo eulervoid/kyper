@@ -1,12 +1,12 @@
-//! Machines (`docs/PLAN.md` §6.4, §12.5): what players set up, most of them on rocks, and
-//! leave to work on its own. What they have in common is here: whose it is, the weld onto its rock, its work
-//! lights and noise ([`crate::noise`]), packing it up, and telling its owner about trouble. What
-//! a machine does is its own module's ([`crate::rig`], [`crate::depot`],
-//! [`crate::synthesizer`]).
+//! Machines (`docs/PLAN.md` §6.4, §12.5): what works on its own, most of them on rocks. Players
+//! set them up; the arena has sentries of its own. What they have in common is here: whose it
+//! is, the weld onto its rock, its work lights and noise ([`crate::noise`]), packing it up, and
+//! telling its owner about trouble. What a machine does is its own module's ([`crate::rig`],
+//! [`crate::depot`], [`crate::synthesizer`], [`crate::sentry`]).
 //!
 //! A ship packs a machine up into its hold ([`Packing`]) by holding it on its beam and the
 //! attach button down: that takes a while and exposes the ship. Anyone can, but it takes
-//! another ship than the owner's longer. A packed machine is the item it was set up from
+//! another ship than the owner's longer. Nobody can pack up the arena's. A packed machine is the item it was set up from
 //! again, as good as new: a hold counts its items by kind, so damage isn't kept.
 
 use avian2d::prelude::*;
@@ -31,6 +31,7 @@ use crate::light::{Exposure, LightConfig, LightSource};
 use crate::match_loop::MatchState;
 use crate::noise::NoiseKind;
 use crate::rig::{RigConfig, RigKind};
+use crate::sentry::{Sentry, SentryConfig};
 use crate::ship::{Ship, ShipInactive, Turret};
 use crate::slice::CrossSection;
 use crate::synthesizer::{Synthesizer, SynthesizerConfig};
@@ -88,6 +89,7 @@ pub struct MachineBodies<'w> {
     rigs: Res<'w, RigConfig>,
     depot: Res<'w, DepotConfig>,
     synthesizer: Res<'w, SynthesizerConfig>,
+    sentry: Res<'w, SentryConfig>,
 }
 
 impl MachineBodies<'_> {
@@ -96,6 +98,7 @@ impl MachineBodies<'_> {
             MachineKind::Rig(kind) => &self.rigs.of(kind).body,
             MachineKind::CanisterDepot => &self.depot.body,
             MachineKind::Synthesizer => &self.synthesizer.body,
+            MachineKind::Sentry => &self.sentry.body,
         }
     }
 }
@@ -105,6 +108,7 @@ pub enum MachineKind {
     Rig(RigKind),
     CanisterDepot,
     Synthesizer,
+    Sentry,
 }
 
 impl MachineKind {
@@ -114,15 +118,17 @@ impl MachineKind {
             MachineKind::Rig(kind) => kind.item(),
             MachineKind::CanisterDepot => ItemKind::CanisterDepot,
             MachineKind::Synthesizer => ItemKind::Synthesizer,
+            MachineKind::Sentry => ItemKind::SentryKit,
         }
     }
 
-    /// The noise it makes at work.
-    pub fn noise(self) -> NoiseKind {
+    /// The sound of its work, if that is a steady one.
+    fn working_noise(self) -> Option<NoiseKind> {
         match self {
-            MachineKind::Rig(_) => NoiseKind::Drill,
-            MachineKind::CanisterDepot => NoiseKind::Winches,
-            MachineKind::Synthesizer => NoiseKind::Synthesis,
+            MachineKind::Rig(_) => Some(NoiseKind::Drill),
+            MachineKind::CanisterDepot => Some(NoiseKind::Winches),
+            MachineKind::Synthesizer => Some(NoiseKind::Synthesis),
+            MachineKind::Sentry => None,
         }
     }
 
@@ -130,22 +136,43 @@ impl MachineKind {
     /// off one.
     fn needs_rock(self) -> bool {
         match self {
-            MachineKind::Rig(_) | MachineKind::CanisterDepot => true,
+            MachineKind::Rig(_) | MachineKind::CanisterDepot | MachineKind::Sentry => true,
             MachineKind::Synthesizer => false,
         }
     }
 }
 
-/// Something a ship set up, on a rock or in free space.
+/// Whose a machine is.
+#[derive(Reflect, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Owner {
+    /// Nobody's: a hazard.
+    Arena,
+    /// The `Name` of the ship that set it up, unique in its match. Not its entity: a client
+    /// doesn't have ships it can't see, and a ship whose player left is gone.
+    Ship(Name),
+}
+
+impl Owner {
+    pub fn is(&self, ship: &Name) -> bool {
+        self.ship() == Some(ship)
+    }
+
+    pub fn ship(&self) -> Option<&Name> {
+        match self {
+            Owner::Arena => None,
+            Owner::Ship(name) => Some(name),
+        }
+    }
+}
+
+/// Something at work on its own, on a rock or in free space.
 #[derive(Component, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 #[component(map_entities)]
 #[require(crate::light::Observable, RecentAlarms, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 pub struct Machine {
     pub kind: MachineKind,
-    /// The `Name` of the ship that set it up, unique in its match. Not its entity: a client
-    /// doesn't have ships it can't see, and a ship whose player left is gone.
-    pub owner: Name,
+    pub owner: Owner,
     pub state: MachineState,
 }
 
@@ -165,6 +192,13 @@ impl Machine {
     /// The rock it works on, if it stands on one.
     pub fn rock(&self) -> Option<Entity> {
         self.weld().map(|weld| weld.base)
+    }
+
+    /// The steady noise it makes right now, if any. `synthesizer` is its own, if it is one.
+    pub fn noise(&self, synthesizer: Option<&Synthesizer>) -> Option<NoiseKind> {
+        self.kind
+            .working_noise()
+            .filter(|_| makes_itself_known(self, synthesizer))
     }
 
     pub fn is_working(&self) -> bool {
@@ -263,10 +297,10 @@ pub fn machine_physics(body: &MachineBody) -> impl Bundle + use<> {
     )
 }
 
-/// A `kind` of machine of the ship named `owner`, at work at `site`.
+/// A `kind` of machine of `owner`, at work at `site`.
 pub(crate) fn machine_bundle(
     kind: MachineKind,
-    owner: Name,
+    owner: Owner,
     body: &MachineBody,
     site: MachineSite,
 ) -> impl Bundle + use<> {
@@ -318,7 +352,7 @@ impl MapEntities for Packing {
 impl MachineConfig {
     /// How long (ticks) the ship named `ship` takes to pack `machine` up.
     pub fn ticks_to_pack(&self, machine: &Machine, ship: &Name) -> u32 {
-        if machine.owner == *ship {
+        if machine.owner.is(ship) {
             self.pack_ticks
         } else {
             self.steal_ticks
@@ -329,6 +363,7 @@ impl MachineConfig {
 /// Why holding the attach button packs nothing up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PackRefusal {
+    /// Nor does it count if it is the arena's.
     NoMachineOnBeam,
     /// The hold hasn't enough room for this kind of machine.
     NoRoom(MachineKind),
@@ -347,6 +382,7 @@ pub fn machine_to_pack<'a>(
     let (entity, (machine, synthesizer)) = beam
         .target()
         .and_then(|target| Some((target, machine_of(target)?)))
+        .filter(|(_, (machine, _))| machine.owner != Owner::Arena)
         .ok_or(PackRefusal::NoMachineOnBeam)?;
     if synthesizer.is_some_and(|synthesizer| !synthesizer.contents().is_empty()) {
         Err(PackRefusal::SynthesizerNotEmpty)
@@ -361,7 +397,7 @@ pub fn machine_to_pack<'a>(
 /// the owner's client, wherever their ship is.
 #[derive(Message, Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MachineAlarm {
-    /// [`Machine::owner`].
+    /// The ship whose machine it is.
     pub owner: Name,
     pub kind: MachineKind,
     pub trouble: MachineTrouble,
@@ -479,11 +515,12 @@ pub(crate) fn hold_station(config: Res<MachineConfig>, mut machines: Query<(&Mac
 }
 
 /// Machines at work carry their work lights as a [`LightSource`]; loose ones are dark, and so is a
-/// synthesizer that makes nothing.
+/// synthesizer that makes nothing. A sentry's is its searchlight
+/// ([`crate::sentry::point_searchlights`]).
 fn light_machines(
     mut commands: Commands,
     bodies: MachineBodies,
-    machines: Query<(Entity, &Machine, Option<&Synthesizer>, Has<LightSource>)>,
+    machines: Query<(Entity, &Machine, Option<&Synthesizer>, Has<LightSource>), Without<Sentry>>,
 ) {
     for (entity, machine, synthesizer, lit) in &machines {
         match (makes_itself_known(machine, synthesizer), lit) {
@@ -548,11 +585,14 @@ pub(crate) fn pack_machines(
             packing.set_if_neq(Packing::Idle);
             continue;
         };
-        let is_theft = machine.owner != *name;
-        let alarm = |trouble| MachineAlarm {
-            owner: machine.owner.clone(),
-            kind: machine.kind,
-            trouble,
+        // `None` when the owner does it: that is no trouble.
+        let alarm = |trouble| {
+            let owner = machine.owner.ship().filter(|owner| *owner != name)?;
+            Some(MachineAlarm {
+                owner: owner.clone(),
+                kind: machine.kind,
+                trouble,
+            })
         };
         // Packing a machine up is loud.
         exposure.until_tick = exposure
@@ -580,16 +620,12 @@ pub(crate) fn pack_machines(
             packing.set_if_neq(Packing::Idle);
             gone.insert(entity);
             packed_up.write(PackedUp { machine: entity });
-            if is_theft {
-                alarms.write(alarm(MachineTrouble::Stolen));
-            }
-        } else if is_theft {
-            let being_stolen = alarm(MachineTrouble::BeingStolen);
-            if let Ok((.., mut recent)) = machines.get_mut(entity)
-                && is_news(&mut recent.being_stolen_until, *tick, &config)
-            {
-                alarms.write(being_stolen);
-            }
+            alarms.write_batch(alarm(MachineTrouble::Stolen));
+        } else if let Some(being_stolen) = alarm(MachineTrouble::BeingStolen)
+            && let Ok((.., mut recent)) = machines.get_mut(entity)
+            && is_news(&mut recent.being_stolen_until, *tick, &config)
+        {
+            alarms.write(being_stolen);
         }
     }
 }
@@ -624,10 +660,11 @@ pub(crate) fn warn_owners(
     let mut lost = EntityHashSet::default();
     for event in destroyed.read() {
         if let Ok((machine, _)) = machines.get(event.entity)
+            && let Some(owner) = machine.owner.ship()
             && lost.insert(event.entity)
         {
             alarms.write(MachineAlarm {
-                owner: machine.owner.clone(),
+                owner: owner.clone(),
                 kind: machine.kind,
                 trouble: MachineTrouble::Destroyed,
             });
@@ -641,10 +678,13 @@ pub(crate) fn warn_owners(
         let Ok((machine, mut recent)) = machines.get_mut(hit.target) else {
             continue;
         };
-        let by_owner = ships.get(source).is_ok_and(|name| *name == machine.owner);
+        let Some(owner) = machine.owner.ship() else {
+            continue;
+        };
+        let by_owner = ships.get(source).is_ok_and(|name| name == owner);
         if !by_owner && is_news(&mut recent.under_fire_until, *tick, &config) {
             alarms.write(MachineAlarm {
-                owner: machine.owner.clone(),
+                owner: owner.clone(),
                 kind: machine.kind,
                 trouble: MachineTrouble::UnderFire,
             });

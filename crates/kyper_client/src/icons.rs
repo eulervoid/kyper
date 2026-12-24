@@ -757,6 +757,14 @@ fn item(sketch: &mut Sketch, kind: ItemKind) {
             sketch.ink = 0.6;
             sketch.line((3.0, 13.3), (11.0, 13.3));
         }
+        // A gun on its base, on the rock.
+        ItemKind::SentryKit => {
+            sketch.polyline(&[(2.5, 12.5), (4.5, 8.0), (9.5, 8.0), (11.5, 12.5)]);
+            sketch.fill_circle((7.0, 7.0), 1.8);
+            sketch.line((7.0, 7.0), (12.0, 1.5));
+            sketch.ink = 0.6;
+            sketch.line((1.0, 13.0), (13.0, 13.0));
+        }
         // Two half rings that don't meet round a core, as its model.
         ItemKind::WarpBeacon => {
             let center = (7.0, 7.0);

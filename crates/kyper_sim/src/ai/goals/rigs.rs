@@ -55,7 +55,7 @@ pub(super) fn rigs_rate(world: &GoalWorld, rock: Entity, kind: DepositKind) -> f
         .filter(|(_, rig)| drills_on(rig, rock))
         .map(|(_, rig)| match rig.kind {
             MachineKind::Rig(rig) => world.rig_config.rate(rig, kind, &world.drill_config),
-            MachineKind::CanisterDepot | MachineKind::Synthesizer => 0.0,
+            MachineKind::CanisterDepot | MachineKind::Synthesizer | MachineKind::Sentry => 0.0,
         })
         .sum()
 }
@@ -70,7 +70,7 @@ fn own_rig_on(name: &Name, rock: Entity, world: &GoalWorld) -> Option<Entity> {
     world
         .rigs
         .iter()
-        .find(|(_, rig)| rig.owner == *name && drills_on(rig, rock))
+        .find(|(_, rig)| rig.owner.is(name) && drills_on(rig, rock))
         .map(|(entity, _)| entity)
 }
 
@@ -79,7 +79,7 @@ pub(super) fn is_own_rig(name: &Name, world: &GoalWorld, source: Entity) -> bool
     world
         .rigs
         .get(source)
-        .is_ok_and(|(_, rig)| rig.owner == *name)
+        .is_ok_and(|(_, rig)| rig.owner.is(name))
 }
 
 /// What a pilot at `here` still wants of the `rig` it set: `None` once its rock is gone, or

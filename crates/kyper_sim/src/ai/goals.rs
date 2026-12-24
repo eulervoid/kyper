@@ -357,6 +357,7 @@ pub(crate) fn choose_goals(
         pilot.fled_rival = pilot.fled_rival.filter(|fled| tick < fled.until_tick);
         remember_sentries(
             &mut pilot.sentries,
+            name,
             sight,
             &world.sentries,
             *world.tick,

@@ -55,6 +55,7 @@ pub struct HoldConfig {
     pub canister_depot_grams: u32,
     /// Two fifths of a medium ship's hold.
     pub synthesizer_grams: u32,
+    pub sentry_kit_grams: u32,
     pub warp_beacon_grams: u32,
     /// Any weapon, about ten crystals' worth. All weigh the same, so swapping the fitted
     /// weapon for a carried one never changes the load.
@@ -106,6 +107,7 @@ impl Default for HoldConfig {
             compressing_rig_grams: 96_000,
             canister_depot_grams: 64_000,
             synthesizer_grams: 192_000,
+            sentry_kit_grams: 48_000,
             warp_beacon_grams: 32_000,
             weapon_grams: 32_000,
             basic_bow_grams: 25_600,
@@ -158,6 +160,7 @@ impl HoldConfig {
             Thing::Item(ItemKind::CompressingRig) => self.compressing_rig_grams,
             Thing::Item(ItemKind::CanisterDepot) => self.canister_depot_grams,
             Thing::Item(ItemKind::Synthesizer) => self.synthesizer_grams,
+            Thing::Item(ItemKind::SentryKit) => self.sentry_kit_grams,
             Thing::Item(ItemKind::WarpBeacon) => self.warp_beacon_grams,
             Thing::Weapon(_) => self.weapon_grams,
             Thing::Module(module) | Thing::DamagedPart(DamagedPart { module, .. }) => {
@@ -278,6 +281,7 @@ pub struct Hold {
     decoys: u32,
     #[serde(default)]
     mining_rigs: u32,
+    sentry_kits: u32,
     #[serde(default)]
     compressing_rigs: u32,
     canister_depots: u32,
@@ -341,6 +345,7 @@ impl Hold {
             ItemKind::CompressingRig => self.compressing_rigs,
             ItemKind::CanisterDepot => self.canister_depots,
             ItemKind::Synthesizer => self.synthesizers,
+            ItemKind::SentryKit => self.sentry_kits,
             ItemKind::WarpBeacon => self.warp_beacons,
         }
     }
@@ -363,6 +368,7 @@ impl Hold {
             ItemKind::CompressingRig => &mut self.compressing_rigs,
             ItemKind::CanisterDepot => &mut self.canister_depots,
             ItemKind::Synthesizer => &mut self.synthesizers,
+            ItemKind::SentryKit => &mut self.sentry_kits,
             ItemKind::WarpBeacon => &mut self.warp_beacons,
         }
     }

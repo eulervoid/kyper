@@ -160,7 +160,7 @@ impl MooringsByKind<'_> {
         match kind {
             MachineKind::CanisterDepot => Some(&self.depot.moorings),
             MachineKind::Synthesizer => Some(&self.synthesizer.moorings),
-            MachineKind::Rig(_) => None,
+            MachineKind::Rig(_) | MachineKind::Sentry => None,
         }
     }
 }

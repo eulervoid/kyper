@@ -35,6 +35,8 @@ pub const CANISTER_DEPOT_COLOR: Color = CRYSTAL_COLOR;
 pub const SYNTHESIZER_COLOR: Color = crate::ui::colors::EXOTIC;
 /// The colour of the condensed crystals it makes.
 pub const COMPRESSING_RIG_COLOR: Color = crate::ui::colors::RARE;
+/// The blue of a peaceful sentry's searchlight.
+pub const SENTRY_KIT_COLOR: Color = Color::srgb(0.4, 0.75, 1.0);
 
 /// The violet blue of torn space (`crate::warp`).
 pub const WARP_BEACON_COLOR: Color = Color::srgb(0.5, 0.52, 1.0);
@@ -1079,6 +1081,7 @@ fn item_model(kind: ItemKind) -> (Model, f32) {
         ItemKind::CompressingRig => (Model::CompressingRigBase, 2.8),
         ItemKind::CanisterDepot => (Model::Depot, 5.2),
         ItemKind::Synthesizer => (Model::Synthesizer, 6.0),
+        ItemKind::SentryKit => (Model::SentryBase, 1.2),
         ItemKind::WarpBeacon => (Model::WarpBeacon, 0.58),
     }
 }
@@ -1846,15 +1849,12 @@ fn add_sentry_visuals(add: On<Add<Sentry>>, models: Res<Models>, mut commands: C
 
 /// Turn sentry heads to their aim; a dead sentry's lamps (beacon and searchlight) go dark.
 fn aim_sentries(
-    sentries: Query<(&Sentry, &Children)>,
+    sentries: Query<(&Sentry, &Machine, &Children)>,
     mut heads: Query<(&mut Transform, &Children), With<SentryHead>>,
     mut lamps: Query<&mut Visibility, With<ModelLamp>>,
 ) {
-    for (sentry, children) in &sentries {
-        let aim = match *sentry {
-            Sentry::Active { aim, .. } => Some(aim),
-            Sentry::Dead => None,
-        };
+    for (sentry, machine, children) in &sentries {
+        let aim = machine.is_working().then_some(sentry.aim);
         let lamp_visibility = if aim.is_some() {
             Visibility::Inherited
         } else {

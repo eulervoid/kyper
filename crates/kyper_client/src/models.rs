@@ -28,10 +28,10 @@ use kyper_sim::prelude::*;
 
 use crate::canister::MountedCanisterModel;
 use crate::lighting::{
-    ModelTexture, SEARCHLIGHT_COLOR, SceneBuffers, SceneMaterial, SightFog, model_scene_material,
-    scene_material,
+    ModelTexture, SceneBuffers, SceneMaterial, SightFog, model_scene_material, scene_material,
 };
 use crate::render::crystal_color;
+use crate::sentry::SentryStance;
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<Models>()
@@ -579,6 +579,22 @@ const STEADY_BRIGHTNESS: f32 = 2.5;
 /// A blinking lamp between flashes: the lens still catches a little light.
 const UNLIT_BRIGHTNESS: f32 = 0.08;
 
+/// How a `lamp` of a sentry of this `stance` blinks: the beacon of one that is hostile to a
+/// player hurries.
+fn sentry_blink(lamp: Lamp, stance: SentryStance) -> Blink {
+    match (lamp, stance) {
+        (Lamp::NavRed | Lamp::NavGreen, SentryStance::Hostile) => Blink::Flash {
+            period: 0.25,
+            duration: 0.12,
+            phase: 0.0,
+            brightness: 8.0,
+        },
+        (_, SentryStance::Arena | SentryStance::Peaceful | SentryStance::Hostile) => {
+            Model::SentryBase.blink(lamp)
+        }
+    }
+}
+
 impl Blink {
     fn brightness(self, seconds: f32) -> f32 {
         match self {
@@ -846,6 +862,20 @@ impl Models {
         self.lamp_look(Model::Canister, Lamp::Signal, look)
     }
 
+    /// The material of a `lamp` on a sentry's `model` that takes this `stance`, if it loaded.
+    pub fn sentry_lamp(
+        &self,
+        model: Model,
+        lamp: &ModelLamp,
+        stance: SentryStance,
+    ) -> Option<&Handle<SceneMaterial>> {
+        let look = SentryStance::ALL
+            .iter()
+            .position(|&candidate| candidate == stance)
+            .expect("every stance is in ALL");
+        self.lamp_look(model, lamp.0, look)
+    }
+
     /// The material of a mining rig's hopper rim on crystals of `kind`, if the rig loaded.
     pub fn rig_hopper(&self, kind: DepositKind) -> Option<&Handle<SceneMaterial>> {
         let look = DepositKind::BY_WORTH
@@ -944,12 +974,16 @@ impl FromWorld for Models {
                             let color = crystal_color(CrystalKind::Fused).to_linear();
                             vec![(color, model.blink(lamp))]
                         }
-                        // The searchlight's lens glows in its light's colour, as bright as
-                        // the glTF's lenses.
-                        (Model::SentryHead, Lamp::Lens) => vec![(
-                            SEARCHLIGHT_COLOR * (1.0 / SEARCHLIGHT_COLOR.red),
-                            model.blink(lamp),
-                        )],
+                        // The searchlight's lens and the beacon glow in its light's colour,
+                        // as bright as the glTF's lenses.
+                        (Model::SentryBase | Model::SentryHead, _) => SentryStance::ALL
+                            .iter()
+                            .map(|&stance| {
+                                let light = stance.light_color();
+                                let brightest = light.red.max(light.green).max(light.blue);
+                                (light * (1.0 / brightest), sentry_blink(lamp, stance))
+                            })
+                            .collect(),
                         _ => vec![(color, model.blink(lamp))],
                     };
                     let looks = looks
@@ -1452,7 +1486,7 @@ mod tests {
                 );
             }
         }
-        let half_size = SentryConfig::default().half_size;
+        let half_size = SentryConfig::default().body.half_size;
         assert_inside(Model::SentryBase, -half_size, half_size);
         let half_size = CanisterConfig::default().half_size;
         assert_inside(Model::Canister, -half_size, half_size);

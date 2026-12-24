@@ -61,8 +61,8 @@ fn run_depot_lamps(
     for (entity, machine, children) in &machines {
         match machine.kind {
             MachineKind::CanisterDepot => {}
-            // `mining` runs a rig's, `synthesizer` a synthesizer's.
-            MachineKind::Rig(_) | MachineKind::Synthesizer => continue,
+            // `mining` runs a rig's, `synthesizer` a synthesizer's; a sentry has a searchlight.
+            MachineKind::Rig(_) | MachineKind::Synthesizer | MachineKind::Sentry => continue,
         }
         for &child in children {
             let Ok((lamp, mut visibility)) = lamps.get_mut(child) else {

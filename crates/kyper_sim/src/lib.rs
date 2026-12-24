@@ -42,6 +42,7 @@ pub mod flare;
 pub mod fog;
 pub mod geometry;
 pub mod grappler;
+pub mod grudge;
 pub mod guards;
 pub mod health;
 pub mod hold;
@@ -146,7 +147,7 @@ pub mod prelude {
     };
     pub use crate::machine::{
         Machine, MachineAlarm, MachineBodies, MachineBody, MachineConfig, MachineKind, MachineSite,
-        MachineSpot, MachineState, MachineTrouble, PackRefusal, Packing, machine_to_pack,
+        MachineSpot, MachineState, MachineTrouble, Owner, PackRefusal, Packing, machine_to_pack,
         makes_itself_known,
     };
     pub use crate::match_loop::{
@@ -175,7 +176,9 @@ pub mod prelude {
     pub use crate::scan::{CargoReport, CargoScan, LastScanned, ScanConfig};
     pub use crate::scavenger::{Nest, ScavengerConfig};
     pub use crate::seeker::{Seeker, SeekerConfig};
-    pub use crate::sentry::{Sentry, SentryConfig, SentryMode, SentryMount};
+    pub use crate::sentry::{
+        HostileTo, SentriesAtWork, Sentry, SentryConfig, SentryMode, SentryRefusal, sentry_spot,
+    };
     pub use crate::ship::{
         Brake, Propulsion, Ship, ShipConfig, ShipControls, ShipInactive, Turret, spawn_ship,
     };
@@ -366,7 +369,7 @@ impl Plugin for SimPlugin {
                 (
                     mine::plugin,
                     seeker::plugin,
-                    sentry::plugin,
+                    (sentry::plugin, grudge::plugin),
                     grappler::plugin,
                     (tug::plugin, scavenger::plugin),
                     explosion::plugin,

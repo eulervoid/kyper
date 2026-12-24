@@ -20,12 +20,16 @@ use tiny_skia::{
     FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, StrokeDash, Transform,
 };
 
-use crate::button_labels::FaceShape;
+use crate::button_labels::ButtonCap;
 use crate::hud::item_color;
 use crate::render::{
     CANNON_COLOR, CHARGE_CANNON_COLOR, GRENADE_LAUNCHER_COLOR, MINING_LASER_COLOR, crystal_color,
 };
 use crate::ship_model::CORE_GLOW_COLOR;
+
+mod caps;
+
+pub use caps::CAP_BASELINE;
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<IconImages>()
@@ -49,8 +53,8 @@ pub enum Icon {
     Signal(SignalIcon),
     Banked,
     Evac(EvacIcon),
-    /// A PlayStation face button, in a keycap.
-    FaceButton(FaceShape),
+    /// A button, in a prompt ([`crate::prompt`]).
+    Cap(ButtonCap),
 }
 
 /// How the view's ship is seen.
@@ -96,7 +100,7 @@ impl Icon {
             Icon::Clamp(_) => Vec2::splat(18.0),
             Icon::Signal(_) => Vec2::new(20.0, 12.0),
             Icon::Evac(_) => Vec2::splat(20.0),
-            Icon::FaceButton(_) => Vec2::splat(9.0),
+            Icon::Cap(cap) => caps::size(cap),
         }
     }
 
@@ -119,7 +123,7 @@ impl Icon {
             Icon::Signal(signal) => eye(sketch, signal),
             Icon::Banked => banked(sketch),
             Icon::Evac(beacon) => evac(sketch, beacon),
-            Icon::FaceButton(shape) => face_button(sketch, shape),
+            Icon::Cap(cap) => caps::draw(sketch, cap),
         }
     }
 }
@@ -149,6 +153,29 @@ impl IconNode {
 #[derive(Resource, Default)]
 pub struct IconImages(Vec<(Icon, UVec2, Handle<Image>)>);
 
+impl IconImages {
+    /// The image of `icon` at `size` (physical px), on a screen of `ui_scale` physical px per
+    /// logical px. Drawn the first time.
+    pub fn image(
+        &mut self,
+        images: &mut Assets<Image>,
+        icon: Icon,
+        size: UVec2,
+        ui_scale: f32,
+    ) -> Handle<Image> {
+        let drawn = self
+            .0
+            .iter()
+            .find(|(drawn_icon, drawn_size, _)| *drawn_icon == icon && *drawn_size == size);
+        if let Some((.., handle)) = drawn {
+            return handle.clone();
+        }
+        let handle = images.add(rasterize(icon, size, ui_scale));
+        self.0.push((icon, size, handle.clone()));
+        handle
+    }
+}
+
 /// Gives each icon node the image of its icon at the size it shows at, drawing it the
 /// first time.
 fn draw_icons(
@@ -161,19 +188,8 @@ fn draw_icons(
         if size.min_element() == 0 {
             continue;
         }
-        let handle = match drawn
-            .0
-            .iter()
-            .find(|(drawn_icon, drawn_size, _)| *drawn_icon == icon && *drawn_size == size)
-        {
-            Some((.., handle)) => handle.clone(),
-            None => {
-                let ui_scale = 1.0 / computed.inverse_scale_factor.max(f32::EPSILON);
-                let handle = images.add(rasterize(icon, size, ui_scale));
-                drawn.0.push((icon, size, handle.clone()));
-                handle
-            }
-        };
+        let ui_scale = 1.0 / computed.inverse_scale_factor.max(f32::EPSILON);
+        let handle = drawn.image(&mut images, icon, size, ui_scale);
         if image_node.image != handle {
             image_node.image = handle;
         }
@@ -351,6 +367,10 @@ impl Sketch {
 
     fn polygon(&mut self, points: &[Point]) {
         self.stroke_path(|path| trace(path, points, true));
+    }
+
+    fn fill_polygon(&mut self, points: &[Point]) {
+        self.fill_path(|path| trace(path, points, true));
     }
 
     fn circle(&mut self, center: Point, radius: f32) {
@@ -1088,21 +1108,10 @@ fn evac(sketch: &mut Sketch, evac: EvacIcon) {
     }
 }
 
-fn face_button(sketch: &mut Sketch, shape: FaceShape) {
-    match shape {
-        FaceShape::Cross => {
-            sketch.line((1.5, 1.5), (7.5, 7.5));
-            sketch.line((7.5, 1.5), (1.5, 7.5));
-        }
-        FaceShape::Circle => sketch.circle((4.5, 4.5), 3.2),
-        FaceShape::Square => sketch.polygon(&[(1.5, 1.5), (7.5, 1.5), (7.5, 7.5), (1.5, 7.5)]),
-        FaceShape::Triangle => sketch.polygon(&[(4.5, 1.0), (8.0, 7.5), (1.0, 7.5)]),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::button_labels::{ButtonLayout, DPadCap, MouseCap, StickSide};
 
     /// Every icon in every state, in rows by subject.
     fn every_icon() -> Vec<Vec<Icon>> {
@@ -1156,20 +1165,70 @@ mod tests {
             ]
             .map(Icon::Evac)
             .to_vec(),
-            [
-                FaceShape::Cross,
-                FaceShape::Circle,
-                FaceShape::Square,
-                FaceShape::Triangle,
-            ]
-            .map(Icon::FaceButton)
-            .to_vec(),
         ]
+    }
+
+    /// Every cap: a row per kind of controller, the ones they share, keys and mouse.
+    fn every_cap() -> Vec<Vec<Icon>> {
+        let pad = |layout: ButtonLayout| {
+            [
+                GamepadButton::South,
+                GamepadButton::East,
+                GamepadButton::West,
+                GamepadButton::North,
+                GamepadButton::LeftTrigger,
+                GamepadButton::RightTrigger,
+                GamepadButton::LeftTrigger2,
+                GamepadButton::RightTrigger2,
+                GamepadButton::Select,
+                GamepadButton::Start,
+                GamepadButton::Mode,
+            ]
+            .map(|button| layout.cap(button))
+            .to_vec()
+        };
+        let shared = vec![
+            ButtonCap::DPad(DPadCap::Up),
+            ButtonCap::DPad(DPadCap::Down),
+            ButtonCap::DPad(DPadCap::Left),
+            ButtonCap::DPad(DPadCap::Right),
+            ButtonCap::DPad(DPadCap::Whole),
+            ButtonCap::Stick(StickSide::Left),
+            ButtonCap::Stick(StickSide::Right),
+            ButtonCap::StickClick(StickSide::Left),
+            ButtonCap::StickClick(StickSide::Right),
+            ButtonCap::Unbound,
+        ];
+        let mouse = [
+            MouseCap::Move,
+            MouseCap::Wheel,
+            MouseCap::Button(MouseButton::Left),
+            MouseCap::Button(MouseButton::Middle),
+            MouseCap::Button(MouseButton::Right),
+            MouseCap::Button(MouseButton::Back),
+            MouseCap::Button(MouseButton::Forward),
+        ];
+        let keys = [
+            KeyCode::KeyE,
+            KeyCode::Tab,
+            KeyCode::Enter,
+            KeyCode::ShiftLeft,
+        ];
+        [
+            pad(ButtonLayout::Xbox),
+            pad(ButtonLayout::PlayStation),
+            pad(ButtonLayout::Nintendo),
+            shared,
+            mouse.map(ButtonCap::Mouse).to_vec(),
+            keys.map(ButtonCap::Key).to_vec(),
+        ]
+        .map(|caps| caps.into_iter().map(Icon::Cap).collect())
+        .to_vec()
     }
 
     #[test]
     fn every_icon_draws_something() {
-        for icon in every_icon().into_iter().flatten() {
+        for icon in every_icon().into_iter().chain(every_cap()).flatten() {
             let image = rasterize(icon, (icon.size() * 2.0).as_uvec2(), 2.0);
             let data = image.data.expect("drawn on the CPU");
             assert!(
@@ -1179,7 +1238,8 @@ mod tests {
         }
     }
 
-    /// `KYPER_ICON_SHEET=<file.rgba>`: writes every icon at 4× to a raw RGBA file (its size
+    /// `KYPER_ICON_SHEET=<file.rgba>`: writes every icon (the buttons' caps with
+    /// `KYPER_ICON_SHEET_OF=caps`) at 4× to a raw RGBA file (its size
     /// is printed), to look at them all at once, e.g. with
     /// `magick -size <w>x<h> -depth 8 rgba:<file.rgba> sheet.png`.
     #[test]
@@ -1188,10 +1248,13 @@ mod tests {
             return;
         };
         const SCALE: f32 = 4.0;
-        const CELL: u32 = 24 * SCALE as u32;
-        let rows = every_icon();
+        let (rows, cell) = match std::env::var("KYPER_ICON_SHEET_OF").as_deref() {
+            Ok("caps") => (every_cap(), 48),
+            _ => (every_icon(), 24),
+        };
+        let cell = cell * SCALE as u32;
         let columns = rows.iter().map(Vec::len).max().unwrap_or(0) as u32;
-        let (width, height) = (columns * CELL, rows.len() as u32 * CELL);
+        let (width, height) = (columns * cell, rows.len() as u32 * cell);
         let mut sheet = vec![0u8; (width * height * 4) as usize];
         for (row, icons) in rows.iter().enumerate() {
             for (column, &icon) in icons.iter().enumerate() {
@@ -1201,7 +1264,7 @@ mod tests {
                 for y in 0..size.y {
                     for x in 0..size.x {
                         let from = ((y * size.x + x) * 4) as usize;
-                        let to = (((row as u32 * CELL + y) * width + column as u32 * CELL + x) * 4)
+                        let to = (((row as u32 * cell + y) * width + column as u32 * cell + x) * 4)
                             as usize;
                         sheet[to..to + 4].copy_from_slice(&data[from..from + 4]);
                     }

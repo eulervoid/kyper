@@ -11,7 +11,7 @@ use kyper_sim::prelude::*;
 use kyper_sim::salvage::HatchContents;
 
 use crate::bindings::ShipAction;
-use crate::button_labels::ButtonLabels;
+use crate::button_labels::ButtonCaps;
 use crate::camera::{PlayerView, ViewUi};
 use crate::glimpse::BeamClarity;
 use crate::hud::HudPrompts;
@@ -20,6 +20,7 @@ use crate::lighting::{
     SceneBuffers, SceneMaterial, ShadowlessLamp, SightFog, additive_glow, scene_material,
 };
 use crate::models::{Model, Models};
+use crate::prompt::{PromptText, prompt};
 use crate::render::{
     BEAM_Z, CANNON_COLOR, CHARGE_CANNON_COLOR, CRYSTAL_COLOR, DECOY_COLOR, DROPPED_MINE_COLOR,
     EMP_COLOR, FLARE_COLOR, GRENADE_LAUNCHER_COLOR, LocalSight, MINING_LASER_COLOR,
@@ -315,6 +316,7 @@ fn spawn_prompts(
     for slot in &slots {
         commands.spawn((
             SalvagePrompt,
+            PromptText::default(),
             font.text("", ui::TEXT_SIZE, MARKER_COLOR),
             ChildOf(slot),
         ));
@@ -326,20 +328,20 @@ fn spawn_prompts(
 /// "SALVAGING" while the beam works a hatch.
 fn update_prompt(
     beam_config: Res<BeamConfig>,
-    labels: ButtonLabels,
+    caps: ButtonCaps,
     spatial: SpatialQuery,
     views: Query<&PlayerView>,
     controllers: Query<(&InputDevice, &ControlledShip)>,
     ships: Query<(Entity, &Position, &Turret, &TractorBeam, &Salvage), Without<ShipInactive>>,
     derelicts: Query<&HatchContents, With<Derelict>>,
-    mut prompts: Query<(&mut Text, &ViewUi), With<SalvagePrompt>>,
+    mut prompts: Query<(&mut PromptText, &ViewUi), With<SalvagePrompt>>,
 ) {
     for (mut text, camera) in &mut prompts {
         let view = views.get(camera.0).ok();
         let ship = view.and_then(|view| ships.get(view.ship).ok());
         let content = match ship {
-            None => String::new(),
-            Some((.., Salvage::Working { .. })) => "SALVAGING".to_string(),
+            None => PromptText::default(),
+            Some((.., Salvage::Working { .. })) => prompt!["SALVAGING"],
             Some((entity, position, turret, beam, Salvage::Idle)) => {
                 let device = controllers
                     .iter()
@@ -367,15 +369,13 @@ fn update_prompt(
                 };
                 match device {
                     Some(device) if ready && aimed_at_derelict() == Some(true) => {
-                        format!("{} TO SALVAGE", labels.action(device, ShipAction::Beam))
+                        prompt![caps.action(device, ShipAction::Beam), " TO SALVAGE"]
                     }
-                    Some(_) | None => String::new(),
+                    Some(_) | None => PromptText::default(),
                 }
             }
         };
-        if text.0 != content {
-            text.0 = content;
-        }
+        text.set_if_neq(content);
     }
 }
 

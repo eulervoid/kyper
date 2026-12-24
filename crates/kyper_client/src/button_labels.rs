@@ -1,16 +1,18 @@
 //! How a controller's buttons are laid out: which one confirms, which one cancels, and what
 //! prompts call them. Most controls are bound by position (West calls the evac), but
-//! controllers print different letters there, so prompts name a button by the letters on the
-//! player's own controller. Confirm and cancel ([`PadButton`]) follow the letters instead: A
+//! controllers print different letters there, so prompts draw a button as it looks on the
+//! player's own controller ([`ButtonCap`]). Confirm and cancel ([`PadButton`]) follow the letters instead: A
 //! confirms and B cancels, on whichever side they are.
 
 use std::collections::BTreeSet;
+use std::fmt;
 
 use bevy::{ecs::system::SystemParam, prelude::*};
 use serde::{Deserialize, Serialize};
 
 use crate::bindings::{BoundInput, DeviceBindings, ShipAction};
 use crate::input::{key_label, mouse_label};
+use crate::prompt::PromptText;
 use crate::roster::InputDevice;
 
 /// Controllers (by reported name) labelled Nintendo-style that report a non-Nintendo
@@ -65,50 +67,55 @@ impl ButtonLayout {
         }
     }
 
-    /// What this layout prints on the button at a position.
-    pub fn label(self, button: GamepadButton) -> &'static str {
+    /// How the button at a position looks on this layout.
+    pub fn cap(self, button: GamepadButton) -> ButtonCap {
+        use ButtonCap::{Bumper, DPad, Face, StickClick, System, Trigger};
         use ButtonLayout::{Nintendo, PlayStation, Xbox};
         match (button, self) {
-            (GamepadButton::South, Xbox) | (GamepadButton::East, Nintendo) => "A",
-            (GamepadButton::East, Xbox) | (GamepadButton::South, Nintendo) => "B",
-            (GamepadButton::West, Xbox) | (GamepadButton::North, Nintendo) => "X",
-            (GamepadButton::North, Xbox) | (GamepadButton::West, Nintendo) => "Y",
-            (GamepadButton::South, PlayStation) => "CROSS",
-            (GamepadButton::East, PlayStation) => "CIRCLE",
-            (GamepadButton::West, PlayStation) => "SQUARE",
-            (GamepadButton::North, PlayStation) => "TRIANGLE",
-            (GamepadButton::LeftTrigger, Xbox) => "LB",
-            (GamepadButton::LeftTrigger, Nintendo) => "L",
-            (GamepadButton::LeftTrigger, PlayStation) => "L1",
-            (GamepadButton::RightTrigger, Xbox) => "RB",
-            (GamepadButton::RightTrigger, Nintendo) => "R",
-            (GamepadButton::RightTrigger, PlayStation) => "R1",
-            (GamepadButton::LeftTrigger2, Xbox) => "LT",
-            (GamepadButton::LeftTrigger2, Nintendo) => "ZL",
-            (GamepadButton::LeftTrigger2, PlayStation) => "L2",
-            (GamepadButton::RightTrigger2, Xbox) => "RT",
-            (GamepadButton::RightTrigger2, Nintendo) => "ZR",
-            (GamepadButton::RightTrigger2, PlayStation) => "R2",
-            (GamepadButton::LeftThumb, Xbox | Nintendo) => "LS",
-            (GamepadButton::LeftThumb, PlayStation) => "L3",
-            (GamepadButton::RightThumb, Xbox | Nintendo) => "RS",
-            (GamepadButton::RightThumb, PlayStation) => "R3",
-            (GamepadButton::Select, Xbox) => "VIEW",
-            (GamepadButton::Select, Nintendo) => "MINUS",
-            (GamepadButton::Select, PlayStation) => "CREATE",
-            (GamepadButton::Start, Xbox) => "MENU",
-            (GamepadButton::Start, Nintendo) => "PLUS",
-            (GamepadButton::Start, PlayStation) => "OPTIONS",
-            (GamepadButton::Mode, Xbox) => "GUIDE",
-            (GamepadButton::Mode, Nintendo) => "HOME",
-            (GamepadButton::Mode, PlayStation) => "PS",
-            (GamepadButton::DPadUp, _) => "UP",
-            (GamepadButton::DPadDown, _) => "DOWN",
-            (GamepadButton::DPadLeft, _) => "LEFT",
-            (GamepadButton::DPadRight, _) => "RIGHT",
-            (GamepadButton::C, _) => "C",
-            (GamepadButton::Z, _) => "Z",
-            (GamepadButton::Other(_), _) => "?",
+            (GamepadButton::South, Xbox) | (GamepadButton::East, Nintendo) => {
+                Face(FaceCap::Letter('A'))
+            }
+            (GamepadButton::East, Xbox) | (GamepadButton::South, Nintendo) => {
+                Face(FaceCap::Letter('B'))
+            }
+            (GamepadButton::West, Xbox) | (GamepadButton::North, Nintendo) => {
+                Face(FaceCap::Letter('X'))
+            }
+            (GamepadButton::North, Xbox) | (GamepadButton::West, Nintendo) => {
+                Face(FaceCap::Letter('Y'))
+            }
+            (GamepadButton::South, PlayStation) => Face(FaceCap::Cross),
+            (GamepadButton::East, PlayStation) => Face(FaceCap::Circle),
+            (GamepadButton::West, PlayStation) => Face(FaceCap::Square),
+            (GamepadButton::North, PlayStation) => Face(FaceCap::Triangle),
+            (GamepadButton::LeftTrigger, Xbox) => Bumper("LB"),
+            (GamepadButton::LeftTrigger, Nintendo) => Bumper("L"),
+            (GamepadButton::LeftTrigger, PlayStation) => Bumper("L1"),
+            (GamepadButton::RightTrigger, Xbox) => Bumper("RB"),
+            (GamepadButton::RightTrigger, Nintendo) => Bumper("R"),
+            (GamepadButton::RightTrigger, PlayStation) => Bumper("R1"),
+            (GamepadButton::LeftTrigger2, Xbox) => Trigger("LT"),
+            (GamepadButton::LeftTrigger2, Nintendo) => Trigger("ZL"),
+            (GamepadButton::LeftTrigger2, PlayStation) => Trigger("L2"),
+            (GamepadButton::RightTrigger2, Xbox) => Trigger("RT"),
+            (GamepadButton::RightTrigger2, Nintendo) => Trigger("ZR"),
+            (GamepadButton::RightTrigger2, PlayStation) => Trigger("R2"),
+            (GamepadButton::LeftThumb, _) => StickClick(StickSide::Left),
+            (GamepadButton::RightThumb, _) => StickClick(StickSide::Right),
+            (GamepadButton::Select, Xbox) => System(SystemCap::View),
+            (GamepadButton::Select, Nintendo) => System(SystemCap::Minus),
+            (GamepadButton::Select, PlayStation) => System(SystemCap::Create),
+            (GamepadButton::Start, Xbox) => System(SystemCap::Menu),
+            (GamepadButton::Start, Nintendo) => System(SystemCap::Plus),
+            (GamepadButton::Start, PlayStation) => System(SystemCap::Options),
+            (GamepadButton::Mode, _) => System(SystemCap::Home),
+            (GamepadButton::DPadUp, _) => DPad(DPadCap::Up),
+            (GamepadButton::DPadDown, _) => DPad(DPadCap::Down),
+            (GamepadButton::DPadLeft, _) => DPad(DPadCap::Left),
+            (GamepadButton::DPadRight, _) => DPad(DPadCap::Right),
+            (GamepadButton::C, _) => Face(FaceCap::Letter('C')),
+            (GamepadButton::Z, _) => Face(FaceCap::Letter('Z')),
+            (GamepadButton::Other(_), _) => Face(FaceCap::Letter('?')),
         }
     }
 }
@@ -155,37 +162,110 @@ impl LayoutChoice {
     }
 }
 
-/// What a keycap shows for a button: its letters, or the shape a PlayStation controller
-/// prints on a face button (its name is too long for a keycap).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What a player presses or moves, as prompts draw it (`icons::caps`): a controller's button in
+/// its own shape, a key as a keycap. Written out ([`Display`](fmt::Display)), it is its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ButtonCap {
-    Letters(String),
-    Shape(FaceShape),
+    Key(KeyCode),
+    /// Several keys that read as one: `WASD`.
+    Keys(&'static str),
+    Mouse(MouseCap),
+    Face(FaceCap),
+    /// The upper shoulder button, by what is printed on it.
+    Bumper(&'static str),
+    /// The lower shoulder button, by what is printed on it.
+    Trigger(&'static str),
+    DPad(DPadCap),
+    /// A stick, moved.
+    Stick(StickSide),
+    /// A stick, pressed.
+    StickClick(StickSide),
+    System(SystemCap),
+    /// Nothing: the action has no input.
+    Unbound,
 }
 
-/// The shapes on a PlayStation controller's face buttons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FaceShape {
+pub enum MouseCap {
+    Button(MouseButton),
+    Move,
+    Wheel,
+}
+
+/// What a controller prints on a face button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FaceCap {
+    Letter(char),
     Cross,
     Circle,
     Square,
     Triangle,
 }
 
-impl ButtonLayout {
-    /// What a keycap shows for `button` on this layout.
-    pub fn cap(self, button: GamepadButton) -> ButtonCap {
-        let shape = match (self, button) {
-            (ButtonLayout::PlayStation, GamepadButton::South) => Some(FaceShape::Cross),
-            (ButtonLayout::PlayStation, GamepadButton::East) => Some(FaceShape::Circle),
-            (ButtonLayout::PlayStation, GamepadButton::West) => Some(FaceShape::Square),
-            (ButtonLayout::PlayStation, GamepadButton::North) => Some(FaceShape::Triangle),
-            (ButtonLayout::PlayStation | ButtonLayout::Xbox | ButtonLayout::Nintendo, _) => None,
+/// Which part of the d-pad.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DPadCap {
+    Up,
+    Down,
+    Left,
+    Right,
+    /// All four.
+    Whole,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StickSide {
+    Left,
+    Right,
+}
+
+/// The small buttons in a controller's middle: Start and Select, as each controller names them,
+/// and the one with its logo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemCap {
+    Menu,
+    View,
+    Options,
+    Create,
+    Plus,
+    Minus,
+    Home,
+}
+
+impl fmt::Display for ButtonCap {
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        let name = match *self {
+            ButtonCap::Key(key) => return formatter.write_str(&key_label(key)),
+            ButtonCap::Mouse(MouseCap::Button(button)) => {
+                return formatter.write_str(&mouse_label(button));
+            }
+            ButtonCap::Face(FaceCap::Letter(letter)) => return write!(formatter, "{letter}"),
+            ButtonCap::Keys(name) | ButtonCap::Bumper(name) | ButtonCap::Trigger(name) => name,
+            ButtonCap::Mouse(MouseCap::Move) => "MOUSE",
+            ButtonCap::Mouse(MouseCap::Wheel) => "WHEEL",
+            ButtonCap::Face(FaceCap::Cross) => "CROSS",
+            ButtonCap::Face(FaceCap::Circle) => "CIRCLE",
+            ButtonCap::Face(FaceCap::Square) => "SQUARE",
+            ButtonCap::Face(FaceCap::Triangle) => "TRIANGLE",
+            ButtonCap::DPad(DPadCap::Up) => "UP",
+            ButtonCap::DPad(DPadCap::Down) => "DOWN",
+            ButtonCap::DPad(DPadCap::Left) => "LEFT",
+            ButtonCap::DPad(DPadCap::Right) => "RIGHT",
+            ButtonCap::DPad(DPadCap::Whole) => "D-PAD",
+            ButtonCap::Stick(StickSide::Left) => "LEFT STICK",
+            ButtonCap::Stick(StickSide::Right) => "RIGHT STICK",
+            ButtonCap::StickClick(StickSide::Left) => "LEFT STICK CLICK",
+            ButtonCap::StickClick(StickSide::Right) => "RIGHT STICK CLICK",
+            ButtonCap::System(SystemCap::Menu) => "MENU",
+            ButtonCap::System(SystemCap::View) => "VIEW",
+            ButtonCap::System(SystemCap::Options) => "OPTIONS",
+            ButtonCap::System(SystemCap::Create) => "CREATE",
+            ButtonCap::System(SystemCap::Plus) => "PLUS",
+            ButtonCap::System(SystemCap::Minus) => "MINUS",
+            ButtonCap::System(SystemCap::Home) => "HOME",
+            ButtonCap::Unbound => "-",
         };
-        shape.map_or(
-            ButtonCap::Letters(self.label(button).into()),
-            ButtonCap::Shape,
-        )
+        formatter.write_str(name)
     }
 }
 
@@ -247,72 +327,57 @@ impl ButtonLayouts<'_, '_> {
     }
 }
 
-/// Names buttons for the connected controllers.
+/// The buttons that the players' prompts show.
 #[derive(SystemParam)]
-pub struct ButtonLabels<'w, 's> {
+pub struct ButtonCaps<'w, 's> {
     pub bindings: DeviceBindings<'w, 's>,
 }
 
-impl ButtonLabels<'_, '_> {
+impl ButtonCaps<'_, '_> {
     /// What the player on `device` presses for what is fixed to `key` on the keyboard and
     /// `button` on a gamepad, as in the menus.
-    pub fn label(
+    pub fn fixed(
         &self,
         device: InputDevice,
-        key: &'static str,
+        key: KeyCode,
         button: impl Into<PadButton>,
-    ) -> &'static str {
+    ) -> ButtonCap {
         match device {
-            InputDevice::KeyboardMouse => key,
-            InputDevice::Gamepad(gamepad) => {
-                let layout = self.bindings.layouts.of_gamepad(gamepad);
-                layout.label(layout.position(button.into()))
-            }
+            InputDevice::KeyboardMouse => ButtonCap::Key(key),
+            InputDevice::Gamepad(gamepad) => self.pad(gamepad, button),
         }
+    }
+
+    /// How `button` looks on the gamepad.
+    pub fn pad(&self, gamepad: Entity, button: impl Into<PadButton>) -> ButtonCap {
+        let layout = self.bindings.layouts.of_gamepad(gamepad);
+        layout.cap(layout.position(button.into()))
     }
 
     /// What the player on `device` presses for the ship's action now.
-    pub fn action(&self, device: InputDevice, action: ShipAction) -> String {
-        let bindings = self.bindings.of_device(device);
-        match bindings.input(action) {
-            Some(BoundInput::Pad(button)) => bindings.layout().label(button).into(),
-            Some(BoundInput::Key(key)) => key_label(key),
-            Some(BoundInput::Mouse(button)) => mouse_label(button),
-            None => "-".into(),
-        }
-    }
-
-    /// What a keycap shows for the ship's action, for the player on `device`.
-    pub fn action_cap(&self, device: InputDevice, action: ShipAction) -> ButtonCap {
+    pub fn action(&self, device: InputDevice, action: ShipAction) -> ButtonCap {
         let bindings = self.bindings.of_device(device);
         match bindings.input(action) {
             Some(BoundInput::Pad(button)) => bindings.layout().cap(button),
-            Some(BoundInput::Key(_) | BoundInput::Mouse(_)) | None => {
-                ButtonCap::Letters(self.action(device, action))
-            }
+            Some(BoundInput::Key(key)) => ButtonCap::Key(key),
+            Some(BoundInput::Mouse(button)) => ButtonCap::Mouse(MouseCap::Button(button)),
+            None => ButtonCap::Unbound,
         }
     }
 
-    /// What the connected gamepads print on the button of the ship's action, for prompts to
-    /// whoever presses first: `(A) / (CROSS)`.
-    pub fn connected_action(&self, action: ShipAction) -> String {
-        let labels: BTreeSet<&str> = self
-            .bindings
-            .layouts
-            .connected()
-            .into_iter()
-            .filter_map(
-                |layout| match self.bindings.of_layout(layout).input(action)? {
-                    BoundInput::Pad(button) => Some(layout.label(button)),
-                    BoundInput::Key(_) | BoundInput::Mouse(_) => None,
-                },
-            )
-            .collect();
-        labels
-            .into_iter()
-            .map(|label| format!("({label})"))
-            .collect::<Vec<_>>()
-            .join(" / ")
+    /// The button of the ship's action on each kind of connected gamepad, for prompts to
+    /// whoever presses first.
+    pub fn connected_action(&self, action: ShipAction) -> PromptText {
+        let mut caps = Vec::new();
+        for layout in self.bindings.layouts.connected() {
+            if let Some(BoundInput::Pad(button)) = self.bindings.of_layout(layout).input(action) {
+                let cap = layout.cap(button);
+                if !caps.contains(&cap) {
+                    caps.push(cap);
+                }
+            }
+        }
+        PromptText::joined(caps, " / ")
     }
 }
 
@@ -322,6 +387,7 @@ mod tests {
 
     use super::*;
     use crate::bindings::{BindingSet, SavedControls};
+    use crate::prompt::prompt;
 
     const XBOX_VENDOR_ID: u16 = 0x045e;
 
@@ -357,29 +423,13 @@ mod tests {
             GamepadButton::West,
             GamepadButton::North,
         ];
-        let labels = |layout: ButtonLayout| face.map(|button| layout.label(button));
+        let labels = |layout: ButtonLayout| face.map(|button| layout.cap(button).to_string());
         assert_eq!(labels(ButtonLayout::Xbox), ["A", "B", "X", "Y"]);
         // The 8BitDo Pro 2: A right, B bottom, X top, Y left.
         assert_eq!(labels(ButtonLayout::Nintendo), ["B", "A", "Y", "X"]);
         assert_eq!(
             labels(ButtonLayout::PlayStation),
             ["CROSS", "CIRCLE", "SQUARE", "TRIANGLE"]
-        );
-    }
-
-    #[test]
-    fn playstation_face_buttons_show_their_shapes() {
-        assert_eq!(
-            ButtonLayout::PlayStation.cap(GamepadButton::South),
-            ButtonCap::Shape(FaceShape::Cross)
-        );
-        assert_eq!(
-            ButtonLayout::PlayStation.cap(GamepadButton::RightTrigger),
-            ButtonCap::Letters("R1".into())
-        );
-        assert_eq!(
-            ButtonLayout::Xbox.cap(GamepadButton::South),
-            ButtonCap::Letters("A".into())
         );
     }
 
@@ -407,7 +457,11 @@ mod tests {
                 [(PadButton::Confirm, confirm), (PadButton::Cancel, cancel)]
             {
                 assert_eq!(layout.position(button), position, "{layout:?} {button:?}");
-                assert_eq!(layout.label(position), label, "{layout:?} {button:?}");
+                assert_eq!(
+                    layout.cap(position).to_string(),
+                    label,
+                    "{layout:?} {button:?}"
+                );
             }
         }
     }
@@ -424,16 +478,16 @@ mod tests {
         let detected = pad(LayoutChoice::Detected);
         let chosen = pad(LayoutChoice::Chosen(ButtonLayout::PlayStation));
         let (labels, connected) = world
-            .run_system_once(move |labels: ButtonLabels| {
-                let label = |pad| labels.label(InputDevice::Gamepad(pad), "", PadButton::Confirm);
+            .run_system_once(move |caps: ButtonCaps| {
+                let label = |pad| caps.pad(pad, PadButton::Confirm).to_string();
                 (
                     [detected, chosen].map(label),
-                    labels.connected_action(ShipAction::HoldHeading),
+                    caps.connected_action(ShipAction::HoldHeading).to_string(),
                 )
             })
             .unwrap();
         assert_eq!(labels, ["A", "CROSS"]);
-        assert_eq!(connected, "(B) / (CIRCLE)");
+        assert_eq!(connected, "[B] / [CIRCLE]");
     }
 
     #[test]
@@ -454,14 +508,15 @@ mod tests {
             controls.assign(set, ShipAction::Attach, input).unwrap();
         }
         world
-            .run_system_once(move |labels: ButtonLabels| {
+            .run_system_once(move |caps: ButtonCaps| {
                 let attach = ShipAction::Attach;
-                assert_eq!(labels.action(InputDevice::KeyboardMouse, attach), "G");
-                assert_eq!(labels.action(pad, attach), "TRIANGLE");
-                let cap = labels.action_cap(pad, attach);
-                assert_eq!(cap, ButtonCap::Shape(FaceShape::Triangle));
-                assert_eq!(labels.connected_action(attach), "(TRIANGLE)");
-                assert_eq!(labels.action(pad, ShipAction::SwapWeapon), "CROSS");
+                let key = caps.action(InputDevice::KeyboardMouse, attach);
+                assert_eq!(key, ButtonCap::Key(KeyCode::KeyG));
+                let triangle = ButtonCap::Face(FaceCap::Triangle);
+                assert_eq!(caps.action(pad, attach), triangle);
+                assert_eq!(caps.connected_action(attach), prompt![triangle]);
+                let cross = ButtonCap::Face(FaceCap::Cross);
+                assert_eq!(caps.action(pad, ShipAction::SwapWeapon), cross);
             })
             .unwrap();
     }

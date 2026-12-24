@@ -19,7 +19,7 @@ use lightyear::prelude::ConfirmedHistory;
 
 use crate::GameState;
 use crate::bindings::ShipAction;
-use crate::button_labels::ButtonLabels;
+use crate::button_labels::ButtonCaps;
 use crate::camera::{PlayerView, ViewUi};
 use crate::confirmed::confirmed_state;
 use crate::hit::{HitAssets, spawn_docking_dust, spawn_muzzle_smoke};
@@ -28,6 +28,7 @@ use crate::input::{AttachPressed, ControlledShip};
 use crate::lighting::LightPool;
 use crate::mining::{BEACON_LIGHT, angle_at_shoulder};
 use crate::models::{DOCKING_FOREARM_LENGTH, DOCKING_UPPER_ARM_LENGTH, Model, ModelLamp, Models};
+use crate::prompt::{PromptText, prompt};
 use crate::render::evac_color;
 use crate::roster::InputDevice;
 use crate::ui::{self, UiFont, colors};
@@ -76,6 +77,7 @@ fn spawn_prompts(
     for slot in &slots {
         commands.spawn((
             DockingPrompt,
+            PromptText::default(),
             font.text("", ui::TEXT_SIZE, evac_color(true)),
             ChildOf(slot),
         ));
@@ -85,12 +87,12 @@ fn spawn_prompts(
 /// While the view's ship's transport waits for it or takes it in: the next step.
 fn update_prompts(
     config: Res<TransportConfig>,
-    labels: ButtonLabels,
+    caps: ButtonCaps,
     views: Query<&PlayerView>,
     controllers: Query<(&InputDevice, &ControlledShip)>,
     ships: Query<(&TractorBeam, &Clamp), Without<ShipInactive>>,
     transports: Query<&Transport>,
-    mut prompts: Query<(&mut Text, &ViewUi), With<DockingPrompt>>,
+    mut prompts: Query<(&mut PromptText, &ViewUi), With<DockingPrompt>>,
 ) {
     for (mut text, camera) in &mut prompts {
         let content = views
@@ -105,37 +107,39 @@ fn update_prompts(
                     .iter()
                     .find(|(_, controlled)| controlled.0 == view.ship)
                     .map_or(InputDevice::KeyboardMouse, |(device, _)| *device);
-                let button = labels.action(device, ShipAction::Attach);
+                let button = caps.action(device, ShipAction::Attach);
                 match transport.state {
                     TransportState::Waiting { .. } => {
                         if *clamp != Clamp::Open {
-                            return Some(format!(
-                                "TRANSPORT WAITS / {button} TO LET GO OF THE ROCK"
-                            ));
+                            return Some(prompt![
+                                "TRANSPORT WAITS / ",
+                                button,
+                                " TO LET GO OF THE ROCK"
+                            ]);
                         }
                         let spot = dock_spot(&config, view.ship, beam, |target| {
                             transports.get(target).ok()
                         });
                         Some(match spot {
-                            Ok(_) => format!("{button} TO DOCK"),
+                            Ok(_) => prompt![button, " TO DOCK"],
                             Err(DockRefusal::NotTheStern) => {
-                                "NOT THERE / BEAM ITS REAR END".to_string()
+                                prompt!["NOT THERE / BEAM ITS REAR END"]
                             }
                             Err(
                                 DockRefusal::NoTransportOnBeam
                                 | DockRefusal::NotTheCaller
                                 | DockRefusal::NotWaiting,
-                            ) => format!("BEAM YOUR TRANSPORT'S REAR END, THEN {button}"),
+                            ) => prompt!["BEAM YOUR TRANSPORT'S REAR END, THEN ", button],
                         })
                     }
                     TransportState::Docking {
                         stage: DockingStage::ReelingIn { .. },
                         ..
-                    } => Some(format!("REELING IN / {button} TO LET GO")),
+                    } => Some(prompt!["REELING IN / ", button, " TO LET GO"]),
                     TransportState::Docking {
                         stage: DockingStage::Gripping { .. },
                         ..
-                    } => Some(format!("ARMS CLOSING / {button} TO LET GO")),
+                    } => Some(prompt!["ARMS CLOSING / ", button, " TO LET GO"]),
                     TransportState::WarpingIn { .. }
                     | TransportState::Aborted { .. }
                     | TransportState::Loading { .. }
@@ -146,9 +150,7 @@ fn update_prompts(
                 }
             })
             .unwrap_or_default();
-        if text.0 != content {
-            text.0 = content;
-        }
+        text.set_if_neq(content);
     }
 }
 

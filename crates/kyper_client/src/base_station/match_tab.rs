@@ -21,9 +21,10 @@ use kyper_sim::prelude::*;
 use lightyear::prelude::LocalId;
 
 use super::{Description, PageSet, Tab, list};
-use crate::button_labels::ButtonLabels;
+use crate::button_labels::ButtonCaps;
 use crate::child_server::{self, ChildServer};
-use crate::device_takeover::{CANCEL_BUTTON, CANCEL_KEY_LABEL};
+use crate::device_takeover::{CANCEL_BUTTON, CANCEL_KEY};
+use crate::prompt::{PromptText, prompt};
 use crate::roster::{InputDevice, LocalPlayers, Roster, RosterSlot};
 use crate::ui::{self, GAP, Step, TEXT_SIZE, UiFont, colors};
 use crate::{GameState, net};
@@ -269,6 +270,7 @@ fn spawn_second_player(parent: &mut ChildSpawnerCommands, font: &UiFont, connect
                 .observe(change_second_player);
                 row.spawn((
                     SecondPlayerHint,
+                    PromptText::default(),
                     font.text("", TEXT_SIZE, colors::SECONDARY_TEXT),
                 ));
             });
@@ -684,15 +686,15 @@ fn readiness_name(readiness: Readiness) -> &'static str {
 
 fn show_second_player(
     roster: Res<Roster>,
-    labels: ButtonLabels,
+    caps: ButtonCaps,
     buttons: Query<&Children, With<SecondPlayerButton>>,
-    mut hints: Query<(&mut Text, &mut TextColor), With<SecondPlayerHint>>,
+    mut hints: Query<(&mut PromptText, &mut TextColor), With<SecondPlayerHint>>,
     mut captions: Query<&mut Text, Without<SecondPlayerHint>>,
 ) {
     let (caption, hint, color) = match roster.local_players() {
         LocalPlayers::One(_) => (
             "ADD SECOND PLAYER",
-            "PLAY IN SPLIT-SCREEN".to_string(),
+            prompt!["PLAY IN SPLIT-SCREEN"],
             colors::SECONDARY_TEXT,
         ),
         LocalPlayers::AddingSecond { first } => {
@@ -700,16 +702,16 @@ fn show_second_player(
                 InputDevice::KeyboardMouse => "A BUTTON ON P2'S GAMEPAD",
                 InputDevice::Gamepad(_) => "A KEY, OR A BUTTON ON P2'S GAMEPAD",
             };
-            let cancel = labels.label(first, CANCEL_KEY_LABEL, CANCEL_BUTTON);
+            let cancel = caps.fixed(first, CANCEL_KEY, CANCEL_BUTTON);
             (
                 "CANCEL",
-                format!("PRESS {device} ({cancel}: CANCEL)"),
+                prompt!["PRESS ", device, "   ", cancel, " CANCEL"],
                 colors::EMPHASIS,
             )
         }
         LocalPlayers::Two { .. } => (
             "REMOVE SECOND PLAYER",
-            "ON A SERVER ONLY P1 PLAYS".to_string(),
+            prompt!["ON A SERVER ONLY P1 PLAYS"],
             colors::SECONDARY_TEXT,
         ),
     };
@@ -721,7 +723,7 @@ fn show_second_player(
         }
     }
     for (mut text, mut text_color) in &mut hints {
-        ui::set_text(&mut text, hint.clone());
+        text.set_if_neq(hint.clone());
         text_color.set_if_neq(TextColor(color));
     }
 }

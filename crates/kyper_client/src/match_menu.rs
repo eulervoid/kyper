@@ -19,19 +19,19 @@ use bevy::{
 };
 use kyper_sim::prelude::*;
 
-use crate::button_labels::{ButtonLabels, ButtonLayout, ButtonLayouts, PadButton};
+use crate::button_labels::{ButtonCaps, ButtonLayout, ButtonLayouts, PadButton};
 use crate::device_takeover::DeviceTakeover;
 use crate::headline::{HeadlineKind, HeadlineSize, headline};
 use crate::input::{PlayerController, ShipInputGate};
 use crate::key_hints::{KeyHint, hint_line};
 use crate::preferences::{ControlList, spawn_preference_rows};
+use crate::prompt::PromptText;
 use crate::roster::{InputDevice, LocalPlayers, Roster};
 use crate::ui::{self, DefaultFocus, GAP, Stepper, TEXT_SIZE, UiFont, colors};
 use crate::{GameState, net};
 
 /// Opens and closes the menu.
 pub const MENU_KEY: KeyCode = KeyCode::Escape;
-pub const MENU_KEY_LABEL: &str = "ESC";
 pub const MENU_BUTTON: GamepadButton = GamepadButton::Start;
 /// Closes the menu too; the keyboard has no such key.
 pub const BACK_BUTTON: PadButton = PadButton::Cancel;
@@ -328,7 +328,11 @@ fn show_menu(
                         body.spawn(ControlList::bundle(opener));
                     });
                 panel.spawn(ui::rule());
-                panel.spawn((KeyHintLine, font.text("", TEXT_SIZE, colors::EMPHASIS)));
+                panel.spawn((
+                    KeyHintLine,
+                    PromptText::default(),
+                    font.text("", TEXT_SIZE, colors::EMPHASIS),
+                ));
             });
         });
 }
@@ -338,17 +342,17 @@ fn show_key_hints(
     menu: Res<State<MatchMenu>>,
     focus: Res<InputFocus>,
     steppers: Query<&Stepper>,
-    labels: ButtonLabels,
-    mut lines: Query<&mut Text, With<KeyHintLine>>,
+    caps: ButtonCaps,
+    mut lines: Query<&mut PromptText, With<KeyHintLine>>,
 ) {
     let MatchMenu::Open { opener, .. } = *menu.get() else {
         return;
     };
     let stepper = focus.get().and_then(|focused| steppers.get(focused).ok());
     let hints = stepper.map(|stepper| stepper.hint()).into_iter();
-    let shown = hint_line(hints.chain([KeyHint::Back("CONTINUE")]), opener, &labels);
+    let shown = hint_line(hints.chain([KeyHint::Back("CONTINUE")]), opener, &caps);
     for mut line in &mut lines {
-        ui::set_text(&mut line, shown.clone());
+        line.set_if_neq(shown.clone());
     }
 }
 

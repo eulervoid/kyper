@@ -37,11 +37,12 @@ use kyper_sim::{TICK_HZ, arena::ArenaConfig, extraction_zone::zone_at, prelude::
 
 use crate::GameState;
 use crate::bindings::{ShipAction, ShipBindings};
-use crate::button_labels::{ButtonCap, ButtonLabels};
+use crate::button_labels::ButtonCaps;
 use crate::camera::{PlayerView, ViewUi};
 use crate::icons::{EvacIcon, Icon, IconNode, SignalIcon};
 use crate::input::{ControlledShip, InventoryWorld};
 use crate::item_menu::{ReadyItem, ready_item};
+use crate::prompt::{PromptText, prompt};
 use crate::render::{
     CHARGE_CANNON_COLOR, DECOY_COLOR, DROPPED_MINE_COLOR, EMP_COLOR, FLARE_COLOR,
     GRENADE_LAUNCHER_COLOR, MINING_LASER_COLOR, MINING_RIG_COLOR, PROBE_COLOR, REPAIR_KIT_COLOR,
@@ -193,12 +194,6 @@ impl Keycap {
         }
     }
 }
-
-#[derive(Component)]
-struct KeycapLetters;
-
-#[derive(Component)]
-struct KeycapShape;
 
 /// The shield gauge, whose segments flash when the shield breaks.
 #[derive(Component, Default)]
@@ -435,33 +430,18 @@ fn text_value(commands: &mut Commands, font: &UiFont, field: HudField) -> Entity
         .id()
 }
 
-/// A keycap showing the button for `keycap`: letters, or a PlayStation face button's shape.
+/// The button for `keycap`, drawn.
 fn keycap(commands: &mut Commands, font: &UiFont, keycap: Keycap) -> Entity {
     commands
         .spawn((
             keycap,
+            PromptText::default(),
+            font.text("", ui::TEXT_SIZE, colors::HUD_TEXT),
+            TextLayout::no_wrap(),
             Node {
-                min_width: px(13),
-                height: px(13),
-                padding: UiRect::horizontal(px(2)),
-                border: UiRect::all(px(1)),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
                 flex_shrink: 0.0,
                 ..default()
             },
-            BorderColor::all(colors::HUD_LINE),
-            children![
-                (
-                    KeycapLetters,
-                    font.text("", ui::TEXT_SIZE, colors::HUD_TEXT)
-                ),
-                (
-                    KeycapShape,
-                    IconNode::bundle(Icon::FaceButton(crate::button_labels::FaceShape::Cross)),
-                    ImageNode::default().with_color(colors::HUD_TEXT),
-                ),
-            ],
         ))
         .id()
 }
@@ -1175,17 +1155,14 @@ fn update_hold(
     }
 }
 
-/// Each keycap shows the button its view's player presses: letters, or a PlayStation face
-/// button's shape.
+/// Each keycap shows the button its view's player presses.
 fn update_keycaps(
     views: Query<&PlayerView>,
-    labels: ButtonLabels,
+    caps: ButtonCaps,
     controllers: Query<(&InputDevice, &ControlledShip)>,
-    keycaps: Query<(&Keycap, &Children, &ViewUi)>,
-    mut letters: Query<(&mut Text, &mut Node), With<KeycapLetters>>,
-    mut shapes: Query<(&mut IconNode, &mut Node), (With<KeycapShape>, Without<KeycapLetters>)>,
+    mut keycaps: Query<(&Keycap, &mut PromptText, &ViewUi)>,
 ) {
-    for (keycap, children, camera) in &keycaps {
+    for (keycap, mut shown, camera) in &mut keycaps {
         let Some(ship) = viewed_ship(&views, camera) else {
             continue;
         };
@@ -1194,28 +1171,7 @@ fn update_keycaps(
             .iter()
             .find(|(_, controlled)| controlled.0 == ship)
             .map_or(InputDevice::KeyboardMouse, |(device, _)| *device);
-        let cap = labels.action_cap(device, keycap.action());
-        for &child in children {
-            if let Ok((mut text, mut node)) = letters.get_mut(child) {
-                let (content, display) = match &cap {
-                    ButtonCap::Letters(letters) => (letters.as_str(), Display::Flex),
-                    ButtonCap::Shape(_) => ("", Display::None),
-                };
-                if text.0 != content {
-                    text.0 = content.to_string();
-                }
-                set_display(&mut node, display);
-            }
-            if let Ok((mut icon, mut node)) = shapes.get_mut(child) {
-                match cap {
-                    ButtonCap::Letters(_) => set_display(&mut node, Display::None),
-                    ButtonCap::Shape(shape) => {
-                        icon.set_if_neq(IconNode(Icon::FaceButton(shape)));
-                        set_display(&mut node, Display::Flex);
-                    }
-                }
-            }
-        }
+        shown.set_if_neq(prompt![caps.action(device, keycap.action())]);
     }
 }
 

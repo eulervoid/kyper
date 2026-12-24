@@ -72,8 +72,7 @@ const MENU_KEYS: [KeyCode; 13] = [
 ];
 
 /// Stops adding a second player, on any device.
-const CANCEL_KEY: KeyCode = KeyCode::Escape;
-pub(crate) const CANCEL_KEY_LABEL: &str = "ESC";
+pub(crate) const CANCEL_KEY: KeyCode = KeyCode::Escape;
 pub(crate) const CANCEL_BUTTON: PadButton = PadButton::Cancel;
 
 /// How far a stick is pushed to count as used, and how far it has to come back before it

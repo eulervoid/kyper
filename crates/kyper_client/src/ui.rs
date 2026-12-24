@@ -282,7 +282,7 @@ pub const PREVIOUS_TAB_BUTTON: GamepadButton = GamepadButton::LeftTrigger;
 pub const NEXT_TAB_BUTTON: GamepadButton = GamepadButton::RightTrigger;
 pub const SWITCH_PLAYER_BUTTON: GamepadButton = GamepadButton::North;
 pub const QUICK_MOVE_BUTTON: GamepadButton = GamepadButton::West;
-pub const QUICK_MOVE_KEY: &str = "X";
+pub const QUICK_MOVE_KEY: KeyCode = KeyCode::KeyX;
 
 /// Left/right arrow next to a stepper's value, for the mouse: steps its parent row `0`.
 #[derive(Component)]

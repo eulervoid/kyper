@@ -9,6 +9,8 @@ use kyper_profile::price;
 use kyper_sim::fitting::{Bow, Core, Engine, Jets, Module};
 use kyper_sim::prelude::*;
 
+use crate::button_labels::ButtonCap;
+use crate::prompt::{PromptText, prompt};
 use crate::units;
 
 /// What a thing is for: things of a kind are listed together, in this order.
@@ -184,12 +186,12 @@ pub(super) fn description(
     text.into()
 }
 
-/// The buttons that use things, named for a player's device.
+/// The buttons that use things, on a player's device.
 pub(super) struct UseButtons {
     /// Uses the ready item (tap) or opens the item menu (hold).
-    pub item: String,
-    pub fire: String,
-    pub swap_weapon: String,
+    pub item: ButtonCap,
+    pub fire: ButtonCap,
+    pub swap_weapon: ButtonCap,
 }
 
 /// What `module` does for a ship, in numbers; nothing for one that only holds others.
@@ -238,14 +240,19 @@ pub(super) fn usage(
     modules: &ModuleConfig,
     impact: &ImpactConfig,
     rigs: &RigConfig,
-) -> String {
-    let item = &buttons.item;
+) -> PromptText {
+    let item = buttons.item;
     let item_use = |how: &str| {
-        format!("{how}. TAP {item} TO USE THE READY ITEM, HOLD IT TO PICK ONE FROM THE ITEM MENU.")
+        prompt![
+            how,
+            ". TAP ",
+            item,
+            " TO USE THE READY ITEM, HOLD IT TO PICK ONE FROM THE ITEM MENU."
+        ]
     };
     match thing {
         Thing::Crystal(_) => {
-            "SELL THEM. IN A MATCH THEY FIT INTO CANISTERS, AND ARE LOST WITH THE SHIP.".into()
+            prompt!["SELL THEM. IN A MATCH THEY FIT INTO CANISTERS, AND ARE LOST WITH THE SHIP."]
         }
         Thing::Item(ItemKind::ShieldCharge | ItemKind::RepairKit) => {
             item_use("TAKES A MOMENT, WHILE THE SHIP SHOWS UP")
@@ -261,20 +268,23 @@ pub(super) fn usage(
             "SET ON THE ROCK YOUR AIM POINTS AT, UP TO {} OFF",
             units::length(rigs.reach)
         )),
-        Thing::Weapon(_) => format!(
-            "FIT IT, OR CARRY IT AS A SPARE. {} FIRES THE FITTED WEAPON, {} SWAPS IN THE NEXT SPARE.",
-            buttons.fire, buttons.swap_weapon
-        ),
-        Thing::DamagedPart(part) => format!(
+        Thing::Weapon(_) => prompt![
+            "FIT IT, OR CARRY IT AS A SPARE. ",
+            buttons.fire,
+            " FIRES THE FITTED WEAPON, ",
+            buttons.swap_weapon,
+            " SWAPS IN THE NEXT SPARE."
+        ],
+        Thing::DamagedPart(part) => prompt![format!(
             "{}% LEFT: IT DOES LESS AND BREAKS SOONER UNTIL IT IS REPAIRED. LOST WITH THE SHIP.",
             part.condition.percent()
-        ),
+        )],
         Thing::Module(module) => {
             let effects = module_effects(module, modules, impact);
             let lost = "LOST WITH THE SHIP.";
             match effects.is_empty() {
-                true => lost.into(),
-                false => format!("{}. {lost}", effects.join(", ")),
+                true => prompt![lost],
+                false => prompt![effects.join(", "), ". ", lost],
             }
         }
     }

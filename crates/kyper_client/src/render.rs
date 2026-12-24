@@ -1824,16 +1824,13 @@ fn draw_transports(
                 let full = Vec2::X * config.half_size.y * 2.0;
                 let load = transport.load().units();
                 let capacity = load + transport.room(config.container_capacity);
-                let filled = load as f32 / capacity.max(1) as f32;
+                // The two parts side by side: over each other, the one underneath can win.
+                let level = start + full * (load as f32 / capacity.max(1) as f32);
+                gizmos.line(start.extend(BEAM_Z), level.extend(BEAM_Z), CRYSTAL_COLOR);
                 gizmos.line(
-                    start.extend(BEAM_Z),
+                    level.extend(BEAM_Z),
                     (start + full).extend(BEAM_Z),
                     Color::srgba(0.4, 0.4, 0.4, 0.5),
-                );
-                gizmos.line(
-                    start.extend(BEAM_Z),
-                    (start + full * filled).extend(BEAM_Z),
-                    CRYSTAL_COLOR,
                 );
             }
             TransportState::Aborted { .. }

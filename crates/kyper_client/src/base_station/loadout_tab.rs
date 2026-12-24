@@ -35,8 +35,8 @@ use super::ship_drawing::{
     spawn_drafting_sheet,
 };
 use super::{
-    ARROW_WIDTH, COUNT_WIDTH, Description, FreePart, Header, ICON_SIZE, LaunchButton, PageSet,
-    RowThing, ShownPlayer, Tab, catalog, cell, icon, list, row_name, spawn_thing,
+    ARROW_WIDTH, COUNT_WIDTH, Description, FreePart, ICON_SIZE, LaunchButton, PageSet, RowThing,
+    ShownPlayer, Tab, catalog, cell, icon, list, row_name, spawn_thing,
 };
 use crate::GameState;
 use crate::icons::accent_color;
@@ -1459,8 +1459,8 @@ fn show_captions(
 }
 
 /// Leads the focus through the tab, left to right: the stash, the hold, the ship's slots by
-/// their place on the ship with the colours below, the button for all free parts; down to
-/// Launch, and up to the open tab. With a thing picked only the slots that take it are in reach, with a slot picked only
+/// their place on the ship with the colours below, the button for all free parts; and down to
+/// Launch. With a thing picked only the slots that take it are in reach, with a slot picked only
 /// what fits it.
 fn link_columns(
     view: LoadoutView,
@@ -1471,7 +1471,6 @@ fn link_columns(
     swatches: Query<(Entity, &ColorSwatch)>,
     all_free_button: Query<Entity, (With<AllFreeButton>, Without<InteractionDisabled>)>,
     repair_button: Query<Entity, (With<RepairAllButton>, Without<InteractionDisabled>)>,
-    header: Header,
     launch: Single<Entity, With<LaunchButton>>,
     items: Query<(), With<ui::MenuItem>>,
     mut last_focused: Local<Option<Entity>>,
@@ -1484,7 +1483,6 @@ fn link_columns(
         return;
     };
     let launch = *launch;
-    let open_tab = header.open_tab();
     let of_page = |item: Entity| item != launch && items.contains(item);
     if let Some(focused) = view.focus.get().filter(|&focused| of_page(focused)) {
         *last_focused = Some(focused);
@@ -1528,8 +1526,8 @@ fn link_columns(
         places.first().map(|&&(entity, _)| entity)
     };
 
-    rows.link(stash, open_tab, launch, &mut navigation);
-    rows.link(hold, open_tab, launch, &mut navigation);
+    rows.link(stash, launch, &mut navigation);
+    rows.link(hold, launch, &mut navigation);
     let (west, east) = (CompassOctant::West, CompassOctant::East);
     for row in rows.of(stash) {
         navigation.block_edge(row, west);
@@ -1586,15 +1584,14 @@ fn link_columns(
                     .or_else(|| rows.beside(stash, slot)),
                 CompassOctant::East => first_button,
                 CompassOctant::South => own_swatch.or(Some(launch)),
-                CompassOctant::North => open_tab,
                 _ => None,
             });
             lead(&mut navigation, slot, direction, to);
         }
     }
     for (button, above, below) in [
-        (all_free_button, repair_button.or(open_tab), launch),
-        (repair_button, open_tab, all_free_button.unwrap_or(launch)),
+        (all_free_button, repair_button, launch),
+        (repair_button, None, all_free_button.unwrap_or(launch)),
     ] {
         let Some(button) = button else {
             continue;
@@ -1619,9 +1616,6 @@ fn link_columns(
         (west, None),
     ] {
         lead(&mut navigation, launch, direction, to);
-    }
-    for item in header.items() {
-        lead(&mut navigation, item, CompassOctant::South, back);
     }
 }
 

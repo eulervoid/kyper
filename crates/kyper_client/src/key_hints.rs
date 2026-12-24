@@ -17,10 +17,14 @@ use crate::ui::{self, Stepper};
 pub enum KeyHint {
     /// Enter, or the gamepad's confirm button.
     Confirm(&'static str),
-    /// X or West ([`ui::QuickMove`]).
+    /// X, or the gamepad's quick move button ([`ui::QuickMove`]).
     QuickMove(&'static str),
     /// Escape, or the gamepad's cancel button.
     Back(&'static str),
+    /// Q and E, or the shoulder buttons ([`ui::SwitchTab`]).
+    Tabs,
+    /// P, or the gamepad's launch button pressed shortly ([`ui::SwitchPlayer`]).
+    SwitchPlayer,
 }
 
 /// The hints as the line that shows them, with the buttons of the player on `device`.
@@ -32,10 +36,17 @@ pub fn hint_line(
     let hints = hints.into_iter().map(|hint| {
         let (key, button, action) = match hint {
             KeyHint::Confirm(action) => (KeyCode::Enter, PadButton::Confirm, action),
-            KeyHint::QuickMove(action) => {
-                (ui::QUICK_MOVE_KEY, ui::QUICK_MOVE_BUTTON.into(), action)
-            }
+            KeyHint::QuickMove(action) => (ui::QUICK_MOVE_KEY, PadButton::QuickMove, action),
             KeyHint::Back(action) => (MENU_KEY, BACK_BUTTON, action),
+            KeyHint::SwitchPlayer => {
+                let action = "OTHER PLAYER";
+                (ui::SWITCH_PLAYER_KEY, ui::SWITCH_PLAYER_BUTTON, action)
+            }
+            KeyHint::Tabs => {
+                let previous = caps.fixed(device, ui::PREVIOUS_TAB_KEY, ui::PREVIOUS_TAB_BUTTON);
+                let next = caps.fixed(device, ui::NEXT_TAB_KEY, ui::NEXT_TAB_BUTTON);
+                return prompt![previous, " ", next, " TABS"];
+            }
         };
         prompt![caps.fixed(device, key, button), " ", action]
     });
@@ -78,8 +89,13 @@ mod tests {
         assert_eq!(line(keyboard, HINTS), "[ENTER] SELL   [X] SELL ALL");
         assert_eq!(
             line(InputDevice::Gamepad(pad), HINTS),
-            "[A] SELL   [Y] SELL ALL"
+            "[A] SELL   [X] SELL ALL"
         );
+        let shortcuts = &[KeyHint::Tabs, KeyHint::SwitchPlayer];
+        let on_keyboard = line(keyboard, shortcuts);
+        assert_eq!(on_keyboard, "[Q] [E] TABS   [P] OTHER PLAYER");
+        let on_pad = line(InputDevice::Gamepad(pad), shortcuts);
+        assert_eq!(on_pad, "[L] [R] TABS   [Y] OTHER PLAYER");
         assert_eq!(
             line(keyboard, &[KeyHint::Back("CONTINUE")]),
             "[ESC] CONTINUE"

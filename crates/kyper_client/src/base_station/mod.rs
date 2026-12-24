@@ -29,6 +29,7 @@ mod click;
 mod color_swatches;
 mod exterior;
 mod fitting_stats;
+mod launch_hold;
 mod loadout_draft;
 mod loadout_tab;
 mod match_tab;
@@ -37,13 +38,14 @@ mod ship_drawing;
 mod trade_tab;
 
 use bevy::{
-    ecs::system::SystemParam,
-    input_focus::{FocusCause, InputFocus, directional_navigation::DirectionalNavigationMap},
+    input_focus::{
+        AcquireFocus, FocusCause, InputFocus, directional_navigation::DirectionalNavigationMap,
+    },
     math::CompassOctant,
     prelude::*,
     text::LineHeight,
     ui::{InteractionDisabled, UiGlobalTransform},
-    ui_widgets::{Activate, TextInput},
+    ui_widgets::{Activate, Button, TextInput},
 };
 use kyper_net::protocol::{LobbyChannel, Readiness, ServerMatch, ServerRoster, SetReadiness};
 use kyper_profile::{gear_price, is_for_sale, price, repair_cost, sell_price};
@@ -76,6 +78,7 @@ pub fn plugin(app: &mut App) {
     app.add_plugins((
         exterior::plugin,
         fitting_stats::plugin,
+        launch_hold::plugin,
         loadout_tab::plugin,
         trade_tab::plugin,
         match_tab::plugin,
@@ -113,7 +116,7 @@ pub fn plugin(app: &mut App) {
             focus_first_item.in_set(PageSet::Focus),
             (
                 show_header_buttons,
-                link_header,
+                block_way_up,
                 show_players,
                 show_key_hints,
                 show_credits,
@@ -139,7 +142,7 @@ enum PageSet {
     Fill,
     /// A new page's first row gets the focus.
     Focus,
-    /// The page leads the focus through its lists; [`link_header`] adds the header after it.
+    /// The page leads the focus through its lists; [`block_way_up`] ends it at the top.
     Link,
     /// Everything shows its values, and the details of what is focused.
     Show,
@@ -456,7 +459,8 @@ fn spawn_header(panel: &mut ChildSpawnerCommands, font: &UiFont) {
                 .with_children(|tabs| {
                     for tab in Tab::ALL {
                         tabs.spawn((TabButton(tab), header_button(font, tab.caption())))
-                            .observe(switch_to_clicked_tab);
+                            .observe(switch_to_clicked_tab)
+                            .observe(keep_focus);
                     }
                 });
             header.spawn((
@@ -471,10 +475,11 @@ fn spawn_header(panel: &mut ChildSpawnerCommands, font: &UiFont) {
         });
 }
 
-/// A button of the header: one of the ways to what it opens, besides shortcuts.
+/// A button of the header, for the mouse. The other devices have shortcuts, so the focus never
+/// goes there ([`keep_focus`]).
 fn header_button(font: &UiFont, caption: &str) -> impl Bundle {
     (
-        ui::HeaderItem,
+        Button,
         Node {
             height: px(HEADER_BUTTON_HEIGHT),
             padding: UiRect::horizontal(px(GAP)),
@@ -565,6 +570,7 @@ fn spawn_launch(footer: &mut ChildSpawnerCommands, font: &UiFont) {
                 .spawn((LaunchButton, DefaultFocus, ui::menu_button(font, "Launch")))
                 .observe(start_match)
                 .observe(toggle_ready)
+                .with_children(|button| launch_hold::spawn_launch_hold(button, font))
                 .entry::<Node>()
                 .and_modify(|mut node| node.margin = UiRect::top(auto()));
         });
@@ -878,7 +884,12 @@ fn switch_to_clicked_tab(activate: On<Activate>, buttons: Query<&TabButton>, mut
     }
 }
 
-/// North switches between two local players. Once joined, only the first plays.
+/// A click on a button of the header leaves the focus where it is, instead of taking it away.
+fn keep_focus(mut acquire: On<AcquireFocus>) {
+    acquire.propagate(false);
+}
+
+/// Switches between two local players. Once joined, only the first plays.
 fn switch_player(
     _: On<ui::SwitchPlayer>,
     state: Res<State<GameState>>,
@@ -904,34 +915,23 @@ fn show_clicked_player(
     }
 }
 
-/// The open tab and the shown player are filled, with dark text, and so is what has the focus;
-/// the others step back.
+/// The open tab and the shown player are filled, with dark text; the others step back.
 fn show_header_buttons(
-    focus: Res<InputFocus>,
     tab: Res<Tab>,
     player: Res<ShownPlayer>,
-    mut buttons: Query<
-        (
-            Entity,
-            AnyOf<(&TabButton, &PlayerButton)>,
-            &Children,
-            &mut BackgroundColor,
-            &mut BorderColor,
-        ),
-        With<ui::HeaderItem>,
-    >,
+    mut buttons: Query<(
+        AnyOf<(&TabButton, &PlayerButton)>,
+        &Children,
+        &mut BackgroundColor,
+        &mut BorderColor,
+    )>,
     mut texts: Query<&mut TextColor>,
 ) {
-    for (entity, (tab_button, player_button), children, mut background, mut border) in &mut buttons
-    {
+    for ((tab_button, player_button), children, mut background, mut border) in &mut buttons {
         let open_tab = tab_button.filter(|button| button.0 == *tab);
         let shown_player = player_button.filter(|button| button.0 == player.0);
-        let fill = if focus.get() == Some(entity) {
-            Some(colors::FOCUS)
-        } else {
-            let open_tab = open_tab.map(|_| colors::OPEN_TAB);
-            open_tab.or(shown_player.map(|_| colors::EMPHASIS))
-        };
+        let open_tab = open_tab.map(|_| colors::OPEN_TAB);
+        let fill = open_tab.or(shown_player.map(|_| colors::EMPHASIS));
         let (fill, line, text) = match fill {
             Some(fill) => (fill, fill, colors::TEXT_ON_HIGHLIGHT),
             None => (Color::NONE, colors::LINE, colors::SECONDARY_TEXT),
@@ -946,75 +946,33 @@ fn show_header_buttons(
     }
 }
 
-/// The header's buttons, which the focus reaches by moving up from the page.
-#[derive(SystemParam)]
-struct Header<'w, 's> {
-    tab: Res<'w, Tab>,
-    tabs: Query<'w, 's, (Entity, &'static TabButton)>,
-    players: Query<'w, 's, (Entity, &'static PlayerButton)>,
-}
-
-impl Header<'_, '_> {
-    fn open_tab(&self) -> Option<Entity> {
-        let mut tabs = self.tabs.iter();
-        tabs.find_map(|(entity, button)| (button.0 == *self.tab).then_some(entity))
-    }
-
-    /// Left to right.
-    fn items(&self) -> Vec<Entity> {
-        let tabs = Tab::ALL.into_iter().filter_map(|tab| {
-            let mut buttons = self.tabs.iter();
-            buttons.find_map(|(entity, button)| (button.0 == tab).then_some(entity))
-        });
-        let mut players: Vec<(Entity, usize)> = self
-            .players
-            .iter()
-            .map(|(entity, button)| (entity, button.0))
-            .collect();
-        players.sort_by_key(|&(_, index)| index);
-        tabs.chain(players.into_iter().map(|(entity, _)| entity))
-            .collect()
-    }
-}
-
-/// Leads the focus along the header, and between the open tab and the page. The tabs with lists
-/// do the latter themselves; on the others it is the top of each column that leads up.
-fn link_header(
-    header: Header,
+/// Up from the top of a page there is nothing: from the top of a column, the automatic navigation
+/// would find something higher up in another one. The tabs with lists see to that themselves.
+fn block_way_up(
+    tab: Res<Tab>,
     page: Single<&Children, With<Page>>,
     children: Query<&Children>,
-    items: Query<&UiGlobalTransform, Or<(With<ui::MenuItem>, With<TextInput>)>>,
+    items: Query<(&ComputedNode, &UiGlobalTransform), Or<(With<ui::MenuItem>, With<TextInput>)>>,
     mut navigation: ResMut<DirectionalNavigationMap>,
 ) {
-    let header_items = header.items();
-    for pair in header_items.windows(2) {
-        navigation.add_symmetrical_edge(pair[0], pair[1], CompassOctant::East);
-    }
-    let Some(open_tab) = header.open_tab() else {
-        return;
-    };
-    match *header.tab {
+    match *tab {
         Tab::Loadout | Tab::Trade => return,
         Tab::Match | Tab::Settings => {}
     }
-    let mut first = None;
     for column in page.iter() {
+        // Those of a new page have no place yet.
         let in_column: Vec<(Entity, f32)> = children
             .iter_descendants_depth_first(column)
-            .filter_map(|item| Some((item, items.get(item).ok()?.translation.y)))
+            .filter_map(|item| Some((item, items.get(item).ok()?)))
+            .filter(|(_, (node, _))| !node.is_empty())
+            .map(|(item, (_, transform))| (item, transform.translation.y))
             .collect();
         let top = in_column
             .iter()
             .map(|&(_, y)| y)
             .fold(f32::INFINITY, f32::min);
         for (item, _) in in_column.into_iter().filter(|&(_, y)| y < top + 1.0) {
-            navigation.add_edge(item, open_tab, CompassOctant::North);
-            first = first.or(Some(item));
-        }
-    }
-    if let Some(first) = first {
-        for item in header_items {
-            navigation.add_edge(item, first, CompassOctant::South);
+            navigation.block_edge(item, CompassOctant::North);
         }
     }
 }
@@ -1052,27 +1010,26 @@ fn show_players(
             }
             for (index, line) in lines.iter().enumerate() {
                 list.spawn((PlayerButton(index), header_button(&font, line)))
-                    .observe(show_clicked_player);
+                    .observe(show_clicked_player)
+                    .observe(keep_focus);
             }
         });
         list.0 = lines.clone();
     }
 }
 
-/// Names what the buttons do with what has the focus, for the shown player's device. Buttons
-/// with a caption say it themselves.
+/// Names what the buttons do, for the shown player's device: first the shortcuts of every tab,
+/// which stay in place, then those for what has the focus. Buttons with a caption say it
+/// themselves.
 fn show_key_hints(
     focus: Res<InputFocus>,
-    tab: Res<Tab>,
+    typing: ui::Typing,
     caps: ButtonCaps,
     roster: Res<Roster>,
+    session: Res<net::Session>,
     player: Res<ShownPlayer>,
     loadout: loadout_tab::LoadoutView,
-    (trades, tabs, players): (
-        Query<&trade_tab::Trade>,
-        Query<&TabButton>,
-        Query<&PlayerButton>,
-    ),
+    trades: Query<&trade_tab::Trade>,
     (steppers, code_fields): (Query<&ui::Stepper>, Query<(), With<match_tab::CodeField>>),
     mut line: Single<&mut PromptText, With<KeyHintLine>>,
 ) {
@@ -1083,18 +1040,6 @@ fn show_key_hints(
             profile.map_or(Vec::new(), |(profile, draft)| trade.hints(profile, &draft))
         } else if let Ok(stepper) = steppers.get(focused) {
             vec![stepper.hint()]
-        } else if let Ok(TabButton(focused_tab)) = tabs.get(focused) {
-            let opens = focused_tab != &*tab;
-            opens
-                .then_some(KeyHint::Confirm("OPEN"))
-                .into_iter()
-                .collect()
-        } else if let Ok(PlayerButton(focused_player)) = players.get(focused) {
-            let shows = *focused_player != player.0;
-            shows
-                .then_some(KeyHint::Confirm("SHOW"))
-                .into_iter()
-                .collect()
         } else if code_fields.contains(focused) {
             // The keyboard pastes with its own shortcut.
             match device {
@@ -1105,7 +1050,16 @@ fn show_key_hints(
             loadout.hints()
         }
     };
-    let hints = focus.get().map_or(Vec::new(), hints_for);
+    let has_other_player = *session == net::Session::Local && roster.local_count() > 1;
+    let shortcuts = [
+        Some(KeyHint::Tabs),
+        has_other_player.then_some(KeyHint::SwitchPlayer),
+    ];
+    let shortcuts = shortcuts
+        .into_iter()
+        .flatten()
+        .filter(|_| !typing.on(device));
+    let hints = shortcuts.chain(focus.get().map_or(Vec::new(), hints_for));
     line.set_if_neq(hint_line(hints, device, &caps));
 }
 
@@ -1313,7 +1267,10 @@ fn show_launch(
     server_matches: Query<&ServerMatch>,
     local_ids: Query<&LocalId>,
     buttons: Query<(Entity, &Children, Has<InteractionDisabled>), With<LaunchButton>>,
-    mut texts: ParamSet<(Query<&mut Text>, Query<(&LaunchText, &mut Text)>)>,
+    mut texts: ParamSet<(
+        Query<&mut Text, Without<PromptText>>,
+        Query<(&LaunchText, &mut Text)>,
+    )>,
 ) {
     let connection = Connection::of(*session, child.as_deref());
     let seat = own_seat(*session, &server_rosters, &local_ids);
@@ -1462,4 +1419,36 @@ fn start_match(
     }
     commands.insert_resource(TakenLoadouts(taken));
     next_state.set(GameState::Match);
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::input_focus::{InputFocusPlugin, tab_navigation::acquire_focus_tab_index};
+    use bevy::window::PrimaryWindow;
+
+    use super::*;
+
+    /// A click on a page's item takes the focus, one on the header leaves it there.
+    #[test]
+    fn a_click_on_the_header_leaves_the_focus() {
+        let mut app = App::new();
+        app.add_plugins(InputFocusPlugin)
+            .add_observer(acquire_focus_tab_index);
+        let world = app.world_mut();
+        let window = world.spawn((Window::default(), PrimaryWindow)).id();
+        let item = world.spawn(ui::MenuItem).id();
+        let tab = world
+            .spawn((TabButton(Tab::Trade), Button))
+            .observe(keep_focus)
+            .id();
+        let caption = world.spawn((Text::new("TRADE"), ChildOf(tab))).id();
+        for focused_entity in [item, caption, tab] {
+            world.trigger(AcquireFocus {
+                focused_entity,
+                window,
+            });
+            world.flush();
+            assert_eq!(world.resource::<InputFocus>().get(), Some(item));
+        }
+    }
 }

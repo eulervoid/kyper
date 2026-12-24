@@ -181,20 +181,15 @@ impl ListedRows<'_, '_> {
             .map(|(row, _)| row)
     }
 
-    /// Links the rows of `list` up and down, the first one to `above` and the last one to `below`.
-    pub fn link(
-        &self,
-        list: Entity,
-        above: Option<Entity>,
-        below: Entity,
-        navigation: &mut DirectionalNavigationMap,
-    ) {
+    /// Links the rows of `list` up and down, the last one to `below`. The first one is the top of
+    /// the page.
+    pub fn link(&self, list: Entity, below: Entity, navigation: &mut DirectionalNavigationMap) {
         let rows = self.of(list);
         for pair in rows.windows(2) {
             navigation.add_symmetrical_edge(pair[0], pair[1], CompassOctant::South);
         }
         if let (Some(&first), Some(&last)) = (rows.first(), rows.last()) {
-            lead(navigation, first, CompassOctant::North, above);
+            navigation.block_edge(first, CompassOctant::North);
             navigation.add_edge(last, below, CompassOctant::South);
         }
     }

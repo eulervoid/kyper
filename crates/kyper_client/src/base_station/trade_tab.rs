@@ -22,8 +22,8 @@ use kyper_sim::prelude::*;
 use super::loadout_draft::{LoadoutDraft, LoadoutDrafts};
 use super::profiles::Profiles;
 use super::{
-    CELL_WIDTH, Header, ICON_SIZE, LaunchButton, PRICE_WIDTH, PageSet, RowThing, ShownPlayer,
-    catalog, cell, list, price_cell, spawn_list_header, spawn_thing,
+    CELL_WIDTH, ICON_SIZE, LaunchButton, PRICE_WIDTH, PageSet, RowThing, ShownPlayer, catalog,
+    cell, list, price_cell, spawn_list_header, spawn_thing,
 };
 use crate::key_hints::KeyHint;
 use crate::scroll_list::{DOWN_TO_RULE, ListedRows, SCROLLBAR_SPACE, lead, spawn_scroll_list};
@@ -463,14 +463,12 @@ fn enable_trade_buttons(
 }
 
 /// Leads the focus through the lists: left and right go to the visible row of the other list at
-/// the same height, up from the first row to the open tab, up from Launch and down from the
-/// tabs to the row the focus was on last.
+/// the same height, and up from Launch to the row the focus was on last.
 fn link_lists(
     focus: Res<InputFocus>,
     lists: Query<(Entity, &TradeList)>,
     rows: ListedRows,
     trades: Query<(), With<Trade>>,
-    header: Header,
     launch: Single<Entity, With<LaunchButton>>,
     mut last_focused: Local<Option<Entity>>,
     mut navigation: ResMut<DirectionalNavigationMap>,
@@ -491,7 +489,7 @@ fn link_lists(
         (stash, goods, CompassOctant::East),
         (goods, stash, CompassOctant::West),
     ] {
-        rows.link(list, header.open_tab(), launch, &mut navigation);
+        rows.link(list, launch, &mut navigation);
         for row in rows.of(list) {
             navigation.block_edge(row, inwards.opposite());
             lead(&mut navigation, row, inwards, rows.beside(other, row));
@@ -512,9 +510,6 @@ fn link_lists(
     let back = last_focused.filter(|&row| trades.contains(row));
     let back = back.or_else(first_visible);
     lead(&mut navigation, launch, CompassOctant::North, back);
-    for item in header.items() {
-        lead(&mut navigation, item, CompassOctant::South, back);
-    }
 }
 
 #[cfg(test)]

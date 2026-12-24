@@ -25,6 +25,7 @@ use kyper_sim::prelude::{FogBlob, FogCloud, FogKind};
 use crate::GameState;
 use crate::base_station::{PREVIEW_ORIGIN, preview_camera};
 use crate::camera::PlayerView;
+use crate::headline::{ChosenHeadlineFont, HeadlineKind, HeadlineSize, headline};
 use crate::lighting::{
     MediaGrid, ModelTexture, PreviewMaterial, SceneBuffers, SceneMaterial, ShieldMaterial,
     SightFog, WarpMaterial, additive_glow, preview_material, scene_material,
@@ -125,7 +126,12 @@ fn spawn_loading_screen(font: Res<UiFont>, mut commands: Commands) {
                         ..default()
                     },
                 ),
-                font.text("PREPARING SHADERS", TEXT_SIZE * 2.0, colors::TEXT),
+                headline(
+                    "PREPARING SHADERS",
+                    HeadlineKind::Words,
+                    HeadlineSize::Title,
+                    colors::TEXT,
+                ),
                 font.text(
                     "THE FIRST START TAKES A WHILE.",
                     TEXT_SIZE,
@@ -152,6 +158,7 @@ fn advance(
     mut warm_up: ResMut<WarmUp>,
     progress: Res<CompileProgress>,
     font: Res<UiFont>,
+    headline_font: ChosenHeadlineFont,
     asset_server: Res<AssetServer>,
     hidden_shapes: Query<Entity, With<NextShape>>,
     mut next_state: ResMut<NextState<GameState>>,
@@ -159,7 +166,7 @@ fn advance(
 ) {
     match &mut *warm_up {
         WarmUp::ShowingLoadingScreen { frames } => {
-            if font.is_loading(&asset_server) {
+            if font.is_loading(&asset_server) || headline_font.is_loading() {
                 return;
             }
             *frames += 1;

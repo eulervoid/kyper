@@ -1,5 +1,5 @@
 //! Hairline marks drawn over the views' finished pictures, like a technical drawing: the
-//! arrows at a view's edge, the aim and heading ticks and the charge lines.
+//! arrows at a view's edge, the aim and heading ticks, the charge lines and the warp lanes.
 //!
 //! They stand still on the screen or move with a ship, while TAA takes the plane's motion for
 //! whatever has none of its own: drawn into a view's picture, they dissolve as soon as the
@@ -32,11 +32,17 @@ fn configure_screen_mark_gizmos(mut store: ResMut<GizmoConfigStore>) {
 }
 
 /// A gizmo line's width counts real pixels: two of them are a logical one on a Retina display.
+///
+/// Sets it only when it changes: whenever the store does, Avian's `PhysicsDebugPlugin` shows
+/// every rigid body that was hidden.
 fn keep_hairline_width(
     window: Single<&Window, With<PrimaryWindow>>,
     mut store: ResMut<GizmoConfigStore>,
 ) {
-    store.config_mut::<ScreenMarkGizmos>().0.line.width = HAIRLINE * window.scale_factor();
+    let width = HAIRLINE * window.scale_factor();
+    if store.config::<ScreenMarkGizmos>().0.line.width != width {
+        store.config_mut::<ScreenMarkGizmos>().0.line.width = width;
+    }
 }
 
 /// Every local player's view, to draw marks over.

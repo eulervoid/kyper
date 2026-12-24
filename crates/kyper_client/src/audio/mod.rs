@@ -53,7 +53,7 @@ use crate::{
     rock_dust::CrumbledRock,
     shield::ShieldImpact,
     shot::ShotFired,
-    warp::{LAST_STRETCH_SECS, SpaceGathers, SpaceTorn, WarpTraveller},
+    warp::{OPENING_SECS, RiftOpens, RiftPassed, WarpTraveller},
 };
 use thruster::ThrusterNode;
 
@@ -262,7 +262,7 @@ enum SoundFile {
     MineArmed,
     /// A scavenger spotting loot and setting off for it.
     ScavengerSpots,
-    /// Space gathering for a transport's warp, for [`LAST_STRETCH_SECS`].
+    /// Space gathering for a transport's warp, for [`OPENING_SECS`].
     SpaceGathering,
     SpaceTearing,
     /// A transport's docking arms unfolding, reaching or folding.
@@ -1212,9 +1212,9 @@ fn play_guard_flankers(
 
 /// Space gathering for a transport's warp. The sound ends as the warp comes, so for one that
 /// comes sooner (a transport leaving) it runs faster.
-fn play_gathering_space(mut gathers: MessageReader<SpaceGathers>, mut sounds: OneShots) {
+fn play_gathering_space(mut gathers: MessageReader<RiftOpens>, mut sounds: OneShots) {
     for gather in gathers.read() {
-        let speed = LAST_STRETCH_SECS / gather.secs_left.max(1.0);
+        let speed = OPENING_SECS / gather.secs_left.max(1.0);
         sounds.play(
             SoundFile::SpaceGathering,
             gather.at,
@@ -1224,7 +1224,7 @@ fn play_gathering_space(mut gathers: MessageReader<SpaceGathers>, mut sounds: On
 }
 
 /// Space tearing open: deep for a transport, higher and quieter for each Guard.
-fn play_torn_space(mut torn: MessageReader<SpaceTorn>, mut sounds: OneShots) {
+fn play_torn_space(mut torn: MessageReader<RiftPassed>, mut sounds: OneShots) {
     for (index, tear) in torn.read().enumerate() {
         let seed = index as u64 * 5;
         let (level, speed) = match tear.traveller {

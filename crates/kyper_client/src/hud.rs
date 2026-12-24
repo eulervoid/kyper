@@ -1362,7 +1362,9 @@ fn update_hud(
             distance(a).total_cmp(&distance(b))
         });
         let (load, capacity) = own_transport.map_or((0, 0), |transport| {
-            (transport.load().units(), config.capacity())
+            let load = transport.load().units();
+            // Containers shot open don't count.
+            (load, load + transport.room(config.container_capacity))
         });
         let (evac_icon, evac, evac_highlight) = match own_transport.map(|transport| transport.state)
         {
@@ -1385,10 +1387,15 @@ fn update_hud(
                     ),
                     TransportState::Waiting { departs_tick } => (
                         EvacIcon::ring(left(departs_tick, config.wait_ticks)),
-                        // With the canisters it collected.
-                        match load {
-                            0 => format!("WAITING T-{:.0}S", secs(departs_tick)),
-                            load => format!("WAITING +{load} T-{:.0}S", secs(departs_tick)),
+                        // With the canisters it collected. Full, it takes no more of them,
+                        // only its caller.
+                        if load < capacity {
+                            format!(
+                                "WAITING {load:03}/{capacity:03} T-{:.0}S",
+                                secs(departs_tick)
+                            )
+                        } else {
+                            format!("WAITING FULL T-{:.0}S", secs(departs_tick))
                         },
                     ),
                     TransportState::Docking { .. } | TransportState::Berthing { .. } => {

@@ -77,7 +77,7 @@ impl Default for MatchSettings {
     fn default() -> Self {
         Self {
             ai_count: 3,
-            duration: Duration::from_secs(5 * 60),
+            duration: Duration::from_secs(15 * 60),
             death_rule: DeathRule::Permadeath,
             seed: None,
             loadouts: BTreeMap::new(),

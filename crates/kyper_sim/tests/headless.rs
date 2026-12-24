@@ -4130,9 +4130,10 @@ fn a_loading_transport_collects_canisters_in_range() {
     );
 }
 
-/// Canisters count towards the load: a full one can fill a loading transport, which leaves.
+/// Canisters count towards the load: one can fill a loading transport, which leaves. It takes
+/// only what fits, the most valuable first; the canister stays outside with the rest.
 #[test]
-fn a_full_canister_fills_a_loading_transport_and_it_leaves() {
+fn a_canister_fills_a_loading_transport_which_leaves_the_rest() {
     let mut app = small_arena_app();
     let ship = spawn_test_ship(&mut app, Vec2::new(-15.0, 0.0));
     let state = TransportState::Loading {
@@ -4140,27 +4141,104 @@ fn a_full_canister_fills_a_loading_transport_and_it_leaves() {
     };
     let transport = spawn_test_transport_in(&mut app, ship, Vec2::ZERO, state);
     let capacity = app.world().resource::<TransportConfig>().capacity();
-    let canister_units = app.world().resource::<CanisterConfig>().capacity;
-    // 10 short of full, so the canister fills it and overflows.
     stow(&mut app, transport, capacity - 10);
-    spawn_loose_canister(&mut app, Vec2::new(4.0, 0.0), canister_units);
+    let canister = spawn_loose_canister(&mut app, Vec2::new(4.0, 0.0), 30);
+    app.world_mut()
+        .get_mut::<Canister>(canister)
+        .unwrap()
+        .crystals
+        .add(Crystals::of(CrystalKind::Exotic, 4));
     app.update();
     run_until(&mut app, 64 * 4, |app| {
-        app.world()
-            .get::<Transport>(transport)
-            .is_some_and(|t| !matches!(t.state, TransportState::Loading { .. }))
+        !matches!(
+            transport_state(app, transport),
+            TransportState::Loading { .. }
+        )
     });
-    let transport = app.world().get::<Transport>(transport).unwrap();
+    assert!(matches!(
+        transport_state(&app, transport),
+        TransportState::Hauling { .. }
+    ));
+    let aboard = app.world().get::<Transport>(transport).unwrap().load();
+    assert_eq!(aboard.units(), capacity, "only what fits goes aboard");
+    assert_eq!(aboard.units_of(CrystalKind::Exotic), 4);
+    let left = app.world().get::<Canister>(canister).unwrap().crystals;
+    assert_eq!(left, common(24), "the rest stays in the canister");
+}
+
+/// A full transport no longer draws canisters in, but it waits on, and what the ship that
+/// docks has in its hold and on its mounts goes along on top.
+#[test]
+fn a_full_transport_takes_its_caller_but_no_more_canisters() {
+    let mut app = small_arena_app();
+    let transport_at = Vec2::ZERO;
+    let ship = spawn_test_ship(&mut app, Vec2::new(0.0, -14.0));
+    let transport = spawn_test_transport(&mut app, ship, transport_at);
+    let capacity = app.world().resource::<TransportConfig>().capacity();
+    stow(&mut app, transport, capacity);
+    let canister = spawn_loose_canister(&mut app, Vec2::new(5.0, 3.0), 12);
+    app.world_mut()
+        .get_mut::<Hold>(ship)
+        .unwrap()
+        .set_crystals(common(50));
+    app.update();
+    mount_canister(&mut app, ship, 0, 40);
+    for _ in 0..64 * 3 {
+        app.update();
+    }
     assert!(
-        matches!(transport.state, TransportState::Hauling { .. }),
-        "{:?}",
-        transport.state
+        pos(&app, canister).distance(Vec2::new(5.0, 3.0)) < 0.1,
+        "it isn't drawn in"
     );
-    assert_eq!(
-        transport.load().units(),
-        capacity - 10 + canister_units,
-        "a canister goes aboard whole"
-    );
+    assert!(matches!(
+        transport_state(&app, transport),
+        TransportState::Waiting { .. }
+    ));
+
+    start_docking(&mut app, ship, transport);
+    run_until(&mut app, 64 * 15, |app| {
+        matches!(
+            transport_state(app, transport),
+            TransportState::Berthing { .. }
+        )
+    });
+    assert_eq!(load(&app, transport), capacity + 50 + 40);
+    assert!(app.world().get_entity(canister).is_ok());
+}
+
+/// In a permadeath match, a player can send canisters off without docking, and call the next
+/// transport for more, as often as they like.
+#[test]
+fn a_permadeath_player_sends_canisters_off_again_and_again() {
+    let mut app = small_arena_app();
+    app.world_mut().resource_mut::<MatchSettings>().death_rule = DeathRule::Permadeath;
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    for trip in 1..=3 {
+        let (transport, _, warp_tick) = call_transport(&mut app, ship);
+        // Out of the lane, which would hurt the ship.
+        teleport(&mut app, ship, Vec2::new(-12.0, 0.0));
+        run_until(&mut app, 64 * 10, |app| tick(app) > warp_tick);
+        assert!(matches!(
+            transport_state(&app, transport),
+            TransportState::Waiting { .. }
+        ));
+        let beside = pos(&app, transport) + Vec2::new(5.0, 0.0);
+        let canister = spawn_loose_canister(&mut app, beside, 20);
+        run_until(&mut app, 64 * 60, |app| {
+            app.world().get_entity(transport).is_err()
+        });
+        assert!(app.world().get_entity(canister).is_err());
+        let banked = app.world().get::<Haul>(ship).unwrap().extracted.crystals;
+        assert_eq!(banked, common(20 * trip), "banked on trip {trip}");
+        assert!(
+            app.world().get::<ShipInactive>(ship).is_none(),
+            "the player goes on"
+        );
+        teleport(&mut app, ship, Vec2::ZERO);
+        app.update();
+    }
+    assert_eq!(match_state(&app), MatchState::Running);
 }
 
 /// Any transport takes any canister: one towed to a rival's waiting transport is banked
@@ -8202,6 +8280,9 @@ fn ai_scorecard() {
     per_rig("  fetched by others", |rig| rig.fetched_by_others);
     per_rig("credits fetched per rig", |rig| rig.credits_fetched);
     row("match length (s)", count(|s| s.ticks / 64), "");
+    row("in play at 1/4", count(|s| s.in_play[0]), "");
+    row("in play at 1/2", count(|s| s.in_play[1]), "");
+    row("in play at 3/4", count(|s| s.in_play[2]), "");
     let per_pilot_minute = |events: &dyn Fn(&MatchScore) -> u32| {
         scores
             .iter()
@@ -8398,6 +8479,8 @@ struct MatchScore {
     kills: u32,
     /// The mining rigs the AI ships set, and what became of their canisters.
     rigs: Vec<RigRecord>,
+    /// Pilots in play a quarter, half and three quarters of the way into the match's length.
+    in_play: [u32; 3],
     /// Ticks each pilot in play spent on each goal, all pilots together.
     goal_ticks: std::collections::BTreeMap<&'static str, u32>,
     by_pilot: Vec<PilotScore>,
@@ -8833,8 +8916,8 @@ fn look_at_pilots(app: &mut App) -> Vec<(String, PilotLook)> {
 
 fn play_scored_match(seed: u64) -> MatchScore {
     let settings = scored_match_settings(seed);
-    let most_ticks =
-        (settings.duration.as_secs_f64() + kyper_sim::match_loop::OUT_LINGER_SECS + 1.0) * 64.0;
+    let length_secs = settings.duration.as_secs_f64();
+    let most_ticks = (length_secs + kyper_sim::match_loop::OUT_LINGER_SECS + 1.0) * 64.0;
     let mut app = match_app(settings);
     app.insert_resource(MegastructureConfig::default());
     app.world_mut().resource_mut::<GuardConfig>().schedule = scored_guard_schedule();
@@ -8857,12 +8940,20 @@ fn play_scored_match(seed: u64) -> MatchScore {
     > = Default::default();
     let mut looks_by_pilot: std::collections::HashMap<String, Vec<PilotLook>> = Default::default();
     let mut rigs = RigLog::default();
+    let mut in_play = [0; 3];
+    let quarter = (length_secs * 64.0 / 4.0) as u32;
     for _ in 0..most_ticks as u32 {
         app.update();
         if match_state(&app) != MatchState::Running {
             break;
         }
         ticks += 1;
+        if let Some(index) = (1..=3).position(|quarters| ticks == quarter * quarters) {
+            let mut q = app
+                .world_mut()
+                .query_filtered::<(), (With<AiPilot>, Without<ShipInactive>)>();
+            in_play[index] = q.iter(app.world()).count() as u32;
+        }
         let mut q = app
             .world_mut()
             .query_filtered::<(&Name, &AiPilot), Without<ShipInactive>>();
@@ -8898,6 +8989,7 @@ fn play_scored_match(seed: u64) -> MatchScore {
         stranded: 0,
         kills: 0,
         rigs: rigs.records,
+        in_play,
         goal_ticks,
         by_pilot: Vec::new(),
         trouble: app.world().resource::<PilotTrouble>().clone(),

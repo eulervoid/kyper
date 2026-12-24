@@ -77,7 +77,7 @@ pub struct SalvageConfig {
 impl Default for SalvageConfig {
     fn default() -> Self {
         Self {
-            wreck_count: 5,
+            wreck_count: 4,
             satellite_count: 10,
             // About 170 t: towing it at full thrust barely gets it going.
             wreck_density: 6250.0,
@@ -89,13 +89,13 @@ impl Default for SalvageConfig {
             satellite_ticks: 128,
             ship_ticks: 128,
             salvage_bow_speed: 2.0,
-            // Two hatches in five hold a weapon: one in five a mining laser, the tool ships
-            // don't start with. About one in ten holds a module, so a player who
-            // salvages a wreck or two per raid finds one every two or three raids; a large
-            // core, strong jets or a double engine one hatch in a hundred, a vectored engine, vectored jets
-            // or a fusion core one in 200. Probes, flares and decoys are mostly in
-            // satellites. One hatch in 280 holds a warp beacon. One hatch in 18 holds a relic or a data core: one every three or
-            // four such raids.
+            // One hatch in five holds a weapon, half of those a mining laser, the tool ships
+            // don't start with; most weapons are to be had from rivals. About one in ten
+            // holds a module, so a player who salvages a wreck per raid finds one every
+            // three raids; a large core, strong jets or a double engine one hatch in 145, a
+            // vectored engine, vectored jets or a fusion core one in 290. Probes, flares and
+            // decoys are mostly in satellites. One hatch in 240 holds a warp beacon, one in 22
+            // a relic or a data core. One in ten is empty.
             wreck_loot: LootTable {
                 shield_charge: 0.21,
                 repair_kit: 0.12,
@@ -109,12 +109,12 @@ impl Default for SalvageConfig {
                 flare: 0.03,
                 smoke: 0.03,
                 decoy: 0.01,
-                warp_beacon: 0.005,
+                warp_beacon: 0.006,
                 crystals: 0.16,
-                mining_laser: 0.20,
-                charge_cannon: 0.14,
-                grenade_launcher: 0.07,
-                ion_cannon: 0.02,
+                mining_laser: 0.16,
+                charge_cannon: 0.08,
+                grenade_launcher: 0.05,
+                ion_cannon: 0.015,
                 large_engine: 0.04,
                 large_core: 0.01,
                 fusion_core: 0.005,
@@ -125,11 +125,11 @@ impl Default for SalvageConfig {
                 cargo_pod: 0.05,
                 scanner_bow: 0.01,
                 salvage_bow: 0.02,
-                relic: 0.03,
+                relic: 0.02,
                 rare_data_core: 0.03,
                 exotic_data_core: 0.012,
                 legendary_data_core: 0.003,
-                nothing: 0.01,
+                nothing: 0.15,
                 min_crystals: 6,
                 max_crystals: 16,
             },

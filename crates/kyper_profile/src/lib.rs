@@ -1022,8 +1022,8 @@ mod tests {
             (CrystalKind::Common, 1),
             (CrystalKind::Rare, 4),
             (CrystalKind::Condensed, 6),
-            (CrystalKind::Fused, 10),
             (CrystalKind::Exotic, 12),
+            (CrystalKind::Fused, 16),
         ] {
             assert_eq!(sell_price(Thing::Crystal(kind)), credits);
             assert_eq!(u64::from(kind.credits()), credits);

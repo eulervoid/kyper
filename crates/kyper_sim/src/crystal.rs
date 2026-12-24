@@ -62,8 +62,8 @@ pub enum CrystalKind {
 impl CrystalKind {
     /// From the most valuable down.
     pub const BY_WORTH: [CrystalKind; 5] = [
-        CrystalKind::Exotic,
         CrystalKind::Fused,
+        CrystalKind::Exotic,
         CrystalKind::Condensed,
         CrystalKind::Rare,
         CrystalKind::Common,
@@ -76,7 +76,7 @@ impl CrystalKind {
             CrystalKind::Common => 1,
             CrystalKind::Rare => 4,
             CrystalKind::Condensed => 6,
-            CrystalKind::Fused => 10,
+            CrystalKind::Fused => 16,
             CrystalKind::Exotic => 12,
         }
     }
@@ -246,7 +246,8 @@ pub struct CrystalConfig {
     pub drills_fed: RangeInclusive<f32>,
     pub drills_fed_by_motherlode: RangeInclusive<f32>,
     pub drills_fed_by_hidden_vein: RangeInclusive<f32>,
-    /// A rock that keeps this many ships' drills busy counts as a motherlode: four rigs.
+    /// A rock that keeps this many ships' drills busy counts as a motherlode: three rigs and a
+    /// bit, so one that lost a chip still does.
     pub motherlode_from: f32,
     /// Share of a rock's richness that shots and explosions blast out when it breaks; the
     /// rest is shared between the fragments by area.
@@ -570,7 +571,7 @@ mod tests {
             crystals.add(Crystals::of(kind, index as u32 + 1));
         }
         assert_eq!(crystals.units(), 15);
-        assert_eq!(crystals.credits(), 12 + 2 * 10 + 3 * 6 + 4 * 4 + 5);
+        assert_eq!(crystals.credits(), 16 + 2 * 12 + 3 * 6 + 4 * 4 + 5);
         assert_eq!(crystals.kinds().count(), 5);
 
         let taken = crystals.take(4);
@@ -578,8 +579,8 @@ mod tests {
         assert_eq!(
             kinds,
             [
-                (CrystalKind::Exotic, 1),
-                (CrystalKind::Fused, 2),
+                (CrystalKind::Fused, 1),
+                (CrystalKind::Exotic, 2),
                 (CrystalKind::Condensed, 1)
             ]
         );

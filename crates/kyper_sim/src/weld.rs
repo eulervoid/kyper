@@ -1,4 +1,4 @@
-//! Welds: a body (a clamped ship, a machine, a sentry) fixed onto an asteroid with a
+//! Welds: a body (a clamped ship, a machine) fixed onto an asteroid with a
 //! `FixedJoint`.
 //!
 //! The [`Weld`] is part of the body's state, so it replicates with it. The joint entity
@@ -14,7 +14,6 @@ use crate::SimSet;
 use crate::asteroid::Asteroid;
 use crate::clamp::Clamp;
 use crate::machine::Machine;
-use crate::sentry::Sentry;
 use crate::slice::CrossSection;
 
 /// What a body is fixed onto, and how it lies there. It is welded onto a rock with a joint; a
@@ -96,12 +95,7 @@ pub(crate) fn plugin(app: &mut App) {
     // After gameplay decided this tick's welds and breaks, before physics steps.
     app.add_systems(
         FixedUpdate,
-        (
-            sync_weld_joints::<Clamp>,
-            sync_weld_joints::<Machine>,
-            sync_weld_joints::<Sentry>,
-        )
-            .after(SimSet::Gameplay),
+        (sync_weld_joints::<Clamp>, sync_weld_joints::<Machine>).after(SimSet::Gameplay),
     );
 }
 

@@ -37,7 +37,7 @@ use crate::hold::Hold;
 use crate::input::{PreviousShipInput, ShipInput};
 use crate::item::{ItemKind, pressed_item};
 use crate::machine::{
-    Machine, MachineBody, MachineConfig, MachineKind, MachineSite, machine_bundle,
+    Machine, MachineBody, MachineConfig, MachineKind, MachineSite, Owner, machine_bundle,
 };
 use crate::mooring::{
     Intake, MooringMachines, MooringRoom, Moorings, berths_taken, spawn_collectors,
@@ -390,7 +390,12 @@ pub fn spawn_synthesizer(
             Name::new("Synthesizer"),
             Synthesizer::default(),
             Breakable::Synthesizer,
-            machine_bundle(MachineKind::Synthesizer, owner, &config.body, site),
+            machine_bundle(
+                MachineKind::Synthesizer,
+                Owner::Ship(owner),
+                &config.body,
+                site,
+            ),
         ))
         .id();
     spawn_collectors(commands, tug_config, &config.moorings, synthesizer, pose);
@@ -424,7 +429,7 @@ fn draw_in_brought_canisters(
     let mut claimed: EntityHashSet = beams.iter().filter_map(TractorBeam::target).collect();
     claimed.extend(tugs.iter().filter_map(|tug| tug.task.loot()));
     for (entity, synthesizer, machine) in &synthesizers {
-        let Some(mooring) = machines.get(entity) else {
+        let (Some(mooring), Some(owner)) = (machines.get(entity), machine.owner.ship()) else {
             continue;
         };
         // A ship that takes the store out wants nothing to come in.
@@ -438,7 +443,7 @@ fn draw_in_brought_canisters(
             .find_map(|(canister_entity, canister, at)| {
                 let is_ours = match &canister.custody {
                     Custody::Unowned => true,
-                    Custody::PushedOut { owner } => *owner == machine.owner,
+                    Custody::PushedOut { owner } => machine.owner.is(owner),
                     Custody::DrawnIn { .. } | Custody::Moored { .. } => false,
                 };
                 let is_useful = if canister.crystals.is_empty() {
@@ -469,7 +474,7 @@ fn draw_in_brought_canisters(
             && let Ok((_, mut canister, _)) = canisters.get_mut(canister)
         {
             canister.custody = Custody::DrawnIn {
-                owner: machine.owner.clone(),
+                owner: owner.clone(),
                 machine: entity,
                 berth,
                 until_tick: tick.0 + mooring.moorings.draw_ticks as u64,
@@ -569,9 +574,11 @@ fn put_out_finished(
     mut canisters: Query<&mut Canister>,
 ) {
     for (entity, machine, mut synthesizer) in &mut synthesizers {
-        let (Some((kind, units)), Some(mooring)) =
-            (synthesizer.finished(&config), machines.get(entity))
-        else {
+        let (Some((kind, units)), Some(mooring), Some(owner)) = (
+            synthesizer.finished(&config),
+            machines.get(entity),
+            machine.owner.ship(),
+        ) else {
             continue;
         };
         let started = canisters.iter_mut().find(|canister| {
@@ -598,7 +605,7 @@ fn put_out_finished(
             continue;
         };
         let carrier_pose = Isometry2d::new(position.0, Rot2::from(*rotation));
-        let (custody, at) = mooring.moored(entity, machine.owner.clone(), berth, carrier_pose);
+        let (custody, at) = mooring.moored(entity, owner.clone(), berth, carrier_pose);
         synthesizer.empty_canisters -= 1;
         let crystals = synthesizer
             .store

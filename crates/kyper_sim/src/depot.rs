@@ -15,7 +15,8 @@ use crate::hold::Hold;
 use crate::input::{PreviousShipInput, ShipInput};
 use crate::item::{ItemKind, pressed_item};
 use crate::machine::{
-    Machine, MachineBody, MachineConfig, MachineKind, MachineSite, MachineSpot, machine_bundle,
+    Machine, MachineBody, MachineConfig, MachineKind, MachineSite, MachineSpot, Owner,
+    machine_bundle,
 };
 use crate::mooring::{Intake, MooringRoom, Moorings, spawn_collectors};
 use crate::ship::{Ship, ShipInactive, Turret};
@@ -187,7 +188,7 @@ pub fn spawn_depot(
             Breakable::CanisterDepot,
             machine_bundle(
                 MachineKind::CanisterDepot,
-                owner,
+                Owner::Ship(owner),
                 &config.body,
                 MachineSite::OnRock { spot, rock_pose },
             ),
@@ -199,7 +200,7 @@ pub fn spawn_depot(
 
 /// A depot shot apart is gone; its collectors go with it (`tug::destroy_tugs`) and its
 /// canisters come off (`mooring::let_canisters_go`).
-fn destroy_depots(
+pub(crate) fn destroy_depots(
     mut commands: Commands,
     mut destroyed: MessageReader<Destroyed>,
     machines: Query<&Machine>,

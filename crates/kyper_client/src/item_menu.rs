@@ -147,6 +147,7 @@ pub fn ready_item(chosen: ReadyItem, hold: &Hold) -> Option<ItemKind> {
             ItemKind::CompressingRig => &[ItemKind::CompressingRig],
             ItemKind::CanisterDepot => &[ItemKind::CanisterDepot],
             ItemKind::Synthesizer => &[ItemKind::Synthesizer],
+            ItemKind::SentryKit => &[ItemKind::SentryKit],
             ItemKind::WarpBeacon => &[ItemKind::WarpBeacon],
         }
     };

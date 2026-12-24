@@ -1530,7 +1530,7 @@ pub struct InventoryWorld<'w, 's> {
     sections: Query<'w, 's, (), With<CrossSection>>,
     rocks: Query<'w, 's, (), With<Asteroid>>,
     transports: Query<'w, 's, &'static Transport>,
-    machines: Query<'w, 's, (), With<Machine>>,
+    machines: Query<'w, 's, &'static Machine>,
 }
 
 impl InventoryWorld<'_, '_> {
@@ -1629,7 +1629,10 @@ impl InventoryWorld<'_, '_> {
     /// machine, or a transport that takes its caller in.
     fn can_attach_to(&self, body: Entity) -> bool {
         self.rocks.contains(body)
-            || self.machines.contains(body)
+            || self
+                .machines
+                .get(body)
+                .is_ok_and(|machine| machine.owner != Owner::Arena)
             || self.transports.get(body).is_ok_and(|transport| {
                 matches!(
                     transport.state,

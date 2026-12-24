@@ -49,8 +49,8 @@ use crate::render::{
     CANISTER_DEPOT_COLOR, CHARGE_CANNON_COLOR, COMPRESSING_RIG_COLOR, DECOY_COLOR,
     DROPPED_MINE_COLOR, EMP_COLOR, FLARE_COLOR, GRENADE_LAUNCHER_COLOR, ION_CANNON_COLOR,
     MINING_LASER_COLOR, MINING_RIG_COLOR, PROBE_COLOR, REPAIR_KIT_COLOR, ROCKET_COLOR,
-    SHIELD_CHARGE_COLOR, SMOKE_COLOR, SYNTHESIZER_COLOR, WARP_BEACON_COLOR, crystal_color,
-    evac_color,
+    SENTRY_KIT_COLOR, SHIELD_CHARGE_COLOR, SMOKE_COLOR, SYNTHESIZER_COLOR, WARP_BEACON_COLOR,
+    crystal_color, evac_color,
 };
 use crate::roster::InputDevice;
 use crate::shield::ShieldImpact;
@@ -289,6 +289,7 @@ pub(crate) fn item_name(kind: ItemKind) -> &'static str {
         ItemKind::CompressingRig => "CMP",
         ItemKind::CanisterDepot => "DPT",
         ItemKind::Synthesizer => "SYN",
+        ItemKind::SentryKit => "SNT",
         ItemKind::WarpBeacon => "WRP",
     }
 }
@@ -308,6 +309,7 @@ pub(crate) fn item_color(kind: ItemKind) -> Color {
         ItemKind::CompressingRig => COMPRESSING_RIG_COLOR,
         ItemKind::CanisterDepot => CANISTER_DEPOT_COLOR,
         ItemKind::Synthesizer => SYNTHESIZER_COLOR,
+        ItemKind::SentryKit => SENTRY_KIT_COLOR,
         ItemKind::WarpBeacon => WARP_BEACON_COLOR,
     }
 }

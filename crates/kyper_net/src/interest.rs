@@ -175,7 +175,7 @@ impl NoiseItem<'_, '_> {
             .then_some(NoiseKind::Shot.hearing_range());
         let sentry_shots = matches!(
             self.sentry,
-            Some(Sentry::Active {
+            Some(Sentry {
                 mode: SentryMode::Tracking { .. },
                 ..
             })
@@ -187,8 +187,8 @@ impl NoiseItem<'_, '_> {
             .then_some(NoiseKind::Drill.hearing_range());
         let machine = self
             .machine
-            .filter(|machine| makes_itself_known(machine, self.synthesizer))
-            .map(|machine| machine.kind.noise().hearing_range());
+            .and_then(|machine| machine.noise(self.synthesizer))
+            .map(NoiseKind::hearing_range);
         let signal = self
             .scout
             .and_then(GuardScout::signalling)

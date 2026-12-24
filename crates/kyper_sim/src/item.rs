@@ -61,6 +61,9 @@ pub enum ItemKind {
     /// canisters the owner's machines push out nearby, and which makes fused crystal of what is in
     /// them ([`crate::synthesizer`]).
     Synthesizer,
+    /// Set on a rock like a rig: a sentry that fires at what is hostile to the ship that set
+    /// it, and leaves everyone else alone ([`crate::sentry`]).
+    SentryKit,
     /// Gathers space round the ship for a few seconds, then takes it out of the arena on the
     /// spot with all it carries ([`crate::warp_beacon`]). Found only.
     WarpBeacon,
@@ -84,6 +87,7 @@ impl ItemKind {
         ItemKind::CompressingRig,
         ItemKind::CanisterDepot,
         ItemKind::Synthesizer,
+        ItemKind::SentryKit,
         ItemKind::WarpBeacon,
     ];
 
@@ -107,7 +111,8 @@ impl ItemKind {
             | ItemKind::MiningRig
             | ItemKind::CompressingRig
             | ItemKind::CanisterDepot
-            | ItemKind::Synthesizer => false,
+            | ItemKind::Synthesizer
+            | ItemKind::SentryKit => false,
         }
     }
 }
@@ -153,7 +158,8 @@ impl ItemConfig {
             | ItemKind::MiningRig
             | ItemKind::CompressingRig
             | ItemKind::CanisterDepot
-            | ItemKind::Synthesizer => 0,
+            | ItemKind::Synthesizer
+            | ItemKind::SentryKit => 0,
         }
     }
 }
@@ -286,7 +292,8 @@ pub(crate) fn use_items(
                             | ItemKind::MiningRig
                             | ItemKind::CompressingRig
                             | ItemKind::CanisterDepot
-                            | ItemKind::Synthesizer => {}
+                            | ItemKind::Synthesizer
+                            | ItemKind::SentryKit => {}
                         }
                     }
                     continue;

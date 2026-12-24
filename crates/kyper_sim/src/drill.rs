@@ -180,7 +180,7 @@ fn drill_deposits(
     };
     let rig_speed = |machine: &Machine| match machine.kind {
         MachineKind::Rig(kind) => rig_config.of(kind).speed,
-        MachineKind::CanisterDepot | MachineKind::Synthesizer => 0.0,
+        MachineKind::CanisterDepot | MachineKind::Synthesizer | MachineKind::Sentry => 0.0,
     };
     let mut total_rates: EntityHashMap<f32> = EntityHashMap::default();
     let ships_rocks = ships

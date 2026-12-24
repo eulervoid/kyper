@@ -17,7 +17,6 @@ use kyper_sim::probe::probe_physics;
 use kyper_sim::salvage::derelict_physics;
 use kyper_sim::scavenger::nest_physics;
 use kyper_sim::seeker::seeker_physics;
-use kyper_sim::sentry::sentry_physics;
 use kyper_sim::transport::{Transport, transport_physics};
 use kyper_sim::tug::tug_physics;
 use kyper_sim::{decoy::decoy_physics, flare::flare_physics};
@@ -72,7 +71,6 @@ impl Plugin for NetClientPlugin {
         .add_observer(guard_probe_blueprint)
         .add_observer(flare_blueprint)
         .add_observer(decoy_blueprint)
-        .add_observer(sentry_blueprint)
         .add_observer(grappler_blueprint)
         .add_observer(guard_scout_blueprint)
         .add_observer(tug_blueprint)
@@ -395,19 +393,6 @@ fn decoy_blueprint(
         commands
             .entity(trigger.entity)
             .insert(decoy_physics(&config));
-    }
-}
-
-fn sentry_blueprint(
-    trigger: On<Add<Sentry>>,
-    without_body: Query<(), Without<RigidBody>>,
-    config: Res<SentryConfig>,
-    mut commands: Commands,
-) {
-    if without_body.contains(trigger.entity) {
-        commands
-            .entity(trigger.entity)
-            .insert(sentry_physics(&config));
     }
 }
 

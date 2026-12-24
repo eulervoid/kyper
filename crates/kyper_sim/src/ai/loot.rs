@@ -27,7 +27,7 @@ fn worth(thing: Thing) -> Option<u32> {
         Thing::Item(ItemKind::EmpMine) => Some(75),
         Thing::Item(ItemKind::Flare) => Some(35),
         Thing::Item(ItemKind::Decoy) => Some(60),
-        Thing::Item(ItemKind::MiningRig) => Some(300),
+        Thing::Item(ItemKind::MiningRig | ItemKind::SentryKit) => Some(300),
         Thing::Item(ItemKind::CanisterDepot) => Some(250),
         Thing::Item(ItemKind::WarpBeacon) => Some(1200),
         Thing::Weapon(WeaponKind::Cannon) => Some(100),

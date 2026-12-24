@@ -90,7 +90,7 @@ fn update_prompts(
             Err(PackRefusal::NoMachineOnBeam | PackRefusal::SynthesizerNotEmpty) => return None,
             Err(PackRefusal::NoRoom(kind)) => return Some(no_room_text(kind).into()),
         };
-        let is_theft = machine.owner != *name;
+        let is_theft = !machine.owner.is(name);
         let what = item_name(machine.kind.item());
         if let Packing::Working {
             machine: packed,

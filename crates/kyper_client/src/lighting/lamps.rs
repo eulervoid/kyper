@@ -22,12 +22,13 @@ use bevy::{
 use kyper_sim::prelude::*;
 
 use super::{
-    DEPOT_LIGHT_COLOR, FLARE_LIGHT_COLOR, LightPool, RIG_LIGHT_COLOR, SEARCHLIGHT_COLOR,
-    SHIP_LIGHT_COLOR, SYNTHESIZER_LIGHT_COLOR,
+    DEPOT_LIGHT_COLOR, FLARE_LIGHT_COLOR, LightPool, RIG_LIGHT_COLOR, SHIP_LIGHT_COLOR,
+    SYNTHESIZER_LIGHT_COLOR,
     slice_rows::{LampPlace, LampShows, PlaneLamp},
 };
 use crate::camera::FollowCamera;
 use crate::graphics::GraphicsMode;
+use crate::sentry::SentryStance;
 
 pub(super) fn plugin(app: &mut App) {
     app.register_type::<LampLooks>()
@@ -100,7 +101,7 @@ fn shine_sim_lights(
             &LightSource,
             &GlobalTransform,
             Option<&SimLightLamps>,
-            Has<Sentry>,
+            Option<&SentryStance>,
             Has<Flare>,
             Option<&Machine>,
         ),
@@ -115,7 +116,7 @@ fn shine_sim_lights(
         commands.entity(lamps.cone).despawn();
         commands.entity(owner).remove::<SimLightLamps>();
     }
-    for (owner, source, owner_transform, lamps, sentry, flare, machine) in &sources {
+    for (owner, source, owner_transform, lamps, stance, flare, machine) in &sources {
         let lamps = match lamps {
             Some(lamps) => lamps,
             None => {
@@ -143,13 +144,14 @@ fn shine_sim_lights(
                 continue;
             }
         };
-        let color = Color::LinearRgba(match (sentry, flare, machine.map(|machine| machine.kind)) {
-            (true, _, _) => SEARCHLIGHT_COLOR,
-            (false, true, _) => FLARE_LIGHT_COLOR,
-            (false, false, Some(MachineKind::Rig(_))) => RIG_LIGHT_COLOR,
-            (false, false, Some(MachineKind::CanisterDepot)) => DEPOT_LIGHT_COLOR,
-            (false, false, Some(MachineKind::Synthesizer)) => SYNTHESIZER_LIGHT_COLOR,
-            (false, false, None) => SHIP_LIGHT_COLOR,
+        let kind = machine.map(|machine| machine.kind);
+        let color = Color::LinearRgba(match (stance, flare, kind) {
+            (Some(stance), _, _) => stance.light_color(),
+            (None, true, _) => FLARE_LIGHT_COLOR,
+            (None, false, Some(MachineKind::Rig(_))) => RIG_LIGHT_COLOR,
+            (None, false, Some(MachineKind::CanisterDepot)) => DEPOT_LIGHT_COLOR,
+            (None, false, Some(MachineKind::Synthesizer)) => SYNTHESIZER_LIGHT_COLOR,
+            (None, false, Some(MachineKind::Sentry) | None) => SHIP_LIGHT_COLOR,
         });
         let to_local = owner_transform.rotation().inverse();
         if let (Ok((mut light, mut lamp)), Some(pool)) = (pools.get_mut(lamps.pool), source.pool())

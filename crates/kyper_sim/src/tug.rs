@@ -350,7 +350,7 @@ fn choose_loot(
                     &mut canisters
                         .iter()
                         .filter(|(_, canister, position)| {
-                            matches!(&canister.custody, Custody::PushedOut { owner } if *owner == machine.owner)
+                            matches!(&canister.custody, Custody::PushedOut { owner } if machine.owner.is(owner))
                                 && is_useful(canister)
                                 && position.0.distance(machine_position.0)
                                     <= moorings.collect_range

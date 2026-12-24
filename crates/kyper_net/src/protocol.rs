@@ -204,25 +204,9 @@ fn beam_should_rollback(confirmed: &TractorBeam, predicted: &TractorBeam) -> boo
     }
 }
 
-/// Roll back on a different state, target, shot timing or weld strain, or a noticeably
-/// different aim.
+/// Roll back on a different state, target or shot timing, or a noticeably different aim.
 fn sentry_should_rollback(confirmed: &Sentry, predicted: &Sentry) -> bool {
-    match (confirmed, predicted) {
-        (
-            Sentry::Active {
-                mount: m1,
-                aim: a1,
-                mode: s1,
-            },
-            Sentry::Active {
-                mount: m2,
-                aim: a2,
-                mode: s2,
-            },
-        ) => m1 != m2 || s1 != s2 || (a1 - a2).abs() > 0.01,
-        (Sentry::Dead, Sentry::Dead) => false,
-        (Sentry::Active { .. }, Sentry::Dead) | (Sentry::Dead, Sentry::Active { .. }) => true,
-    }
+    confirmed.mode != predicted.mode || (confirmed.aim - predicted.aim).abs() > 0.01
 }
 
 /// Roll back on any difference but a slightly different planned heading: both sides plan
@@ -441,6 +425,10 @@ impl Plugin for ProtocolPlugin {
             .replicate()
             .predict()
             .with_rollback_condition(sentry_should_rollback);
+        // Only the server knows who did what to whom; clients show it.
+        app.component::<HostileTo>().replicate();
+        // Counted by the server, also those the ship's client doesn't have.
+        app.component::<SentriesAtWork>().replicate();
         // Spots spent by a predicted salvage are predicted too. The loot behind them
         // (`DerelictLoot`) stays on the server. What open spots hold is public, and only the
         // server takes it out (clients predict the holds it goes into).
@@ -1279,7 +1267,7 @@ mod tests {
                 },
                 Machine {
                     kind: MachineKind::Rig(RigKind::Mining),
-                    owner: Name::new(owner.to_string()),
+                    owner: Owner::Ship(Name::new(owner.to_string())),
                     state: MachineState::Loose,
                 },
                 kyper_sim::machine::machine_physics(&body),
@@ -1298,7 +1286,7 @@ mod tests {
         let own_ship = on_client(client.world(), ship).unwrap();
         let shown = on_client(client.world(), rivals).unwrap();
         let machine = client.world().get::<Machine>(shown).unwrap();
-        assert_eq!(machine.owner, Name::new("Rival"));
+        assert_eq!(machine.owner, Owner::Ship(Name::new("Rival")));
         client
             .world_mut()
             .get_mut::<ActionState<ShipInput>>(own_ship)

@@ -352,6 +352,7 @@ pub(crate) fn launch_probes(
             | ItemKind::CompressingRig
             | ItemKind::CanisterDepot
             | ItemKind::Synthesizer
+            | ItemKind::SentryKit
             | ItemKind::WarpBeacon => continue,
         };
         if !hold.remove_item(item) {

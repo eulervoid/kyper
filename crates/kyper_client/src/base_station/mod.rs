@@ -46,7 +46,7 @@ use bevy::{
     ui_widgets::{Activate, TextInput},
 };
 use kyper_net::protocol::{LobbyChannel, Readiness, ServerMatch, ServerRoster, SetReadiness};
-use kyper_profile::{gear_price, price, repair_cost, sell_price};
+use kyper_profile::{gear_price, is_for_sale, price, repair_cost, sell_price};
 use kyper_sim::prelude::*;
 use lightyear::prelude::{LocalId, MessageSender};
 
@@ -1219,6 +1219,9 @@ fn show_details(
                 };
                 let whole = sell_price(Thing::Module(part.module));
                 prompt![format!("REPAIRED FOR {cost} CR{short}   SELLS FOR {sell} CR, WHOLE FOR {whole} CR")]
+            }
+            (Some(thing), DetailsText::Facts) if !is_for_sale(thing) => {
+                prompt![format!("SELLS FOR {} CR ON TRADE, WHICH HAS NONE", sell_price(thing))]
             }
             (Some(thing), DetailsText::Facts) => {
                 let (buy, sell) = (price(thing), sell_price(thing));

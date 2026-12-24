@@ -2,7 +2,8 @@
 //! right. Crystals, items, weapons and modules are all alike here: the same rows, in the same
 //! order ([`catalog::things_by_kind_and_price`]), traded one at a time, or sold all at once.
 //!
-//! Damaged parts sell for less, by what is left of them; whole ones only are for sale.
+//! Damaged parts sell for less, by what is left of them; whole ones only are for sale, and no
+//! valuables.
 //!
 //! Buying only fills the stash, and what the loadout takes, the player's draft of it included,
 //! is not for sale, so trading never changes the ship or the hold.
@@ -15,7 +16,7 @@ use bevy::{
     ui_widgets::Activate,
 };
 use kyper_net::protocol::ProfileRequest;
-use kyper_profile::{Profile, Stash, price, sell_price};
+use kyper_profile::{Profile, Stash, is_for_sale, price, sell_price};
 use kyper_sim::prelude::*;
 
 use super::loadout_draft::{LoadoutDraft, LoadoutDrafts};
@@ -121,7 +122,7 @@ fn sell_requests(
         carried: draft.carried.clone(),
         ..default()
     };
-    vec![ProfileRequest::SetLoadout(free_ship), sell]
+    vec![ProfileRequest::SetLoadout(Box::new(free_ship)), sell]
 }
 
 /// Sells all the shown player's stash can spare of a thing: what the ALL button and X or West
@@ -202,7 +203,8 @@ fn spawn_list_column(
             TradeKind::Sell => _ = rows.insert(StashThings::default()),
             TradeKind::Buy => {
                 rows.with_children(|rows| {
-                    for thing in catalog::things_by_kind_and_price() {
+                    let things = catalog::things_by_kind_and_price();
+                    for thing in things.into_iter().filter(|&thing| is_for_sale(thing)) {
                         spawn_row(rows, font, Trade { kind, thing });
                     }
                 });
@@ -400,6 +402,7 @@ fn stash_things(stash: &Stash, draft: &LoadoutDraft, focused: Option<Thing>) -> 
         | Thing::Item(_)
         | Thing::Weapon(_)
         | Thing::Module(_)
+        | Thing::Valuable(_)
         | Thing::Crystal(_) => None,
     });
     catalog::things_with_damaged(stash.damaged_parts().chain(last_one))

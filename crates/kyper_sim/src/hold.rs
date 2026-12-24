@@ -1,5 +1,5 @@
-//! What a ship carries (`docs/PLAN.md` §6.3): crystals, items, spare weapons and found
-//! modules in one [`Hold`], whose capacity is a weight that comes from the ship's modules. Everything in
+//! What a ship carries (`docs/PLAN.md` §6.3): crystals, items, spare weapons, found
+//! modules and valuables in one [`Hold`], whose capacity is a weight that comes from the ship's modules. Everything in
 //! it weighs something ([`HoldConfig`]), and its load adds to the ship's mass, so a full
 //! hold is slow to get going and to turn.
 //!
@@ -18,6 +18,7 @@ use crate::fitting::{Bow, Core, Engine, Jets, Module};
 use crate::item::ItemKind;
 use crate::loadout::{Gear, take_first};
 use crate::part_damage::{ConditionPercent, DamagedPart};
+use crate::valuable::Valuable;
 use crate::weapon::WeaponKind;
 
 pub(crate) fn plugin(app: &mut App) {
@@ -68,6 +69,8 @@ pub struct HoldConfig {
     pub basic_jets_grams: u32,
     pub strong_jets_grams: u32,
     pub vectored_jets_grams: u32,
+    pub relic_grams: u32,
+    pub data_core_grams: u32,
 }
 
 impl Default for HoldConfig {
@@ -102,6 +105,8 @@ impl Default for HoldConfig {
             basic_jets_grams: 6_400,
             strong_jets_grams: 12_800,
             vectored_jets_grams: 19_200,
+            relic_grams: 32_000,
+            data_core_grams: 12_800,
         }
     }
 }
@@ -130,6 +135,8 @@ impl HoldConfig {
             Thing::Module(module) | Thing::DamagedPart(DamagedPart { module, .. }) => {
                 self.module_grams(module)
             }
+            Thing::Valuable(Valuable::Relic) => self.relic_grams,
+            Thing::Valuable(Valuable::DataCore(_)) => self.data_core_grams,
             Thing::Crystal(_) => self.crystal_grams,
         }
     }
@@ -162,8 +169,8 @@ impl HoldConfig {
     }
 }
 
-/// One thing a hold carries and the stash keeps: an item, a weapon, a module or a unit of
-/// crystal.
+/// One thing a hold carries and the stash keeps: an item, a weapon, a module, a valuable or a
+/// unit of crystal.
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Thing {
     Item(ItemKind),
@@ -171,6 +178,7 @@ pub enum Thing {
     /// A whole one.
     Module(Module),
     DamagedPart(DamagedPart),
+    Valuable(Valuable),
     Crystal(CrystalKind),
 }
 
@@ -194,7 +202,7 @@ impl Thing {
         match self {
             Thing::Module(module) => Some((module, ConditionPercent::WHOLE)),
             Thing::DamagedPart(DamagedPart { module, condition }) => Some((module, condition)),
-            Thing::Item(_) | Thing::Weapon(_) | Thing::Crystal(_) => None,
+            Thing::Item(_) | Thing::Weapon(_) | Thing::Valuable(_) | Thing::Crystal(_) => None,
         }
     }
 }
@@ -235,6 +243,8 @@ pub struct Hold {
     modules: Vec<Module>,
     #[serde(default)]
     damaged_parts: Vec<DamagedPart>,
+    #[serde(default)]
+    valuables: Vec<Valuable>,
 }
 
 impl Hold {
@@ -317,6 +327,7 @@ impl Hold {
             weapons: self.weapons.clone(),
             modules: self.modules.clone(),
             damaged_parts: self.damaged_parts.clone(),
+            valuables: self.valuables.clone(),
             crystals: self.crystals,
         }
     }
@@ -390,6 +401,7 @@ impl Hold {
             Thing::Weapon(kind) => self.weapons.extend(repeat_n(kind, entries)),
             Thing::Module(module) => self.modules.extend(repeat_n(module, entries)),
             Thing::DamagedPart(part) => self.damaged_parts.extend(repeat_n(part, entries)),
+            Thing::Valuable(kind) => self.valuables.extend(repeat_n(kind, entries)),
             Thing::Crystal(kind) => self.crystals.add(Crystals::of(kind, count)),
         }
     }
@@ -431,6 +443,7 @@ impl Hold {
             Thing::Weapon(kind) => take_first(&mut self.weapons, &kind, count),
             Thing::Module(module) => take_first(&mut self.modules, &module, count),
             Thing::DamagedPart(part) => take_first(&mut self.damaged_parts, &part, count),
+            Thing::Valuable(kind) => take_first(&mut self.valuables, &kind, count),
             Thing::Crystal(kind) => self.crystals.take_of(kind, count).units(),
         }
     }

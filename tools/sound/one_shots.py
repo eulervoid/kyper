@@ -2,7 +2,8 @@
 # requires-python = ">=3.11"
 # dependencies = ["numpy"]
 # ///
-"""Synthesizes the one-shots in assets/sounds/kyper: the warp's and the docking arms'.
+"""Synthesizes the one-shots in assets/sounds/kyper: the warp's, the docking arms' and
+the discoveries'.
 
 Run with `uv run tools/sound/one_shots.py` from the repository's root; needs ffmpeg.
 """
@@ -104,6 +105,76 @@ def gas_hiss() -> np.ndarray:
     return body * np.clip(time / 0.012, 0, 1) * np.exp(-time / 0.24)
 
 
+def bell(pitch: float, length: float, decay: float) -> np.ndarray:
+    """A struck glass bar: a pure tone whose higher, inharmonic partials die out first."""
+    time = seconds(length)
+    partials = [(1.0, 1.0, 1.0), (2.003, 0.35, 0.7), (2.76, 0.3, 0.45), (5.4, 0.12, 0.2)]
+    tone = sum(
+        sweep(np.full_like(time, pitch * ratio)) * level * np.exp(-time / (decay * share))
+        for ratio, level, share in partials
+    )
+    return tone * np.clip(time / 0.004, 0, 1)
+
+
+def pad(pitches: list[float], length: float, rise: float) -> np.ndarray:
+    """A soft chord that swells for `rise` (s) and dies away, each voice slightly detuned."""
+    time = seconds(length)
+    voices = sum(
+        sweep(pitch * harmonic * detune * (1 + 0.002 * np.sin(2 * np.pi * 4.5 * time))) / harmonic**1.6
+        for pitch in pitches
+        for detune in (0.997, 1.003)
+        for harmonic in (1, 2, 3)
+    )
+    envelope = np.clip(time / rise, 0, 1) ** 1.5 * np.exp(-np.maximum(time - rise, 0) / 0.5)
+    return voices / len(pitches) * envelope
+
+
+def mix(length: float, parts: list[tuple[float, float, np.ndarray]]) -> np.ndarray:
+    """`parts`, each its start (s), its level and its sound, over each other."""
+    total = np.zeros(int(length * RATE))
+    for start, level, sound in parts:
+        at = int(start * RATE)
+        sound = sound[: len(total) - at]
+        total[at : at + len(sound)] += level * sound
+    return total
+
+
+# The discoveries are in D: each class adds notes and voices to the one below it.
+D4, A4, D5, E5, FIS5, A5, CIS6, D6, FIS6, A6 = (
+    293.66, 440.0, 587.33, 659.26, 739.99, 880.0, 1108.73, 1174.66, 1479.98, 1760.0,
+)
+
+
+def discovery_rare() -> np.ndarray:
+    """Two notes, a fifth up."""
+    notes = [(0.0, 0.8, bell(D5, 0.8, 0.22)), (0.11, 1.0, bell(A5, 0.9, 0.3))]
+    return echoes(mix(1.0, notes), 0.5, 0.15, 0.15)
+
+
+def discovery_exotic() -> np.ndarray:
+    """Four notes up a chord, over a pad that swells under them."""
+    run = [(index * 0.1, 0.8, bell(pitch, 1.1, 0.35)) for index, pitch in enumerate([D5, FIS5, A5])]
+    parts = run + [(0.32, 1.0, bell(CIS6, 1.3, 0.5)), (0.0, 0.5, pad([D4, A4], 1.7, 0.4))]
+    return echoes(mix(1.7, parts), 0.9, 0.25, 0.25)
+
+
+def discovery_legendary() -> np.ndarray:
+    """A low swell, a run up two octaves that lands on a full chord, and glitter after it."""
+    time = seconds(3.0)
+    run = [(0.15 + index * 0.075, 0.6, bell(pitch, 1.0, 0.3)) for index, pitch in enumerate([D5, E5, FIS5, A5, CIS6])]
+    landing = 0.55
+    chord = [(landing, 0.7, bell(pitch, 2.2, 0.9)) for pitch in (D5, A5, D6, FIS6)]
+    glitter = [
+        (landing + 0.25 + index * 0.09, 0.22 * 0.88**index, bell(random.choice([D6, FIS6, A6, A6 * 2]), 0.7, 0.2))
+        for index in range(14)
+    ]
+    swell = sweep(np.full_like(time, D4 / 4)) + 0.6 * sweep(np.full_like(time, D4 / 2))
+    swell *= np.clip(time / landing, 0, 1) ** 2 * np.exp(-np.maximum(time - landing, 0) / 0.6)
+    air = noise(3.0, 3000, 9000) * np.clip(time / landing, 0, 1) ** 3 * np.exp(-np.maximum(time - landing, 0) / 0.12)
+    under = [(0.0, 0.7, swell), (0.0, 0.25, air), (landing - 0.25, 0.9, pad([D4, A4, D5, FIS5], 2.6, 0.3))]
+    return echoes(mix(3.0, run + chord + glitter + under), 1.4, 0.4, 0.35)
+
+
 def save(name: str, sound: np.ndarray) -> None:
     # Fade the last bit out, and peak at -3 dB like the recordings.
     fade = np.clip(np.arange(len(sound))[::-1] / (0.02 * RATE), 0, 1)
@@ -118,5 +189,13 @@ def save(name: str, sound: np.ndarray) -> None:
     )
 
 
-for make in (warp_gather, warp_tear, arms_move, gas_hiss):
+for make in (
+    warp_gather,
+    warp_tear,
+    arms_move,
+    gas_hiss,
+    discovery_rare,
+    discovery_exotic,
+    discovery_legendary,
+):
     save(make.__name__, make())

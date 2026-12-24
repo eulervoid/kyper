@@ -67,6 +67,9 @@
 //! `emp_mine`, `flare`, `smoke`, `decoy`, `mining_rig`), and `KYPER_WEAPON=cannon` fits that
 //! weapon (`mining_laser`, `cannon`, `charge_cannon`, `grenade_launcher`).
 //!
+//! `KYPER_LOOT=relic|rare|exotic|legendary` puts a relic or a data core of that class into every
+//! hatch, to look at a discovery.
+//!
 //! `KYPER_SHIP_AT=<x>,<y>` puts the local ships there (m) once the match started, to look
 //! at a spot away from the spawn area (local matches only). The client logs where the fog
 //! clouds lie. `KYPER_DRIFTER=<x>,<y>,<vx>,<vy>` adds an unpiloted ship there that flies at
@@ -177,6 +180,7 @@ use kyper_sim::breakup::BREAKUP_TICKS;
 use kyper_sim::canister::canister_bundle;
 use kyper_sim::grappler::grappler_bundle;
 use kyper_sim::rig::spawn_rig;
+use kyper_sim::salvage::{DerelictLoot, Loot};
 use kyper_sim::transport::transport_bundle;
 use kyper_sim::{pickup::pickup_physics, prelude::*};
 
@@ -339,6 +343,7 @@ pub fn plugin(app: &mut App) {
     .add_systems(
         Update,
         (
+            fill_hatches.run_if(|| std::env::var_os("KYPER_LOOT").is_some()),
             set_rig_once.run_if(|| std::env::var_os("KYPER_RIG").is_some()),
             drop_guard_probe_once.run_if(|| std::env::var_os("KYPER_GUARD_PROBE_AT").is_some()),
             line_up_breakups.run_if(|| std::env::var_os("KYPER_BREAKUPS").is_some()),
@@ -881,7 +886,7 @@ fn buy_once_joined(
         loadout.carried.items.push(kind);
     }
     // The server takes requests in order: this one sees the items bought.
-    sender.send::<LobbyChannel>(ProfileRequest::SetLoadout(loadout));
+    sender.send::<LobbyChannel>(ProfileRequest::SetLoadout(Box::new(loadout)));
 }
 
 fn quickstart(
@@ -1161,6 +1166,23 @@ fn log_big_rocks(
             shape.area(),
             deposit.richness
         );
+    }
+}
+
+/// `KYPER_LOOT`, see the module docs.
+fn fill_hatches(mut loot: Query<&mut DerelictLoot, Added<DerelictLoot>>) {
+    let wanted = match std::env::var("KYPER_LOOT").unwrap_or_default().as_str() {
+        "relic" => Valuable::Relic,
+        "rare" => Valuable::DataCore(Rarity::Rare),
+        "exotic" => Valuable::DataCore(Rarity::Exotic),
+        "legendary" => Valuable::DataCore(Rarity::Legendary),
+        other => {
+            warn_once!("KYPER_LOOT: {other:?} is not relic, rare, exotic or legendary");
+            return;
+        }
+    };
+    for mut loot in &mut loot {
+        loot.0.fill(Loot::Valuable(wanted));
     }
 }
 
@@ -1614,7 +1636,7 @@ fn hold_buttons(
     }
 }
 
-/// Items, weapons and modules come from salvage; F6 drops them right away for testing (and a
+/// Items, weapons, modules and valuables come from salvage; F6 drops them right away for testing (and a
 /// canister, `KYPER_DROP` once as the match starts).
 fn drop_items(
     keys: Res<ButtonInput<KeyCode>>,
@@ -1660,7 +1682,11 @@ fn drop_items(
         let x = (index as f32 - (Module::ALL.len() - 1) as f32 / 2.0) * 1.2;
         (Pickup::Module(module), Vec2::new(x, 7.5))
     });
-    for (pickup, offset) in drops.into_iter().chain(modules) {
+    let valuables = Valuable::ALL.into_iter().enumerate().map(|(index, kind)| {
+        let x = (index as f32 - (Valuable::ALL.len() - 1) as f32 / 2.0) * 1.2;
+        (Pickup::Valuable(kind), Vec2::new(x, -3.0))
+    });
+    for (pickup, offset) in drops.into_iter().chain(modules).chain(valuables) {
         let position = ship.0 + offset;
         commands.spawn((
             Name::new("Pickup"),

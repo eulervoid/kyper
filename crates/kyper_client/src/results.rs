@@ -392,7 +392,9 @@ const SHIP_MODULES: &str = "SHIP MODULES";
 fn taken_in_name(thing: Thing) -> Cow<'static, str> {
     match thing {
         Thing::Module(_) | Thing::DamagedPart(_) => SHIP_MODULES.into(),
-        Thing::Item(_) | Thing::Weapon(_) | Thing::Crystal(_) => ui::thing_name(thing),
+        Thing::Item(_) | Thing::Weapon(_) | Thing::Valuable(_) | Thing::Crystal(_) => {
+            ui::thing_name(thing)
+        }
     }
 }
 

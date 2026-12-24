@@ -26,6 +26,7 @@ use crate::render::{
     CANNON_COLOR, CHARGE_CANNON_COLOR, GRENADE_LAUNCHER_COLOR, MINING_LASER_COLOR, crystal_color,
 };
 use crate::ship_model::CORE_GLOW_COLOR;
+use crate::ui::colors;
 
 mod caps;
 
@@ -113,6 +114,7 @@ impl Icon {
             Icon::Thing(Thing::Module(module) | Thing::DamagedPart(DamagedPart { module, .. })) => {
                 module_icon(sketch, module)
             }
+            Icon::Thing(Thing::Valuable(kind)) => valuable(sketch, kind),
             Icon::Thing(Thing::Crystal(_)) => crystal(sketch),
             Icon::NoItem => {
                 sketch.dash = Some(2.0);
@@ -882,6 +884,8 @@ pub fn accent_color(thing: Thing, livery: Color) -> Color {
         Thing::Module(Module::Engine(_) | Module::Jets(_)) => FLAME_COLOR,
         Thing::Module(Module::Bow(_) | Module::Frame | Module::CargoPod | Module::Stern) => livery,
         Thing::DamagedPart(_) => accent_color(thing.whole(), livery),
+        // They are of no use but for their class.
+        Thing::Valuable(_) => colors::rarity(thing.rarity()),
         Thing::Crystal(kind) => crystal_color(kind),
     }
 }
@@ -1050,6 +1054,50 @@ fn eye(sketch: &mut Sketch, signal: SignalIcon) {
     }
 }
 
+/// A relic: an orrery's rings, tilted into each other, round a globe. A data core: a hexagonal
+/// block with tracks from its corners to the die in its middle.
+fn valuable(sketch: &mut Sketch, kind: Valuable) {
+    let centre = (7.0, 7.0);
+    match kind {
+        Valuable::Relic => {
+            sketch.circle(centre, 5.8);
+            sketch.fill_circle(centre, 1.7);
+            sketch.ink = 0.7;
+            for tilt in [-PI / 4.0, PI / 4.0] {
+                sketch.polygon(&tilted_ring(centre, 5.8, 2.2, tilt));
+            }
+        }
+        Valuable::DataCore(_) => {
+            let hexagon = |radius: f32| -> Vec<Point> {
+                (0..6)
+                    .map(|corner| on_circle(centre, radius, corner as f32 * TAU / 6.0))
+                    .collect()
+            };
+            sketch.polygon(&hexagon(6.2));
+            sketch.fill_polygon(&hexagon(2.0));
+            sketch.ink = 0.7;
+            for corner in 0..6 {
+                let angle = corner as f32 * TAU / 6.0;
+                sketch.line(on_circle(centre, 3.0, angle), on_circle(centre, 5.0, angle));
+            }
+        }
+    }
+}
+
+/// A ring seen at a slant: an ellipse turned by `tilt` (radians, clockwise).
+fn tilted_ring(center: Point, long: f32, short: f32, tilt: f32) -> Vec<Point> {
+    (0..32)
+        .map(|step| {
+            let (sin, cos) = (step as f32 * TAU / 32.0).sin_cos();
+            let (x, y) = (long * cos, short * sin);
+            (
+                center.0 + x * tilt.cos() - y * tilt.sin(),
+                center.1 + x * tilt.sin() + y * tilt.cos(),
+            )
+        })
+        .collect()
+}
+
 /// A cut gem: its crown and pavilion, with the facets' edges fainter.
 fn crystal(sketch: &mut Sketch) {
     let (left, right, girdle, top, tip) = (1.5, 12.5, 5.0, 2.0, 12.5);
@@ -1121,6 +1169,8 @@ mod tests {
                 Icon::Hull,
                 Icon::Banked,
                 Icon::Thing(Thing::Crystal(CrystalKind::Common)),
+                Icon::Thing(Thing::Valuable(Valuable::Relic)),
+                Icon::Thing(Thing::Valuable(Valuable::DataCore(Rarity::Rare))),
             ],
             WeaponKind::ALL
                 .map(|kind| Icon::Thing(Thing::Weapon(kind)))

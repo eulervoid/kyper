@@ -289,7 +289,8 @@ fn choose_loot(
                     Pickup::Item(_)
                     | Pickup::Weapon(_)
                     | Pickup::Module(_)
-                    | Pickup::DamagedPart(_) => None,
+                    | Pickup::DamagedPart(_)
+                    | Pickup::Valuable(_) => None,
                 }),
         )
         .collect();

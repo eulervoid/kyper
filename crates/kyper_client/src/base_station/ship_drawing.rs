@@ -780,7 +780,10 @@ mod tests {
                     Some(Thing::Module(Module::Jets(_))) => continue,
                     Some(Thing::Module(module)) => module,
                     Some(Thing::DamagedPart(part)) => part.module,
-                    Some(Thing::Crystal(_) | Thing::Item(_) | Thing::Weapon(_)) | None => continue,
+                    Some(
+                        Thing::Crystal(_) | Thing::Item(_) | Thing::Weapon(_) | Thing::Valuable(_),
+                    )
+                    | None => continue,
                 };
                 let on_it = |placed: &&PlacedModule| {
                     placed.module == module && placed.centre.distance(drawn.area.center()) < 1e-3

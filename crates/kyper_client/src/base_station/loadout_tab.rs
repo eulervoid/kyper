@@ -358,6 +358,7 @@ impl LoadoutView<'_, '_> {
                     Thing::Weapon(_) => (pick_slot, take_in),
                     Thing::Module(_) => (pick_slot, None),
                     Thing::DamagedPart(part) => (pick_slot, affordable(part).then_some("REPAIR")),
+                    Thing::Valuable(_) => (None, None),
                 }
             }
         };
@@ -379,9 +380,13 @@ fn slot_hints(slot: ShipSlot, picked: Picked, draft: &LoadoutDraft) -> Vec<KeyHi
         Picked::Slot(picked) if picked == slot => "CANCEL",
         Picked::Nothing | Picked::Slot(_) => match draft.thing_in(slot) {
             Some(Thing::DamagedPart(_)) => "REPAIR/CHANGE",
-            Some(Thing::Crystal(_) | Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_)) => {
-                "CHANGE"
-            }
+            Some(
+                Thing::Crystal(_)
+                | Thing::Item(_)
+                | Thing::Weapon(_)
+                | Thing::Module(_)
+                | Thing::Valuable(_),
+            ) => "CHANGE",
             None => "FILL",
         },
     };
@@ -591,7 +596,8 @@ fn move_focus(
     }
 }
 
-/// What the stash lists: all it has to spare, or what fits the picked slot.
+/// What the stash lists: all it has to spare but valuables, which are only there to be sold, or
+/// what fits the picked slot.
 fn stash_content(
     draft: &LoadoutDraft,
     picked: Picked,
@@ -600,6 +606,7 @@ fn stash_content(
 ) -> StashContent {
     let things = catalog::things_with_damaged(damaged)
         .into_iter()
+        .filter(|thing| !matches!(thing, Thing::Valuable(_)))
         .map(|thing| (StashRow::Thing(thing), spare(thing)))
         .filter(|&(_, count)| count > 0);
     match picked {
@@ -634,7 +641,9 @@ fn stash_content(
             match rows.is_empty() {
                 true => StashContent {
                     rows: vec![(StashRow::Trade, 0)],
-                    message: Some("NOTHING LEFT IN YOUR STASH. BUY THINGS ON THE TRADE TAB."),
+                    message: Some(
+                        "NOTHING LEFT IN YOUR STASH TO TAKE. BUY THINGS ON THE TRADE TAB.",
+                    ),
                 },
                 false => StashContent {
                     rows,
@@ -714,9 +723,11 @@ fn spawn_stash_row(parent: &mut ChildSpawnerCommands, font: &UiFont, row: StashR
                     Thing::DamagedPart(_) => {
                         _ = cells.spawn(font.text(format!("×{count}"), TEXT_SIZE, colors::TEXT));
                     }
-                    Thing::Crystal(_) | Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_) => {
-                        _ = cells.spawn(count_cell(font, count))
-                    }
+                    Thing::Crystal(_)
+                    | Thing::Item(_)
+                    | Thing::Weapon(_)
+                    | Thing::Module(_)
+                    | Thing::Valuable(_) => _ = cells.spawn(count_cell(font, count)),
                 }
                 match thing {
                     Thing::Crystal(_) | Thing::Item(_) | Thing::Weapon(_) => {
@@ -730,8 +741,8 @@ fn spawn_stash_row(parent: &mut ChildSpawnerCommands, font: &UiFont, row: StashR
                             ))
                             .observe(repair_on_click);
                     }
-                    // They only go on the ship.
-                    Thing::Module(_) => {
+                    // They only go on the ship, or only to the trader.
+                    Thing::Module(_) | Thing::Valuable(_) => {
                         cells.spawn(Node {
                             width: px(ARROW_WIDTH),
                             height: px(ICON_SIZE),
@@ -1128,6 +1139,7 @@ impl LoadoutEditor<'_, '_> {
                 Thing::Weapon(_) | Thing::Module(_) | Thing::DamagedPart(_) => {
                     self.pick_thing(thing, clicked)
                 }
+                Thing::Valuable(_) => {}
             },
             (
                 Picked::Nothing | Picked::Thing(_),
@@ -1265,7 +1277,11 @@ fn act_on_quick_move(
     if let Ok(&StashRow::Thing(thing)) = stash_rows.get(quick_move.entity) {
         match thing {
             Thing::DamagedPart(part) => editor.repair_spare(part),
-            Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_) | Thing::Crystal(_) => {
+            Thing::Item(_)
+            | Thing::Weapon(_)
+            | Thing::Module(_)
+            | Thing::Valuable(_)
+            | Thing::Crystal(_) => {
                 editor.take_in(thing);
             }
         }

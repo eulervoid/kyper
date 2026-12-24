@@ -90,6 +90,8 @@ pub enum Model {
     RepairKit,
     Flare,
     Smoke,
+    Relic,
+    DataCore,
     /// In flight too.
     Rocket,
 }
@@ -118,7 +120,7 @@ pub const DOCKING_UPPER_ARM_LENGTH: f32 = 2.0;
 pub const DOCKING_FOREARM_LENGTH: f32 = 1.9;
 
 impl Model {
-    const ALL: [Model; 34] = [
+    const ALL: [Model; 36] = [
         Model::MiningLaserTurret,
         Model::CannonTurret,
         Model::ChargeCannonTurret,
@@ -152,6 +154,8 @@ impl Model {
         Model::RepairKit,
         Model::Flare,
         Model::Smoke,
+        Model::Relic,
+        Model::DataCore,
         Model::Rocket,
     ];
 
@@ -190,6 +194,8 @@ impl Model {
             Model::RepairKit => "item_repair_kit.glb",
             Model::Flare => "item_flare.glb",
             Model::Smoke => "item_smoke.glb",
+            Model::Relic => "item_relic.glb",
+            Model::DataCore => "item_data_core.glb",
             Model::Rocket => "item_rocket.glb",
         }
     }
@@ -229,6 +235,8 @@ impl Model {
             | Model::RepairKit
             | Model::Flare
             | Model::Smoke
+            | Model::Relic
+            | Model::DataCore
             | Model::Rocket => SightFog::Fogged,
         }
     }
@@ -302,6 +310,8 @@ impl Model {
                 | Model::RepairKit
                 | Model::Flare
                 | Model::Smoke
+                | Model::Relic
+                | Model::DataCore
                 | Model::Rocket,
                 Lamp::NavRed | Lamp::NavGreen,
             ) => flash(1.0, 0.2, 0.0, 5.0),
@@ -1402,6 +1412,8 @@ mod tests {
                     | Model::RepairKit
                     | Model::Flare
                     | Model::Smoke
+                    | Model::Relic
+                    | Model::DataCore
                     | Model::Rocket
             );
             assert_eq!(load(model).team_paint.is_some(), painted, "{model:?}");

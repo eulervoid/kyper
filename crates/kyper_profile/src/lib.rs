@@ -20,13 +20,15 @@ use kyper_sim::item::ItemKind;
 use kyper_sim::loadout::{Gear, Haul, Loadout, LoadoutFitting};
 use kyper_sim::match_loop::ShipResult;
 use kyper_sim::part_damage::{ConditionPercent, DamagedPart};
+use kyper_sim::rarity::Rarity;
 use kyper_sim::ship_color::ShipColor;
 use kyper_sim::ship_stats::ModuleConfig;
+use kyper_sim::valuable::Valuable;
 use kyper_sim::weapon::WeaponKind;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-/// What a thing costs at the base station; a damaged part, which nobody sells, what a new one
-/// does without the repair.
+/// What a thing costs at the base station, if that sells it ([`is_for_sale`]); a damaged part
+/// what a new one does without the repair.
 pub fn price(thing: Thing) -> u64 {
     match thing {
         Thing::Item(ItemKind::ShieldCharge) => 50,
@@ -46,10 +48,32 @@ pub fn price(thing: Thing) -> u64 {
         Thing::Weapon(WeaponKind::GrenadeLauncher) => 225,
         Thing::Weapon(WeaponKind::ChargeCannon) => 300,
         Thing::Module(module) => module_price(module),
-        // No trader sells them ([`Stash::buy`]): what it takes to have one like it.
+        // What it takes to have one like it.
         Thing::DamagedPart(part) => module_price(part.module) - repair_cost(part),
+        Thing::Valuable(kind) => valuable_price(kind),
         // So that they sell for their credits.
         Thing::Crystal(kind) => 2 * u64::from(kind.credits()),
+    }
+}
+
+/// Twice what they sell for: a relic is all about its credits, while a data core is worth more
+/// to who can decode it than to the trader.
+fn valuable_price(kind: Valuable) -> u64 {
+    match kind {
+        Valuable::Relic => 1000,
+        // There is none; it would hold what everybody knows.
+        Valuable::DataCore(Rarity::Common) => 0,
+        Valuable::DataCore(Rarity::Rare) => 300,
+        Valuable::DataCore(Rarity::Exotic) => 700,
+        Valuable::DataCore(Rarity::Legendary) => 1500,
+    }
+}
+
+/// Whether the trader has it: whole parts only, and no valuables, which have to be found.
+pub fn is_for_sale(thing: Thing) -> bool {
+    match thing {
+        Thing::DamagedPart(_) | Thing::Valuable(_) => false,
+        Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_) | Thing::Crystal(_) => true,
     }
 }
 
@@ -61,9 +85,11 @@ pub fn sell_price(thing: Thing) -> u64 {
             let whole = sell_price(Thing::Module(part.module));
             whole * u64::from(part.condition.percent()) / 100
         }
-        Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_) | Thing::Crystal(_) => {
-            price(thing) / 2
-        }
+        Thing::Item(_)
+        | Thing::Weapon(_)
+        | Thing::Module(_)
+        | Thing::Valuable(_)
+        | Thing::Crystal(_) => price(thing) / 2,
     }
 }
 
@@ -211,7 +237,7 @@ pub struct Profile {
     pub ship_color: ShipColor,
 }
 
-/// What a player keeps between raids: credits, items, weapons, modules and crystals. The free ship's parts and
+/// What a player keeps between raids: credits, items, weapons, modules, valuables and crystals. The free ship's parts and
 /// its cannon are always there and never stashed.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stash {
@@ -223,6 +249,8 @@ pub struct Stash {
     modules: BTreeMap<Module, u32>,
     #[serde(default)]
     damaged_parts: BTreeMap<DamagedPart, u32>,
+    #[serde(default)]
+    valuables: BTreeMap<Valuable, u32>,
     #[serde(default)]
     crystals: BTreeMap<CrystalKind, u32>,
 }
@@ -265,6 +293,7 @@ impl Stash {
             Thing::Weapon(kind) => self.weapon_count(kind),
             Thing::Module(module) => self.module_count(module),
             Thing::DamagedPart(part) => self.damaged_parts.get(&part).copied().unwrap_or(0),
+            Thing::Valuable(kind) => self.valuables.get(&kind).copied().unwrap_or(0),
             Thing::Crystal(kind) => self.crystal_count(kind),
         }
     }
@@ -282,6 +311,7 @@ impl Stash {
             + sum(&self.weapons, Thing::Weapon)
             + sum(&self.modules, Thing::Module)
             + sum(&self.damaged_parts, Thing::DamagedPart)
+            + sum(&self.valuables, Thing::Valuable)
             + sum(&self.crystals, Thing::Crystal)
     }
 
@@ -345,6 +375,7 @@ impl Stash {
             Thing::Weapon(kind) => self.weapons.entry(kind).or_default(),
             Thing::Module(module) => self.modules.entry(module).or_default(),
             Thing::DamagedPart(part) => self.damaged_parts.entry(part).or_default(),
+            Thing::Valuable(kind) => self.valuables.entry(kind).or_default(),
             Thing::Crystal(kind) => self.crystals.entry(kind).or_default(),
         };
         *held += count;
@@ -369,6 +400,7 @@ impl Stash {
             Thing::Weapon(kind) => take_up_to(&mut self.weapons, kind, count),
             Thing::Module(module) => take_up_to(&mut self.modules, module, count),
             Thing::DamagedPart(part) => take_up_to(&mut self.damaged_parts, part, count),
+            Thing::Valuable(kind) => take_up_to(&mut self.valuables, kind, count),
             Thing::Crystal(kind) => take_up_to(&mut self.crystals, kind, count),
         }
     }
@@ -378,12 +410,11 @@ impl Stash {
         self.put(&haul.extracted);
     }
 
-    /// Buys one `thing` for its [`price`]; returns whether it is for sale and the credits were
-    /// enough. Traders sell whole parts only.
+    /// Buys one `thing` for its [`price`]; returns whether it is for sale ([`is_for_sale`]) and
+    /// the credits were enough.
     pub fn buy(&mut self, thing: Thing) -> bool {
-        match thing {
-            Thing::DamagedPart(_) => return false,
-            Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_) | Thing::Crystal(_) => {}
+        if !is_for_sale(thing) {
+            return false;
         }
         let Some(credits) = self.credits.checked_sub(price(thing)) else {
             return false;
@@ -939,7 +970,7 @@ mod tests {
         }
     }
 
-    /// Among crystals, items, weapons and modules, each on its own.
+    /// Among crystals, items, weapons, modules and valuables, each on its own.
     #[test]
     fn rarer_things_cost_no_less() {
         let groups = [
@@ -947,6 +978,7 @@ mod tests {
             ItemKind::ALL.map(Thing::Item).to_vec(),
             WeaponKind::ALL.map(Thing::Weapon).to_vec(),
             Module::ALL.map(Thing::Module).to_vec(),
+            Valuable::ALL.map(Thing::Valuable).to_vec(),
         ];
         for mut things in groups {
             things.sort_by_key(|&thing| (price(thing), thing.rarity()));
@@ -954,6 +986,28 @@ mod tests {
                 things.is_sorted_by_key(|thing| thing.rarity()),
                 "{things:?}"
             );
+        }
+    }
+
+    #[test]
+    fn valuables_are_banked_and_sold_but_never_bought() {
+        for kind in Valuable::ALL {
+            let thing = Thing::Valuable(kind);
+            let mut extracted = Gear::default();
+            extracted.push(thing);
+            let mut profile = Profile::default();
+            profile.stash.credits = 100_000;
+            assert!(!profile.stash.buy(thing));
+
+            profile.stash.bank(&Haul {
+                extracted,
+                ..Haul::default()
+            });
+            let text = ron::to_string(&profile).unwrap();
+            let mut profile: Profile = ron::from_str(&text).unwrap();
+            assert_eq!(profile.stash.worth(), sell_price(thing));
+            assert_eq!(profile.sell(thing, 1), 1);
+            assert_eq!(profile.stash.credits(), 100_000 + sell_price(thing));
         }
     }
 

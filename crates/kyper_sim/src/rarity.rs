@@ -1,15 +1,21 @@
 //! How rare the things are that a ship can carry (`docs/PLAN.md` §12.2). The class follows from
 //! the kind of thing alone: there are no random stats, so the stash goes on counting by kind.
 
+use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
+
 use crate::crystal::CrystalKind;
 use crate::fitting::{Bow, Core, Engine, Jets, Module};
 use crate::hold::Thing;
 use crate::item::ItemKind;
 use crate::part_damage::DamagedPart;
+use crate::valuable::Valuable;
 use crate::weapon::WeaponKind;
 
 /// From the most common up.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Reflect, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 pub enum Rarity {
     Common,
     Rare,
@@ -27,6 +33,8 @@ impl Thing {
             Thing::Module(module) | Thing::DamagedPart(DamagedPart { module, .. }) => {
                 module_rarity(module)
             }
+            Thing::Valuable(Valuable::Relic) => Rarity::Exotic,
+            Thing::Valuable(Valuable::DataCore(rarity)) => rarity,
             Thing::Crystal(kind) => crystal_rarity(kind),
         }
     }
@@ -86,7 +94,7 @@ fn crystal_rarity(kind: CrystalKind) -> Rarity {
 mod tests {
     use super::*;
     use crate::part_damage::ConditionPercent;
-    use crate::salvage::{Loot, SalvageConfig};
+    use crate::salvage::SalvageConfig;
 
     #[test]
     fn a_damaged_part_is_as_rare_as_a_whole_one() {
@@ -103,16 +111,8 @@ mod tests {
     fn wrecks_hold_rarer_classes_less_often() {
         let mut shares = [0.0; 4];
         for (weight, loot) in SalvageConfig::default().wreck_loot.odds(1) {
-            let thing = match loot {
-                Loot::Crystals { kind, .. } => Some(Thing::Crystal(kind)),
-                Loot::Nothing
-                | Loot::Item(_)
-                | Loot::Weapon(_)
-                | Loot::Module(_)
-                | Loot::DamagedPart(_) => loot.thing(),
-            };
-            if let Some(thing) = thing {
-                shares[thing.rarity() as usize] += weight;
+            if let Some(rarity) = loot.rarity() {
+                shares[rarity as usize] += weight;
             }
         }
         assert!(shares.is_sorted_by(|more, less| more > less), "{shares:?}");

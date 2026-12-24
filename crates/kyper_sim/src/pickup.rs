@@ -23,6 +23,7 @@ use crate::match_loop::MatchState;
 use crate::part_damage::{DamagedPart, PartConditions};
 use crate::rng::SimRng;
 use crate::ship::{Ship, ShipInactive};
+use crate::valuable::Valuable;
 use crate::weapon::{WeaponKind, Weapons};
 use crate::{SimSet, is_authoritative};
 
@@ -76,6 +77,7 @@ pub enum Pickup {
     /// A whole one.
     Module(Module),
     DamagedPart(DamagedPart),
+    Valuable(Valuable),
 }
 
 /// Whether a pickup is still there for anyone. The authoritative instance despawns a stowed
@@ -98,6 +100,7 @@ impl From<Thing> for Pickup {
             Thing::Weapon(kind) => Pickup::Weapon(kind),
             Thing::Module(module) => Pickup::Module(module),
             Thing::DamagedPart(part) => Pickup::DamagedPart(part),
+            Thing::Valuable(kind) => Pickup::Valuable(kind),
             Thing::Crystal(kind) => Pickup::Crystals { kind, units: 1 },
         }
     }
@@ -113,6 +116,7 @@ impl Pickup {
             Pickup::Weapon(kind) => Some(Thing::Weapon(kind)),
             Pickup::Module(module) => Some(Thing::Module(module)),
             Pickup::DamagedPart(part) => Some(Thing::DamagedPart(part)),
+            Pickup::Valuable(kind) => Some(Thing::Valuable(kind)),
         }
     }
 
@@ -124,6 +128,7 @@ impl Pickup {
             Pickup::Weapon(kind) => hold.fits(Thing::Weapon(kind), config),
             Pickup::Module(module) => hold.fits(Thing::Module(module), config),
             Pickup::DamagedPart(part) => hold.fits(Thing::DamagedPart(part), config),
+            Pickup::Valuable(kind) => hold.fits(Thing::Valuable(kind), config),
         }
     }
 }
@@ -184,6 +189,7 @@ pub(crate) fn spawn_pickup(
         Pickup::Weapon(_) => "Weapon",
         Pickup::Module(_) => "Module",
         Pickup::DamagedPart(_) => "Damaged part",
+        Pickup::Valuable(_) => "Valuable",
     };
     commands.spawn((
         Name::new(name),
@@ -278,7 +284,8 @@ pub(crate) fn pull_crystals(
             | Pickup::Item(_)
             | Pickup::Weapon(_)
             | Pickup::Module(_)
-            | Pickup::DamagedPart(_) => {
+            | Pickup::DamagedPart(_)
+            | Pickup::Valuable(_) => {
                 continue;
             }
         }

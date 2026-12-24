@@ -1,4 +1,4 @@
-//! What the base station lists: every crystal, item, weapon and module, with a description of what
+//! What the base station lists: every crystal, item, weapon, module and valuable, with a description of what
 //! it does and how it is used ([`description`], [`usage`]), and the order to find them in
 //! ([`things_by_kind_and_price`]). Their icons are the HUD's
 //! (`crate::icons`).
@@ -25,6 +25,7 @@ enum ThingKind {
     Hull,
     Engine,
     Jets,
+    Valuable,
 }
 
 impl ThingKind {
@@ -38,21 +39,24 @@ impl ThingKind {
             Thing::Module(Module::Frame | Module::CargoPod | Module::Stern) => ThingKind::Hull,
             Thing::Module(Module::Engine(_)) => ThingKind::Engine,
             Thing::Module(Module::Jets(_)) => ThingKind::Jets,
+            Thing::Valuable(_) => ThingKind::Valuable,
             Thing::DamagedPart(_) => ThingKind::of(thing.whole()),
         }
     }
 }
 
-/// Every crystal, item, weapon and module: by kind, and the cheapest of a kind first.
+/// Every crystal, item, weapon, module and valuable: by kind, and the cheapest of a kind first.
 pub(super) fn things_by_kind_and_price() -> Vec<Thing> {
     let crystals = CrystalKind::BY_WORTH.into_iter().map(Thing::Crystal);
     let items = ItemKind::ALL.into_iter().map(Thing::Item);
     let weapons = WeaponKind::ALL.into_iter().map(Thing::Weapon);
     let modules = Module::ALL.into_iter().map(Thing::Module);
+    let valuables = Valuable::ALL.into_iter().map(Thing::Valuable);
     let mut things: Vec<Thing> = crystals
         .chain(items)
         .chain(weapons)
         .chain(modules)
+        .chain(valuables)
         .collect();
     things.sort_by_key(|&thing| (ThingKind::of(thing), price(thing)));
     things
@@ -182,6 +186,12 @@ pub(super) fn description(
         Thing::Module(Module::Jets(Jets::Vectored)) => {
             "JETS ON GIMBALS: THEY PUSH FORWARDS AND BACKWARDS TOO, NOT JUST SIDEWAYS."
         }
+        Thing::Valuable(Valuable::Relic) => {
+            "AN ORRERY FROM WHEN SHIPS STILL HAD CREWS. COLLECTORS PAY A LOT FOR IT."
+        }
+        Thing::Valuable(Valuable::DataCore(_)) => {
+            "A FREIGHTER'S MEMORY, STILL LOCKED. THE TRADER TAKES IT AS IT IS."
+        }
     };
     text.into()
 }
@@ -275,6 +285,7 @@ pub(super) fn usage(
             buttons.swap_weapon,
             " SWAPS IN THE NEXT SPARE."
         ],
+        Thing::Valuable(_) => prompt!["OF NO USE IN A MATCH. BRING IT OUT AND SELL IT."],
         Thing::DamagedPart(part) => prompt![format!(
             "{}% LEFT: IT DOES LESS AND BREAKS SOONER UNTIL IT IS REPAIRED. LOST WITH THE SHIP.",
             part.condition.percent()
@@ -300,7 +311,8 @@ mod tests {
         let count = CrystalKind::BY_WORTH.len()
             + ItemKind::ALL.len()
             + WeaponKind::ALL.len()
-            + Module::ALL.len();
+            + Module::ALL.len()
+            + Valuable::ALL.len();
         assert_eq!(things.len(), count);
         for pair in things.windows(2) {
             let [before, after] =

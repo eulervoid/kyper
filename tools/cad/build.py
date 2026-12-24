@@ -59,6 +59,8 @@ MODELS = {
     "item_shield_charge": items.shield_charge,
     "item_repair_kit": items.repair_kit,
     "item_flare": items.flare,
+    "item_relic": items.relic,
+    "item_data_core": items.data_core,
     "item_smoke": items.smoke,
     "item_rocket": items.rocket,
     # The ship's modules.

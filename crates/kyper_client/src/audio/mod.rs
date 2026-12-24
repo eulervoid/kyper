@@ -44,7 +44,9 @@ use lightyear::prelude::ConfirmedHistory;
 
 use crate::{
     GameState, LocalShip,
+    camera::PlayerView,
     confirmed::confirmed_state,
+    discovery::{HatchDiscovered, detect_discoveries},
     docking::{DockingStep, DockingStepped},
     hit::{DamageLayer, ShotLanded, UnseenBoltDamage, detect_landed_shots},
     ram::RamHit,
@@ -61,7 +63,10 @@ const FULL_VOLUME_DISTANCE: f32 = 4.0;
 pub fn plugin(app: &mut App) {
     app.add_plugins(SeedlingPlugins)
         .register_node::<ThrusterNode>()
-        .add_systems(Startup, (spawn_pools, load_sound_files))
+        .add_systems(
+            Startup,
+            (spawn_pools, load_sound_files, load_discovery_sounds),
+        )
         .add_systems(
             Update,
             synthesize_samples
@@ -86,7 +91,7 @@ pub fn plugin(app: &mut App) {
                         .run_if(in_state(MatchState::Running))
                         .run_if(any_with_component::<LocalShip>),
                 ),
-                play_mine_arming,
+                (play_mine_arming, play_discoveries.after(detect_discoveries)),
                 play_scavenger_spotting,
                 play_track_chirps,
                 (
@@ -452,7 +457,16 @@ struct LoopPool;
 #[derive(PoolLabel, Debug, Clone, PartialEq, Eq, Hash)]
 struct OneShotPool;
 
+/// The discovery sounds, which aren't in the world: each is for one player's ears.
+#[derive(PoolLabel, Debug, Clone, PartialEq, Eq, Hash)]
+struct DiscoveryPool;
+
 fn spawn_pools(mut commands: Commands) {
+    commands.spawn((
+        SamplerPool(DiscoveryPool),
+        PoolSize(2..=4),
+        sample_effects![VolumePanNode::default()],
+    ));
     commands.spawn((
         SamplerPool(LoopPool),
         PoolSize(16..=64),
@@ -510,6 +524,71 @@ fn load_sound_files(assets: Res<AssetServer>, mut commands: Commands) {
             .collect()
     });
     commands.insert_resource(SoundFiles(files.into()));
+}
+
+/// The sounds of finding something in a hatch, richer the rarer it is: made by
+/// `tools/sound/one_shots.py`.
+#[derive(Resource)]
+struct DiscoverySounds {
+    rare: Handle<AudioSample>,
+    exotic: Handle<AudioSample>,
+    legendary: Handle<AudioSample>,
+}
+
+fn load_discovery_sounds(assets: Res<AssetServer>, mut commands: Commands) {
+    let load = |class: &str| assets.load(format!("sounds/kyper/discovery_{class}_000.ogg"));
+    commands.insert_resource(DiscoverySounds {
+        rare: load("rare"),
+        exotic: load("exotic"),
+        legendary: load("legendary"),
+    });
+}
+
+const DISCOVERY_VOLUME: f32 = 0.45;
+/// How far to its player's side of a split screen a discovery sounds (0..1), so that the two
+/// can tell whose it is.
+const DISCOVERY_PAN: f32 = 0.6;
+
+/// Plays what a local player discovered, for them: as loud wherever their ship flies meanwhile.
+/// Silent without an audio output.
+fn play_discoveries(
+    mut discoveries: MessageReader<HatchDiscovered>,
+    sounds: Res<DiscoverySounds>,
+    output: Option<Res<SampleRate>>,
+    views: Query<&PlayerView>,
+    mut commands: Commands,
+) {
+    if output.is_none() {
+        discoveries.clear();
+        return;
+    }
+    for discovered in discoveries.read() {
+        let sample = match discovered.class {
+            // Never told.
+            Rarity::Common => continue,
+            Rarity::Rare => &sounds.rare,
+            Rarity::Exotic => &sounds.exotic,
+            Rarity::Legendary => &sounds.legendary,
+        };
+        let Some(view) = views.iter().find(|view| view.ship == discovered.ship) else {
+            continue;
+        };
+        let pan = match (views.iter().len(), view.index) {
+            (..=1, _) => 0.0,
+            (_, 0) => -DISCOVERY_PAN,
+            (..) => DISCOVERY_PAN,
+        };
+        commands.spawn((
+            Name::new("Discovery sound"),
+            DiscoveryPool,
+            SamplePlayer::new(sample.clone()),
+            sample_effects![VolumePanNode {
+                volume: Volume::Linear(DISCOVERY_VOLUME),
+                pan,
+                ..default()
+            }],
+        ));
+    }
 }
 
 /// The ears of a local ship. A separate entity, so it doesn't turn with the hull: left

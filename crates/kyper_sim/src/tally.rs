@@ -1,13 +1,13 @@
 //! What each ship did in its match, for the results ([`crate::match_loop::ShipResult`]):
-//! the ships it destroyed, the crystals it drilled and who destroyed it last.
+//! the ships it destroyed, the substances it drilled and who destroyed it last.
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::crystal::Crystals;
 use crate::guards::GuardShip;
 use crate::health::Destroyed;
 use crate::ship::Ship;
+use crate::substance::Substances;
 use crate::transport::{Transport, TransportState};
 use crate::{SimSet, is_authoritative};
 
@@ -17,8 +17,8 @@ pub struct Tally {
     /// Other ships it destroyed (players, AI and Guards), shooting down their transport
     /// with them aboard included.
     pub kills: u32,
-    /// Crystals its drill took out of rocks, banked or not.
-    pub drilled: Crystals,
+    /// Substances its drill took out of rocks, banked or not.
+    pub drilled: Substances,
     /// Who destroyed it the last time it was; `None` if nothing has, or it was its own
     /// doing or the arena's (a rock, a mine).
     pub destroyed_by: Option<Killer>,

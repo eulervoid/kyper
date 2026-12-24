@@ -15,7 +15,6 @@ mod cargo_scan;
 mod child_server;
 mod confirmed;
 mod controls_screen;
-mod crystals;
 mod debug;
 mod depot;
 mod device_takeover;
@@ -70,6 +69,7 @@ mod ship_model;
 mod shot;
 mod smoke;
 mod starfield;
+mod substances;
 mod synthesizer;
 mod thruster;
 mod tracking;
@@ -171,7 +171,7 @@ fn main() -> AppExit {
                 rock_dust::plugin,
             ),
             fog::plugin,
-            crystals::plugin,
+            substances::plugin,
             (shield::plugin, item_effects::plugin, warp::plugin),
             debug::plugin,
             hud::plugin,

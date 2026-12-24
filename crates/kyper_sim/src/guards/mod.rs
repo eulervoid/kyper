@@ -20,7 +20,6 @@ use rand::{RngExt, seq::IndexedRandom};
 use serde::{Deserialize, Serialize};
 
 use crate::arena::{ArenaConfig, ArenaPart, EdgePoint};
-use crate::crystal::{CrystalKind, Crystals};
 use crate::extraction_zone::{ExtractionZone, clear_of_zones};
 use crate::health::{Destroyed, Health, Shield};
 use crate::hold::Hold;
@@ -32,6 +31,7 @@ use crate::part_damage::PartConditions;
 use crate::rarity::Rarity;
 use crate::rng::SimRng;
 use crate::ship::{Ship, ShipConfig, ShipInactive, spawn_ship};
+use crate::substance::{SubstanceKind, Substances};
 use crate::valuable::Valuable;
 use crate::{SimSet, SimTick, TICK_HZ, is_authoritative};
 
@@ -82,9 +82,9 @@ pub struct GuardConfig {
     /// A GuardShip's shield and the strength of its parts, as a share of a ship's.
     pub toughness: f32,
     /// What a GuardShip carries, to be left as any ship's hold is ([`crate::ship_end`]): a few
-    /// common crystals, a little scrap, and now and then an item. A data core goes by the
+    /// Brack, a little scrap, and now and then an item. A data core goes by the
     /// stage ([`GuardStageConfig::data_core`]).
-    pub drop_crystals: u32,
+    pub drop_substances: u32,
     pub drop_scrap: u32,
     pub drop_item_chance: f32,
     pub drop_items: Vec<ItemKind>,
@@ -182,7 +182,7 @@ impl Default for GuardConfig {
             edge_inset: 8.0,
             warp_in_speed: 6.0,
             toughness: 0.5,
-            drop_crystals: 3,
+            drop_substances: 3,
             drop_scrap: 2,
             drop_item_chance: 0.25,
             drop_items: vec![ItemKind::RepairKit, ItemKind::ShieldCharge, ItemKind::Smoke],
@@ -569,7 +569,7 @@ pub fn spawn_guard_ship(
     inward: Dir2,
 ) -> Entity {
     let ship = spawn_ship(commands, ship_config, position);
-    let crystals = Crystals::of(CrystalKind::Common, config.drop_crystals);
+    let substances = Substances::of(SubstanceKind::Brack, config.drop_substances);
     let mut gear = Gear {
         materials: Materials::of(MaterialKind::Scrap, config.drop_scrap),
         valuables: stage.data_core.roll(rng).into_iter().collect(),
@@ -585,7 +585,7 @@ pub fn spawn_guard_ship(
         .entity(ship)
         .entry::<Hold>()
         .and_modify(move |mut hold| {
-            hold.set_crystals(crystals);
+            hold.set_substances(substances);
             hold.put_gear(&gear);
         });
     let toughness = config.toughness;

@@ -6,7 +6,7 @@
 //! - A wreck is large and very heavy (a ship can only just tow it) and has 3–4 hatches; a
 //!   satellite is small, easy to tow (into a shadow, say) and has one.
 //! - A derelict ship ([`ShipLeftAdrift`]) keeps its hull, mass and momentum, and has a hatch for
-//!   each kind of crystal it carried and one for each other thing, its own parts included.
+//!   each kind of substance it carried and one for each other thing, its own parts included.
 //! - All are made of solid prisms ([`DerelictPart`]) that block light and sight and cast star
 //!   shadows ([`CrossSection`], [`ShadowCaster`]), can't be destroyed, and are always visible
 //!   like rocks.
@@ -28,7 +28,6 @@ use serde::{Deserialize, Serialize};
 use crate::arena::{ArenaConfig, ArenaPart};
 use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::beam::TractorBeam;
-use crate::crystal::CrystalKind;
 use crate::extraction_zone::ExtractionZone;
 use crate::fitting::{Bow, Core, Engine, Fitting, Jets, Module};
 use crate::hold::{Hold, Thing};
@@ -47,6 +46,7 @@ use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipInactive};
 use crate::ship_stats::{ModuleConfig, ShipStats};
 use crate::slice::{CrossSection, ShadowCaster};
+use crate::substance::SubstanceKind;
 use crate::valuable::Valuable;
 use crate::weapon::{WeaponKind, Weapons};
 use crate::{SimSet, SimTick, is_authoritative};
@@ -110,7 +110,7 @@ impl Default for SalvageConfig {
                 smoke: 0.03,
                 decoy: 0.01,
                 warp_beacon: 0.006,
-                crystals: 0.16,
+                substances: 0.16,
                 mining_laser: 0.16,
                 charge_cannon: 0.08,
                 grenade_launcher: 0.05,
@@ -130,8 +130,8 @@ impl Default for SalvageConfig {
                 exotic_data_core: 0.012,
                 legendary_data_core: 0.003,
                 nothing: 0.15,
-                min_crystals: 6,
-                max_crystals: 16,
+                min_substances: 6,
+                max_substances: 16,
             },
             satellite_loot: LootTable {
                 shield_charge: 0.3,
@@ -147,7 +147,7 @@ impl Default for SalvageConfig {
                 smoke: 0.06,
                 decoy: 0.08,
                 warp_beacon: 0.0,
-                crystals: 0.0,
+                substances: 0.0,
                 mining_laser: 0.0,
                 charge_cannon: 0.0,
                 grenade_launcher: 0.0,
@@ -167,8 +167,8 @@ impl Default for SalvageConfig {
                 exotic_data_core: 0.0,
                 legendary_data_core: 0.0,
                 nothing: 0.0,
-                min_crystals: 0,
-                max_crystals: 0,
+                min_substances: 0,
+                max_substances: 0,
             },
             // Some five scrap and one electronics in a wreck, one electronics and half a scrap
             // in a satellite.
@@ -263,7 +263,7 @@ pub struct LootTable {
     pub decoy: f32,
     pub warp_beacon: f32,
     pub repair_kit: f32,
-    pub crystals: f32,
+    pub substances: f32,
     pub mining_laser: f32,
     pub charge_cannon: f32,
     pub grenade_launcher: f32,
@@ -285,23 +285,24 @@ pub struct LootTable {
     pub exotic_data_core: f32,
     pub legendary_data_core: f32,
     pub nothing: f32,
-    /// Crystal units in a hatch that holds crystals, both inclusive.
-    pub min_crystals: u32,
-    pub max_crystals: u32,
+    /// Substance units in a hatch that holds substances, both inclusive.
+    pub min_substances: u32,
+    pub max_substances: u32,
 }
 
 impl LootTable {
     pub fn roll(&self, rng: &mut SimRng) -> Loot {
-        // Rolled whether or not the hatch holds crystals, so every loot is a plain value.
-        let units = rng.random_range(self.min_crystals..=self.max_crystals.max(self.min_crystals));
+        // Rolled whether or not the hatch holds substances, so every loot is a plain value.
+        let units =
+            rng.random_range(self.min_substances..=self.max_substances.max(self.min_substances));
         // All weights zero (or broken): an empty hatch.
         self.odds(units)
             .choose_weighted(&mut **rng, |&(weight, _)| weight.max(0.0))
             .map_or(Loot::Nothing, |&(_, loot)| loot)
     }
 
-    /// Everything a hatch may hold with its weight, crystals coming in `crystal_units`.
-    pub fn odds(&self, crystal_units: u32) -> Vec<(f32, Loot)> {
+    /// Everything a hatch may hold with its weight, substances coming in `substance_units`.
+    pub fn odds(&self, substance_units: u32) -> Vec<(f32, Loot)> {
         vec![
             (self.shield_charge, Loot::Item(ItemKind::ShieldCharge)),
             (self.basic_probe, Loot::Item(ItemKind::BasicProbe)),
@@ -317,10 +318,10 @@ impl LootTable {
             (self.warp_beacon, Loot::Item(ItemKind::WarpBeacon)),
             (self.repair_kit, Loot::Item(ItemKind::RepairKit)),
             (
-                self.crystals,
-                Loot::Crystals {
-                    kind: CrystalKind::Rare,
-                    units: crystal_units,
+                self.substances,
+                Loot::Substances {
+                    kind: SubstanceKind::Halcene,
+                    units: substance_units,
                 },
             ),
             (self.mining_laser, Loot::Weapon(WeaponKind::MiningLaser)),
@@ -462,8 +463,8 @@ pub enum Loot {
     /// Out of a derelict ship.
     DamagedPart(DamagedPart),
     Valuable(Valuable),
-    Crystals {
-        kind: CrystalKind,
+    Substances {
+        kind: SubstanceKind,
         units: u32,
     },
 }
@@ -478,14 +479,14 @@ impl Loot {
             Loot::Module(module) => Some(Pickup::Module(module)),
             Loot::DamagedPart(part) => Some(Pickup::DamagedPart(part)),
             Loot::Valuable(kind) => Some(Pickup::Valuable(kind)),
-            Loot::Crystals { kind, units } => Some(Pickup::Crystals { kind, units }),
+            Loot::Substances { kind, units } => Some(Pickup::Substances { kind, units }),
         }
     }
 
-    /// The thing it is, unless it is crystals or nothing.
+    /// The thing it is, unless it is substances or nothing.
     pub fn thing(self) -> Option<Thing> {
         match self {
-            Loot::Nothing | Loot::Crystals { .. } => None,
+            Loot::Nothing | Loot::Substances { .. } => None,
             Loot::Item(kind) => Some(Thing::Item(kind)),
             Loot::Weapon(kind) => Some(Thing::Weapon(kind)),
             Loot::Module(module) => Some(Thing::Module(module)),
@@ -494,10 +495,10 @@ impl Loot {
         }
     }
 
-    /// The class of what is in the hatch, crystals too; `None` if that is nothing.
+    /// The class of what is in the hatch, substances too; `None` if that is nothing.
     pub fn rarity(self) -> Option<Rarity> {
         match self {
-            Loot::Crystals { kind, .. } => Some(Thing::Crystal(kind).rarity()),
+            Loot::Substances { kind, .. } => Some(Thing::Substance(kind).rarity()),
             Loot::Nothing
             | Loot::Item(_)
             | Loot::Weapon(_)
@@ -1014,7 +1015,7 @@ pub(crate) fn spawn_derelict_ship<'a>(
                 materials: Materials::of(kind, count),
                 ..Stowage::EMPTY
             },
-            Thing::Crystal(kind) => Loot::Crystals { kind, units: count }.into(),
+            Thing::Substance(kind) => Loot::Substances { kind, units: count }.into(),
         })
         .map(|mut stowage: Stowage| {
             stowage.materials.add(materials.roll(rng));

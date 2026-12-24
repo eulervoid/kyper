@@ -43,7 +43,7 @@ pub enum NoiseKind {
     Drill,
     /// A canister depot at work.
     Winches,
-    /// A synthesizer making crystal: the loudest machine there is.
+    /// A synthesizer making substance: the loudest machine there is.
     Synthesis,
     Shot,
     ShieldBreak,

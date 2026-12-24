@@ -29,7 +29,6 @@ pub mod clamp;
 mod collision;
 pub mod collision_assist;
 pub mod concealment;
-pub mod crystal;
 pub mod decoy;
 pub mod depot;
 pub(crate) mod detour;
@@ -83,6 +82,7 @@ pub mod ship_end;
 pub mod ship_stats;
 pub mod slice;
 pub mod smoke;
+pub mod substance;
 pub mod survey;
 pub mod synthesizer;
 pub mod tally;
@@ -112,9 +112,6 @@ pub mod prelude {
     pub use crate::clamp::{Clamp, ClampConfig, ClampRefusal, ClampRocks, ClampStage, clamp_spot};
     pub use crate::collision_assist::{CollisionAssist, CollisionAssistConfig};
     pub use crate::concealment::{ConcealmentConfig, Cover, Optics, Surroundings};
-    pub use crate::crystal::{
-        CrystalConfig, CrystalDeposit, CrystalKind, Crystals, DepositKind, HiddenVein,
-    };
     pub use crate::decoy::{Decoy, DecoyConfig};
     pub use crate::depot::{DepotConfig, DepotGround, DepotRefusal};
     pub use crate::docking::{DockRefusal, DockingConfig, DockingStage, dock_spot};
@@ -187,6 +184,9 @@ pub mod prelude {
     pub use crate::ship_stats::{CanisterMount, ModuleConfig, PlacedModule, ShipOutput, ShipStats};
     pub use crate::slice::{CrossSection, ShadowCaster, StarFootprint};
     pub use crate::smoke::{Smoke, SmokeConfig};
+    pub use crate::substance::{
+        DepositKind, HiddenVein, SubstanceConfig, SubstanceDeposit, SubstanceKind, Substances,
+    };
     pub use crate::survey::{Find, Survey};
     pub use crate::synthesizer::{
         IdleCore, SynthesisCore, SynthesisRecipe, Synthesizer, SynthesizerConfig,
@@ -351,7 +351,7 @@ impl Plugin for SimPlugin {
                 weapon::plugin,
                 beam::plugin,
                 asteroid::plugin,
-                (crystal::plugin, survey::plugin),
+                (substance::plugin, survey::plugin),
                 (
                     canister::plugin,
                     canister_mount::plugin,

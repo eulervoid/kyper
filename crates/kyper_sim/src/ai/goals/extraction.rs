@@ -206,7 +206,7 @@ pub(super) fn stash(situation: &Situation, world: &GoalWorld, way_out: WayOut) -
     let mounted_with_room = situation
         .mounts
         .mounted()
-        .find(|(_, canister)| canister.crystals.units() < canister_config.capacity)
+        .find(|(_, canister)| canister.substances.units() < canister_config.capacity)
         .map(|(mount, _)| (CarriedCanister::Mounted(mount), 0.0));
     mounted_with_room
         .or_else(|| {
@@ -229,7 +229,7 @@ pub(super) fn stash(situation: &Situation, world: &GoalWorld, way_out: WayOut) -
         })
         .filter(|(_, distance)| {
             no_transport
-                && !situation.hold.crystals().is_empty()
+                && !situation.hold.substances().is_empty()
                 && *distance <= config.collect_range
         })
         .filter(|_| {

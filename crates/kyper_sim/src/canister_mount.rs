@@ -6,7 +6,7 @@
 //! - **Releasing:** [`InventoryAction::DropCanister`] throws one out of the back
 //!   ([`crate::inventory`]); filling and emptying one needs no beam
 //!   ([`crate::canister::transfer_canisters`]).
-//! - A mounted canister isn't in the hold: it takes none of its room, but its crystals weigh
+//! - A mounted canister isn't in the hold: it takes none of its room, but its substances weigh
 //!   on the ship like a hold's load (`ship::weigh_holds`).
 //! - **Hits:** a hit landing on a mounted canister, or on the flank it hangs on, strikes the
 //!   canister instead of the ship, ahead of the shield (`health::apply_damage`), and knocks it
@@ -26,7 +26,6 @@ use serde::{Deserialize, Serialize};
 use crate::beam::{BeamConfig, BeamPull, TractorBeam};
 use crate::breakup::{Breakable, spawn_breakup};
 use crate::canister::{Canister, CanisterConfig, canister_bundle};
-use crate::crystal::{CrystalConfig, Crystals, Spill, spawn_crystal_pickups};
 use crate::health::{Destroyed, Health};
 use crate::hold::{HoldConfig, kilograms};
 use crate::input::ShipInput;
@@ -34,6 +33,7 @@ use crate::pickup::PickupConfig;
 use crate::rng::SimRng;
 use crate::ship::{Ship, ShipInactive};
 use crate::ship_stats::ShipStats;
+use crate::substance::{Spill, SubstanceConfig, Substances, spawn_substance_pickups};
 use crate::{SimRole, SimSet, SimTick, is_authoritative};
 
 /// Hits this far (m) inside the hull's flank still land on the canister hanging there: a
@@ -48,7 +48,7 @@ pub struct CanisterMounts(Vec<Option<MountedCanister>>);
 /// A canister on a mount: what it holds and how much more it takes before it breaks.
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct MountedCanister {
-    pub crystals: Crystals,
+    pub substances: Substances,
     pub health: Health,
 }
 
@@ -108,13 +108,13 @@ impl CanisterMounts {
             .collect()
     }
 
-    /// The crystals in all of them.
-    pub fn crystals(&self) -> Crystals {
-        let mut crystals = Crystals::NONE;
+    /// The substances in all of them.
+    pub fn substances(&self) -> Substances {
+        let mut substances = Substances::NONE;
         for (_, canister) in self.mounted() {
-            crystals.add(canister.crystals);
+            substances.add(canister.substances);
         }
-        crystals
+        substances
     }
 
     /// The mass (kg) they add to the ship, and the angular inertia (kg·m²) about its
@@ -129,7 +129,7 @@ impl CanisterMounts {
             .filter_map(|(mount, canister)| {
                 let at = stats.canister_mounts.get(mount)?;
                 let mass = config.mounted_kilograms
-                    + kilograms(canister.crystals.units() * hold_config.crystal_grams);
+                    + kilograms(canister.substances.units() * hold_config.substance_grams);
                 let lever = at.canister_centre(config.half_size) - stats.center_of_mass;
                 Some((mass, mass * lever.length_squared()))
             })
@@ -243,7 +243,7 @@ pub(crate) fn mount_reeled_canisters(
         mounts.mount(
             mount,
             MountedCanister {
-                crystals: canister.crystals,
+                substances: canister.substances,
                 health: *health,
             },
         );
@@ -265,24 +265,24 @@ pub(crate) fn spawn_released_canister(
     rotation: Rot2,
     velocity: Vec2,
 ) {
-    let crystals = canister.crystals;
+    let substances = canister.substances;
     commands
         .spawn((
-            canister_bundle(config, Canister::unowned(crystals), position, rotation),
+            canister_bundle(config, Canister::unowned(substances), position, rotation),
             LinearVelocity(velocity),
         ))
         .insert(canister.health);
 }
 
 /// A knocked-off canister flies off the way the hit pushed it, from the ship's velocity; one
-/// the hit broke spills its crystals there.
+/// the hit broke spills its substances there.
 pub(crate) fn release_knocked_canisters(
     mut commands: Commands,
     tick: Res<SimTick>,
     mut rng: ResMut<SimRng>,
     config: Res<CanisterConfig>,
     pickup_config: Res<PickupConfig>,
-    crystal_config: Res<CrystalConfig>,
+    substance_config: Res<SubstanceConfig>,
     mut knocked: MessageReader<CanisterKnockedLoose>,
     ships: Query<(&Rotation, &LinearVelocity)>,
 ) {
@@ -311,13 +311,13 @@ pub(crate) fn release_knocked_canisters(
                 velocity,
                 4.0 * config.half_size.element_product(),
             );
-            spawn_crystal_pickups(
+            spawn_substance_pickups(
                 &mut commands,
                 &mut rng,
                 &pickup_config,
-                &crystal_config,
+                &substance_config,
                 Spill {
-                    crystals: event.canister.crystals,
+                    substances: event.canister.substances,
                     origin: event.position,
                     velocity,
                     direction: event.direction,

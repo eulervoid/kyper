@@ -1,6 +1,6 @@
 //! Sentries: gun emplacements welded to rocks (PLAN §6.6).
 //!
-//! A sentry is a machine ([`crate::machine`]): the arena's stand on crystal-rich rocks from the
+//! A sentry is a machine ([`crate::machine`]): the arena's stand on substance-rich rocks from the
 //! start and fire at every ship, and ships set up their own from a kit ([`ItemKind::SentryKit`],
 //! [`sentry_spot`]). Those fire at the Guards and at hazards on sight, but at another ship only
 //! while it is hostile to their owner ([`HostileTo`], [`crate::grudge`]).
@@ -33,7 +33,6 @@ use crate::asteroid::Asteroid;
 use crate::breakup::Breakable;
 use crate::canister::Canister;
 use crate::concealment::Optics;
-use crate::crystal::CrystalDeposit;
 use crate::extraction_zone::{ExtractionZone, clear_of_zones, zone_at};
 use crate::grappler::Grappler;
 use crate::guards::{GuardProbe, GuardScout, GuardShip};
@@ -53,6 +52,7 @@ use crate::scavenger::Nest;
 use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipInactive, Turret};
 use crate::slice::CrossSection;
+use crate::substance::SubstanceDeposit;
 use crate::transport::Transport;
 use crate::tug::{Tug, TugKind};
 use crate::weapon::{CannonConfig, spawn_projectile};
@@ -416,12 +416,18 @@ pub(crate) fn place_sentries(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
     config: Res<SentryConfig>,
-    asteroids: Query<(Entity, &Position, &Rotation, &CrossSection, &CrystalDeposit)>,
+    asteroids: Query<(
+        Entity,
+        &Position,
+        &Rotation,
+        &CrossSection,
+        &SubstanceDeposit,
+    )>,
 ) {
     // The most valuable deposits first; equal ones by position, as a query's order differs
     // between runs (see `SimRng`).
     let mut rich: Vec<_> = asteroids.iter().collect();
-    let worth = |deposit: &CrystalDeposit| deposit.richness * deposit.kind.credits() as f32;
+    let worth = |deposit: &SubstanceDeposit| deposit.richness * deposit.kind.credits() as f32;
     rich.sort_by(|(_, a, .., a_deposit), (_, b, .., b_deposit)| {
         worth(b_deposit)
             .total_cmp(&worth(a_deposit))

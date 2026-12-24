@@ -24,7 +24,7 @@ use kyper_sim::prelude::*;
 use super::{
     DEPOT_LIGHT_COLOR, FLARE_LIGHT_COLOR, LightPool, RIG_LIGHT_COLOR, SHIP_LIGHT_COLOR,
     SYNTHESIZER_LIGHT_COLOR,
-    slice_rows::{LampPlace, LampShows, PlaneLamp},
+    slice_rows::{LampShows, PlaneLamp},
 };
 use crate::camera::FollowCamera;
 use crate::graphics::GraphicsMode;
@@ -168,7 +168,6 @@ fn shine_sim_lights(
             lamp.set_if_neq(PlaneLamp {
                 softening: pool.softening,
                 shows: LampShows::InSight,
-                place: LampPlace::Outside,
             });
         }
         if let (Ok((mut light, mut lamp, mut transform)), Some(cone)) =
@@ -186,7 +185,6 @@ fn shine_sim_lights(
             lamp.set_if_neq(PlaneLamp {
                 softening: cone.lamp.softening,
                 shows: LampShows::InSight,
-                place: LampPlace::Outside,
             });
             let along = to_local * cone.direction.extend(0.0);
             transform.set_if_neq(Transform::default().looking_to(along, Vec3::Z));
@@ -202,16 +200,16 @@ struct PoolLamp(Entity);
 fn light_pool_lamp(
     add: On<Add<LightPool>>,
     looks: Res<LampLooks>,
-    pools: Query<(&LightPool, &LampPlace)>,
+    pools: Query<&LightPool>,
     mut commands: Commands,
 ) {
-    let Ok((pool, place)) = pools.get(add.entity) else {
+    let Ok(pool) = pools.get(add.entity) else {
         return;
     };
     let lamp = commands
         .spawn((
             Name::new("Light pool light"),
-            pool_light(pool, *place, &looks),
+            pool_light(pool, &looks),
             ChildOf(add.entity),
         ))
         .id();
@@ -220,11 +218,7 @@ fn light_pool_lamp(
 
 /// A pool's light, shaped as the pool (`LightPool::lamp`). A pool that casts nothing hides
 /// its light, so it takes no row.
-fn pool_light(
-    pool: &LightPool,
-    place: LampPlace,
-    looks: &LampLooks,
-) -> (PointLight, PlaneLamp, Visibility) {
+fn pool_light(pool: &LightPool, looks: &LampLooks) -> (PointLight, PlaneLamp, Visibility) {
     let shape = pool.lamp();
     let light = PointLight {
         color: Color::LinearRgba(pool.color),
@@ -242,21 +236,20 @@ fn pool_light(
     let lamp = PlaneLamp {
         softening: shape.softening,
         shows: LampShows::WithOwner,
-        place,
     };
     (light, lamp, visibility)
 }
 
 fn shine_light_pools(
     looks: Res<LampLooks>,
-    pools: Query<(&LightPool, &LampPlace, &PoolLamp), Changed<LightPool>>,
+    pools: Query<(&LightPool, &PoolLamp), Changed<LightPool>>,
     mut lights: Query<(&mut PointLight, &mut PlaneLamp, &mut Visibility)>,
 ) {
-    for (pool, place, lamp) in &pools {
+    for (pool, lamp) in &pools {
         let Ok((mut light, mut plane_lamp, mut visibility)) = lights.get_mut(lamp.0) else {
             continue;
         };
-        let (wanted_light, wanted_lamp, wanted_visibility) = pool_light(pool, *place, &looks);
+        let (wanted_light, wanted_lamp, wanted_visibility) = pool_light(pool, &looks);
         *light = wanted_light;
         plane_lamp.set_if_neq(wanted_lamp);
         visibility.set_if_neq(wanted_visibility);

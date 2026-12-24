@@ -9,7 +9,6 @@ use kyper_profile::{
 };
 use kyper_sim::ai::{StartingGearOdds, Temperament};
 use kyper_sim::canister::CanisterConfig;
-use kyper_sim::crystal::{CrystalConfig, CrystalKind, DepositKind};
 use kyper_sim::drill::DrillConfig;
 use kyper_sim::fitting::{Bow, Module};
 use kyper_sim::guards::GuardConfig;
@@ -22,6 +21,7 @@ use kyper_sim::rig::{RigConfig, RigKind};
 use kyper_sim::rng::SimRng;
 use kyper_sim::salvage::{Loot, LootTable, MaterialTable, SalvageConfig};
 use kyper_sim::ship_end::ShipEndConfig;
+use kyper_sim::substance::{DepositKind, SubstanceConfig, SubstanceKind};
 use kyper_sim::synthesizer::SynthesizerConfig;
 use kyper_sim::valuable::Valuable;
 use kyper_sim::weapon::WeaponKind;
@@ -50,7 +50,7 @@ struct Player {
     left_derelict: f64,
     /// What is left of a derelict's modules: some are broken, the others damaged.
     modules_left: f64,
-    /// Credits of crystals and loot a rival has aboard.
+    /// Credits of substances and loot a rival has aboard.
     rivals_cargo: f64,
     /// Repair kits, shield charges and rockets a hunter uses up.
     ammunition: f64,
@@ -76,8 +76,8 @@ const PLAYER: Player = Player {
 /// One way to spend a match.
 struct Way {
     name: &'static str,
-    /// What is brought out, sold: the crystals, and the things the trader has and hasn't.
-    crystals: f64,
+    /// What is brought out, sold: the substances, and the things the trader has and hasn't.
+    substances: f64,
     things: Things,
     /// The chance to get out with it.
     out: f64,
@@ -142,7 +142,7 @@ impl std::iter::Sum for Things {
 
 impl Way {
     fn brought_out(&self) -> f64 {
-        self.crystals + self.things.total()
+        self.substances + self.things.total()
     }
 
     /// On average, lost ships included.
@@ -181,7 +181,7 @@ fn work_secs() -> f64 {
 
 /// Credits a second a ship's drill makes on an ordinary rock of `kind`.
 fn drill_pay(kind: DepositKind) -> f64 {
-    let fed = CrystalConfig::default().drills_fed;
+    let fed = SubstanceConfig::default().drills_fed;
     let (poorest, richest) = (f64::from(*fed.start()), f64::from(*fed.end()));
     // The mean over the rocks of what one drill gets: a richer rock than it needs is no use.
     let steps = 1000;
@@ -207,12 +207,12 @@ const HOLD_GRAMS: u32 = 480_000;
 
 /// What a hold full of `kind` sells for.
 fn full_hold(kind: DepositKind) -> f64 {
-    let units = HOLD_GRAMS / HoldConfig::default().crystal_grams;
+    let units = HOLD_GRAMS / HoldConfig::default().substance_grams;
     f64::from(units) * f64::from(kind.credits())
 }
 
 fn hatch(loot: &LootTable, materials: &MaterialTable) -> Things {
-    let units = (loot.min_crystals + loot.max_crystals) / 2;
+    let units = (loot.min_substances + loot.max_substances) / 2;
     let odds = loot.odds(units);
     let all: f64 = odds.iter().map(|(weight, _)| f64::from(*weight)).sum();
     let loot = odds.into_iter().map(|(weight, loot)| {
@@ -224,8 +224,8 @@ fn hatch(loot: &LootTable, materials: &MaterialTable) -> Things {
             Loot::Module(module) => Things::of(Thing::Module(module), share),
             Loot::DamagedPart(part) => Things::of(Thing::DamagedPart(part), share),
             Loot::Valuable(kind) => Things::of(Thing::Valuable(kind), share),
-            Loot::Crystals { kind, units } => {
-                Things::of(Thing::Crystal(kind), share * f64::from(units))
+            Loot::Substances { kind, units } => {
+                Things::of(Thing::Substance(kind), share * f64::from(units))
             }
         }
     });
@@ -285,37 +285,37 @@ fn guard_squad() -> Things {
     })
     .sum::<Things>();
     let scrap = Thing::Material(MaterialKind::Scrap);
-    let crystals = Thing::Crystal(CrystalKind::Common);
+    let substances = Thing::Substance(SubstanceKind::Brack);
     (cores
         + Things::of(scrap, f64::from(config.drop_scrap))
-        + Things::of(crystals, f64::from(config.drop_crystals)))
+        + Things::of(substances, f64::from(config.drop_substances)))
     .times(ships)
 }
 
-/// Credits of at most `crystals` of `kind` that the free ship gets out with these machines packed
+/// Credits of at most `substances` of `kind` that the free ship gets out with these machines packed
 /// up in its hold: what fits beside them, in the canisters on its two mounts and in one in tow.
-fn carried(crystals: f64, kind: DepositKind, machines: &[(ItemKind, u32)]) -> f64 {
+fn carried(substances: f64, kind: DepositKind, machines: &[(ItemKind, u32)]) -> f64 {
     const CANISTERS: u32 = 3;
     let config = HoldConfig::default();
     let packed: u32 = machines
         .iter()
         .map(|&(item, count)| config.grams(Thing::Item(item)) * count)
         .sum();
-    let hold = HOLD_GRAMS.saturating_sub(packed) / config.crystal_grams;
+    let hold = HOLD_GRAMS.saturating_sub(packed) / config.substance_grams;
     let units = hold + CANISTERS * CanisterConfig::default().capacity;
-    crystals.min(f64::from(units) * f64::from(kind.credits()))
+    substances.min(f64::from(units) * f64::from(kind.credits()))
 }
 
-/// Credits a second a synthesizer makes with `rigs` mining rigs to feed it, shared between common
-/// and rare rocks as the recipe needs them.
+/// Credits a second a synthesizer makes with `rigs` mining rigs to feed it, shared between Brack
+/// and Halcene rocks as the recipe needs them.
 fn synthesizer_pay(rigs: f64) -> f64 {
     let config = SynthesizerConfig::default();
     let recipe = config.recipes[0];
-    let rig_secs: f64 = [DepositKind::Common, DepositKind::Rare]
+    let rig_secs: f64 = [DepositKind::Brack, DepositKind::Halcene]
         .into_iter()
         .map(|kind| {
             let rate = RigConfig::default().rate(RigKind::Mining, kind, &DrillConfig::default());
-            f64::from(recipe.ingredients.units_of(kind.crystal())) / f64::from(rate)
+            f64::from(recipe.ingredients.units_of(kind.substance())) / f64::from(rate)
         })
         .sum();
     let secs = (rig_secs / rigs).max(f64::from(recipe.ticks) / 64.0);
@@ -324,7 +324,7 @@ fn synthesizer_pay(rigs: f64) -> f64 {
 
 fn ways() -> [Way; 7] {
     let work = work_secs();
-    let kind = DepositKind::Rare;
+    let kind = DepositKind::Halcene;
     let own_drill = (work * PLAYER.busy * drill_pay(kind)).min(full_hold(kind));
     let one_rig = (work - PLAYER.set_up_secs) * rig_pay(kind);
 
@@ -350,16 +350,16 @@ fn ways() -> [Way; 7] {
 
     [
         Way {
-            name: "drilling, a hold of commons and out",
-            crystals: full_hold(DepositKind::Common),
+            name: "drilling, a hold of Brack and out",
+            substances: full_hold(DepositKind::Brack),
             things: Things::default(),
             out: 0.85,
             at_risk: 0.0,
             used_up: 0.0,
         },
         Way {
-            name: "drilling rares until the Lockdown",
-            crystals: own_drill,
+            name: "drilling Halcene until the Lockdown",
+            substances: own_drill,
             things: Things::default(),
             out: 0.75,
             at_risk: 0.0,
@@ -367,7 +367,7 @@ fn ways() -> [Way; 7] {
         },
         Way {
             name: "and a mining rig",
-            crystals: own_drill + PLAYER.fetched_by_hand * one_rig,
+            substances: own_drill + PLAYER.fetched_by_hand * one_rig,
             things: Things::default(),
             out: 0.7,
             at_risk: replacements(&[(ItemKind::MiningRig, 1)]),
@@ -375,7 +375,7 @@ fn ways() -> [Way; 7] {
         },
         Way {
             name: "operation: 2 rigs, depot",
-            crystals: carried(
+            substances: carried(
                 own_drill + PLAYER.fetched_from_berths * 2.0 * one_rig,
                 kind,
                 &depot_operation,
@@ -387,7 +387,7 @@ fn ways() -> [Way; 7] {
         },
         Way {
             name: "operation: 3 rigs, depot, synthesizer",
-            crystals: own_drill + PLAYER.fetched_from_berths * fused,
+            substances: own_drill + PLAYER.fetched_from_berths * fused,
             things: Things::default(),
             out: 0.65,
             at_risk: replacements(&synthesizer_operation),
@@ -395,7 +395,7 @@ fn ways() -> [Way; 7] {
         },
         Way {
             name: "hunting",
-            crystals: PLAYER.kills * PLAYER.rivals_cargo * left,
+            substances: PLAYER.kills * PLAYER.rivals_cargo * left,
             things: kill.times(PLAYER.kills) + guard_squad().times(PLAYER.guard_squads * left),
             out: 0.65,
             at_risk: hunters_gear,
@@ -403,7 +403,7 @@ fn ways() -> [Way; 7] {
         },
         Way {
             name: "salvaging",
-            crystals: 0.0,
+            substances: 0.0,
             things: (wreck.times(salvage.wreck_count as f64)
                 + satellite.times(salvage.satellite_count as f64))
             .times(PLAYER.derelicts),
@@ -419,13 +419,13 @@ fn what_a_match_pays() {
     let ways = ways();
     println!(
         "{:<40}{:>8}{:>8}{:>10}{:>7}{:>8}{:>8}{:>8}",
-        "", "crystals", "things", "not sold", "out", "at risk", "used up", "pays"
+        "", "substances", "things", "not sold", "out", "at risk", "used up", "pays"
     );
     for way in &ways {
         println!(
             "{:<40}{:>8.0}{:>8.0}{:>10.0}{:>6.0}%{:>8.0}{:>8.0}{:>8.0}",
             way.name,
-            way.crystals,
+            way.substances,
             way.things.total(),
             way.things.not_for_sale,
             way.out * 100.0,
@@ -434,19 +434,12 @@ fn what_a_match_pays() {
             way.pays()
         );
     }
-    let [
-        commons,
-        drilling,
-        rig,
-        depot,
-        synthesizer,
-        hunting,
-        salvaging,
-    ] = ways.each_ref().map(Way::pays);
+    let [brack, drilling, rig, depot, synthesizer, hunting, salvaging] =
+        ways.each_ref().map(Way::pays);
 
     // Steady progress for a simple miner: the more is set up, the more it pays.
-    assert!(commons > 100.0);
-    assert!(drilling > 2.0 * commons && rig > drilling);
+    assert!(brack > 100.0);
+    assert!(drilling > 2.0 * brack && rig > drilling);
     for operation in [depot, synthesizer] {
         assert!(operation > rig);
         let ahead = operation / hunting;
@@ -466,11 +459,11 @@ fn what_a_match_pays() {
 #[test]
 fn a_new_player_gets_somewhere() {
     let ways = ways();
-    let [commons, drilling, ..] = &ways;
+    let [brack, drilling, ..] = &ways;
 
     // The first match pays for a part or weapon of their own, even a short one.
     let laser = Thing::Weapon(WeaponKind::MiningLaser);
-    assert!(is_for_sale(laser) && commons.crystals >= price(laser) as f64);
+    assert!(is_for_sale(laser) && brack.substances >= price(laser) as f64);
 
     // Three good ones, spent half at the drill and half on a wreck and a satellite, pay for
     // the first fabricator, two don't.
@@ -489,7 +482,7 @@ fn a_new_player_gets_somewhere() {
     let matches = [MaterialKind::Scrap, MaterialKind::Electronics]
         .into_iter()
         .map(|kind| f64::from(cost.materials.units_of(kind)) / units(kind))
-        .chain([cost.credits as f64 / (drilling.crystals / 2.0)])
+        .chain([cost.credits as f64 / (drilling.substances / 2.0)])
         .fold(0.0, f64::max);
     println!("the first fabricator takes {matches:.1} good matches");
     assert!((2.0..=3.2).contains(&matches), "{matches}");

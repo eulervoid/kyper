@@ -1,10 +1,10 @@
-//! Canisters: portable crystal buffers.
+//! Canisters: portable substance buffers.
 //!
 //! Some float loose in the arena from the start, empty, and mining rigs push out full
-//! ones ([`crate::rig`]). Ships throw crystals out of the back in them, and a destroyed
-//! ship's crystals come out in them ([`crate::inventory`]). Anyone can tow one with the
+//! ones ([`crate::rig`]). Ships throw substances out of the back in them, and a destroyed
+//! ship's substances come out in them ([`crate::inventory`]). Anyone can tow one with the
 //! tractor beam, or carry it on a mount on its hull ([`crate::canister_mount`]). While the
-//! beam holds a canister, or it is on a mount, the ship moves crystals of a kind from its
+//! beam holds a canister, or it is on a mount, the ship moves substances of a kind from its
 //! hold into it and back ([`InventoryAction::FillCanister`],
 //! [`InventoryAction::EmptyCanister`]). A transport collects canisters that come close
 //! ([`crate::transport`]), whoever filled them, and the drones of depots and synthesizers moor
@@ -23,7 +23,6 @@ use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::beam::TractorBeam;
 use crate::breakup::Breakable;
 use crate::canister_mount::CanisterMounts;
-use crate::crystal::{CrystalConfig, CrystalKind, Crystals, Spill, spawn_crystal_pickups};
 use crate::extraction_zone::ExtractionZone;
 use crate::health::{Destroyed, Health};
 use crate::hold::{Hold, HoldConfig};
@@ -36,6 +35,9 @@ use crate::rng::SimRng;
 use crate::salvage::Derelict;
 use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipInactive};
+use crate::substance::{
+    Spill, SubstanceConfig, SubstanceKind, Substances, spawn_substance_pickups,
+};
 use crate::synthesizer::{Synthesizer, SynthesizerConfig};
 use crate::weld::Weld;
 use crate::{SimSet, SimTick, is_authoritative};
@@ -52,7 +54,7 @@ pub struct CanisterConfig {
     pub half_size: Vec2,
     pub density: f32,
     pub max_health: f32,
-    /// Mass (kg) an empty canister on a mount adds to the ship; its crystals weigh like a
+    /// Mass (kg) an empty canister on a mount adds to the ship; its substances weigh like a
     /// hold's load (`HoldConfig`). Far lighter than a loose one's body, which is sized to
     /// be towed and shoved.
     pub mounted_kilograms: f32,
@@ -80,7 +82,7 @@ impl Default for CanisterConfig {
 #[require(crate::light::Observable, Breakable = Breakable::Canister, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 #[component(map_entities)]
 pub struct Canister {
-    pub crystals: Crystals,
+    pub substances: Substances,
     pub custody: Custody,
 }
 
@@ -163,16 +165,16 @@ impl Canister {
     }
 
     /// One that is nobody's.
-    pub fn unowned(crystals: Crystals) -> Self {
+    pub fn unowned(substances: Substances) -> Self {
         Self {
-            crystals,
+            substances,
             custody: Custody::Unowned,
         }
     }
 
     /// Whether another whole unit fits.
     pub fn has_room(&self, config: &CanisterConfig) -> bool {
-        self.crystals.units() < config.capacity
+        self.substances.units() < config.capacity
     }
 
     pub fn is_full(&self, config: &CanisterConfig) -> bool {
@@ -180,7 +182,7 @@ impl Canister {
     }
 }
 
-/// Which way crystals move between a ship's hold and the canister its beam holds, or the store of
+/// Which way substances move between a ship's hold and the canister its beam holds, or the store of
 /// the synthesizer it does ([`crate::synthesizer`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CanisterTransfer {
@@ -190,11 +192,11 @@ pub enum CanisterTransfer {
     Empty,
 }
 
-/// The canister an input asks to move crystals to or from, which way and of which kind,
+/// The canister an input asks to move substances to or from, which way and of which kind,
 /// whether or not the ship carries it (see [`canister_transfer`]).
 pub fn canister_action(
     input: &ShipInput,
-) -> Option<(CarriedCanister, CanisterTransfer, CrystalKind)> {
+) -> Option<(CarriedCanister, CanisterTransfer, SubstanceKind)> {
     match input.inventory? {
         InventoryAction::FillCanister { canister, kind } => {
             Some((canister, CanisterTransfer::Fill, kind))
@@ -210,7 +212,7 @@ pub fn canister_action(
     }
 }
 
-/// The canister a ship moves crystals to or from (see [`transfer_canisters`]), which way and
+/// The canister a ship moves substances to or from (see [`transfer_canisters`]), which way and
 /// of which kind, while the action is held and the ship carries the canister: its beam
 /// holds it, or it is on a mount. A synthesizer on the beam counts as one, for what is in its
 /// store. Holding the beam alone moves nothing, so towing a
@@ -219,34 +221,37 @@ pub fn canister_transfer(
     input: &ShipInput,
     beam: &TractorBeam,
     mounts: &CanisterMounts,
-) -> Option<(CarriedCanister, CanisterTransfer, CrystalKind)> {
+) -> Option<(CarriedCanister, CanisterTransfer, SubstanceKind)> {
     canister_action(input).filter(|(canister, ..)| match *canister {
         CarriedCanister::Towed(entity) => beam.target() == Some(entity),
         CarriedCanister::Mounted(mount) => mounts.get(mount).is_some(),
     })
 }
 
-/// `crystals` packed into canisters: full ones, the most valuable first, and the rest in
+/// `substances` packed into canisters: full ones, the most valuable first, and the rest in
 /// one more.
-pub(crate) fn canister_loads(mut crystals: Crystals, config: &CanisterConfig) -> Vec<Crystals> {
+pub(crate) fn canister_loads(
+    mut substances: Substances,
+    config: &CanisterConfig,
+) -> Vec<Substances> {
     let mut loads = Vec::new();
-    while !crystals.is_empty() {
-        loads.push(crystals.take(config.capacity.max(1)));
+    while !substances.is_empty() {
+        loads.push(substances.take(config.capacity.max(1)));
     }
     loads
 }
 
-/// A canister holding `crystals`, thrown from `position` at `velocity`. Authoritative.
+/// A canister holding `substances`, thrown from `position` at `velocity`. Authoritative.
 pub(crate) fn spawn_thrown_canister(
     commands: &mut Commands,
     config: &CanisterConfig,
-    crystals: Crystals,
+    substances: Substances,
     position: Vec2,
     rotation: Rot2,
     velocity: Vec2,
 ) {
     commands.spawn((
-        canister_bundle(config, Canister::unowned(crystals), position, rotation),
+        canister_bundle(config, Canister::unowned(substances), position, rotation),
         LinearVelocity(velocity),
     ));
 }
@@ -329,15 +334,15 @@ pub(crate) fn scatter_canisters(
     );
     for spot in spots {
         let rotation = Rot2::radians(rng.random_range(0.0..TAU));
-        let canister = Canister::unowned(Crystals::NONE);
+        let canister = Canister::unowned(Substances::NONE);
         commands.spawn(canister_bundle(&config, canister, spot, rotation));
     }
 }
 
-/// Crystals of a kind move between the hold of a ship and the canister on its beam or a
+/// Substances of a kind move between the hold of a ship and the canister on its beam or a
 /// mount (see [`canister_transfer`]), one every `fill_ticks`: filling, until the hold has
 /// none of the kind left or the canister is full; emptying, until the canister has none of
-/// the kind left or the hold is full. A filled canister makes the ship lighter (`weigh_holds`) and keeps the crystals safe if it dies,
+/// the kind left or the hold is full. A filled canister makes the ship lighter (`weigh_holds`) and keeps the substances safe if it dies,
 /// unless someone takes the canister; emptying takes back a buffer, or loots a rival's
 /// canister without shooting it open. A synthesizer's store takes ingredients only, as many of
 /// each kind as it has room for.
@@ -368,33 +373,33 @@ pub(crate) fn transfer_canisters(
             .as_ref()
             .map(|store| store.room_for(kind, &synthesizer_config));
         // Marked changed only when a unit moves.
-        let crystals = match carried {
+        let substances = match carried {
             CarriedCanister::Towed(entity) => canisters
                 .get_mut(entity)
                 .ok()
-                .map(|canister| canister.map_unchanged(|canister| &mut canister.crystals))
+                .map(|canister| canister.map_unchanged(|canister| &mut canister.substances))
                 .or(store.map(|store| store.map_unchanged(|store| &mut store.store))),
             CarriedCanister::Mounted(mount) => mounts
                 .reborrow()
                 .filter_map_unchanged(|mounts| mounts.get_mut(mount))
-                .map(|canister| canister.map_unchanged(|canister| &mut canister.crystals)),
+                .map(|canister| canister.map_unchanged(|canister| &mut canister.substances)),
         };
-        let Some(mut crystals) = crystals else {
+        let Some(mut substances) = substances else {
             continue;
         };
-        let has_room = room_in_store.map_or(crystals.units() < config.capacity, |room| room > 0);
+        let has_room = room_in_store.map_or(substances.units() < config.capacity, |room| room > 0);
         match transfer {
             CanisterTransfer::Fill if has_room => {
-                let unit = hold.take_crystals_of(kind, 1);
+                let unit = hold.take_substances_of(kind, 1);
                 if !unit.is_empty() {
-                    crystals.add(unit);
+                    substances.add(unit);
                 }
             }
             CanisterTransfer::Empty
-                if hold.room_for_crystals(&hold_config) > 0 && crystals.units_of(kind) > 0 =>
+                if hold.room_for_substances(&hold_config) > 0 && substances.units_of(kind) > 0 =>
             {
-                let unit = crystals.take_of(kind, 1);
-                hold.add_crystals(unit, &hold_config);
+                let unit = substances.take_of(kind, 1);
+                hold.add_substances(unit, &hold_config);
             }
             CanisterTransfer::Fill | CanisterTransfer::Empty => {}
         }
@@ -405,7 +410,7 @@ pub(crate) fn burst_destroyed_canisters(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
     pickup_config: Res<PickupConfig>,
-    crystal_config: Res<CrystalConfig>,
+    substance_config: Res<SubstanceConfig>,
     mut destroyed: MessageReader<Destroyed>,
     canisters: Query<(&Canister, &Position, &LinearVelocity)>,
 ) {
@@ -413,13 +418,13 @@ pub(crate) fn burst_destroyed_canisters(
         let Ok((canister, position, velocity)) = canisters.get(event.entity) else {
             continue;
         };
-        spawn_crystal_pickups(
+        spawn_substance_pickups(
             &mut commands,
             &mut rng,
             &pickup_config,
-            &crystal_config,
+            &substance_config,
             Spill {
-                crystals: canister.crystals,
+                substances: canister.substances,
                 origin: position.0,
                 velocity: velocity.0,
                 direction: Vec2::ZERO,

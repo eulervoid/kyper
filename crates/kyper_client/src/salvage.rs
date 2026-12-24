@@ -24,11 +24,11 @@ use crate::lighting::{
 use crate::models::{Model, Models};
 use crate::prompt::{PromptText, prompt};
 use crate::render::{
-    BEAM_Z, CANNON_COLOR, CHARGE_CANNON_COLOR, COMPRESSING_RIG_COLOR, CRYSTAL_COLOR, DECOY_COLOR,
+    BEAM_Z, CANNON_COLOR, CHARGE_CANNON_COLOR, COMPRESSING_RIG_COLOR, DECOY_COLOR,
     DROPPED_MINE_COLOR, EMP_COLOR, FLARE_COLOR, GRENADE_LAUNCHER_COLOR, ION_CANNON_COLOR,
     LocalSight, MINING_LASER_COLOR, MINING_RIG_COLOR, MODULE_COLOR, PROBE_COLOR, REPAIR_KIT_COLOR,
-    ROCKET_COLOR, SENTRY_KIT_COLOR, SHIELD_CHARGE_COLOR, SMOKE_COLOR, SYNTHESIZER_COLOR,
-    WARP_BEACON_COLOR, glow_disc,
+    ROCKET_COLOR, SENTRY_KIT_COLOR, SHIELD_CHARGE_COLOR, SMOKE_COLOR, SUBSTANCE_COLOR,
+    SYNTHESIZER_COLOR, WARP_BEACON_COLOR, glow_disc,
 };
 use crate::roster::InputDevice;
 use crate::ship_model::{ShipFinish, ShipModelAssets, insert_ship_model};
@@ -77,7 +77,7 @@ struct SalvageAssets {
     unlit: Handle<SceneMaterial>,
     /// Loot on its way into a ship, one glowing material per kind of contents.
     loot: Handle<Mesh>,
-    crystals: Handle<SceneMaterial>,
+    substances: Handle<SceneMaterial>,
     shield_charge: Handle<SceneMaterial>,
     repair_kit: Handle<SceneMaterial>,
     probe: Handle<SceneMaterial>,
@@ -137,7 +137,7 @@ impl FromWorld for SalvageAssets {
             lit: glowing(MARKER_COLOR, 2.0),
             unlit,
             loot,
-            crystals: glowing(CRYSTAL_COLOR, 3.0),
+            substances: glowing(SUBSTANCE_COLOR, 3.0),
             shield_charge: glowing(SHIELD_CHARGE_COLOR, 3.0),
             repair_kit: glowing(REPAIR_KIT_COLOR, 3.0),
             probe: glowing(PROBE_COLOR, 3.0),
@@ -441,12 +441,12 @@ impl HoldCount {
 
     /// The kinds of loot that `self` holds more of than `before`.
     fn gained_since(&self, before: &HoldCount) -> impl Iterator<Item = Pickup> {
-        let (now, before_crystals) = (self.0.crystals, before.0.crystals);
-        let crystals = CrystalKind::BY_WORTH.into_iter().filter_map(move |kind| {
+        let (now, before_substances) = (self.0.substances, before.0.substances);
+        let substances = SubstanceKind::BY_WORTH.into_iter().filter_map(move |kind| {
             let gained = now
                 .units_of(kind)
-                .saturating_sub(before_crystals.units_of(kind));
-            (gained > 0).then_some(Pickup::Crystals {
+                .saturating_sub(before_substances.units_of(kind));
+            (gained > 0).then_some(Pickup::Substances {
                 kind,
                 units: gained,
             })
@@ -484,7 +484,7 @@ impl HoldCount {
             .into_iter()
             .filter(|&kind| self.0.materials.units_of(kind) > before.0.materials.units_of(kind))
             .map(Pickup::Material);
-        crystals
+        substances
             .chain(items)
             .chain(weapons)
             .chain(modules)
@@ -530,7 +530,7 @@ fn watch_salvage(
         if let Some(opened) = watch.opened.filter(|opened| now < opened.until_secs) {
             for pickup in hold.gained_since(&watch.hold) {
                 let material = match pickup {
-                    Pickup::Crystals { .. } => &assets.crystals,
+                    Pickup::Substances { .. } => &assets.substances,
                     Pickup::Item(ItemKind::ShieldCharge) => &assets.shield_charge,
                     Pickup::Item(ItemKind::RepairKit) => &assets.repair_kit,
                     Pickup::Item(

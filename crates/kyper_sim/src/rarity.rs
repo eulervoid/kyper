@@ -4,12 +4,12 @@
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::crystal::CrystalKind;
 use crate::fitting::{Bow, Core, Engine, Jets, Module};
 use crate::hold::Thing;
 use crate::item::ItemKind;
 use crate::material::MaterialKind;
 use crate::part_damage::DamagedPart;
+use crate::substance::SubstanceKind;
 use crate::valuable::Valuable;
 use crate::weapon::WeaponKind;
 
@@ -37,7 +37,7 @@ impl Thing {
             Thing::Valuable(Valuable::Relic) => Rarity::Exotic,
             Thing::Valuable(Valuable::DataCore(rarity)) => rarity,
             Thing::Material(kind) => material_rarity(kind),
-            Thing::Crystal(kind) => crystal_rarity(kind),
+            Thing::Substance(kind) => substance_rarity(kind),
         }
     }
 }
@@ -100,11 +100,11 @@ fn material_rarity(kind: MaterialKind) -> Rarity {
     }
 }
 
-fn crystal_rarity(kind: CrystalKind) -> Rarity {
+fn substance_rarity(kind: SubstanceKind) -> Rarity {
     match kind {
-        CrystalKind::Common => Rarity::Common,
-        CrystalKind::Rare | CrystalKind::Condensed => Rarity::Rare,
-        CrystalKind::Exotic | CrystalKind::Fused => Rarity::Exotic,
+        SubstanceKind::Brack => Rarity::Common,
+        SubstanceKind::Halcene | SubstanceKind::Pressed => Rarity::Rare,
+        SubstanceKind::Morvane | SubstanceKind::Fused => Rarity::Exotic,
     }
 }
 

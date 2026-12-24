@@ -408,8 +408,8 @@ mod tests {
             &mut app,
             wreck,
             2,
-            Loot::Crystals {
-                kind: CrystalKind::Exotic,
+            Loot::Substances {
+                kind: SubstanceKind::Morvane,
                 units: 3,
             },
         );

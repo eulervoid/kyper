@@ -14,12 +14,12 @@ use super::{GoalWorld, Situation, nearest};
 use crate::TICK_HZ;
 use crate::ai::flying::{RockSurface, safe_surface};
 use crate::ai::{AiGoal, OwnMachine};
-use crate::crystal::{CrystalDeposit, DepositKind};
 use crate::extraction_zone::clear_of_zones;
 use crate::hold::{Hold, Thing};
 use crate::light::Sight;
 use crate::machine::{Machine, MachineKind, MachineSpot};
 use crate::rig::RigKind;
+use crate::substance::{DepositKind, SubstanceDeposit};
 use crate::survey::Survey;
 use crate::tug::TugKind;
 use avian2d::prelude::SpatialQueryFilter;
@@ -47,7 +47,7 @@ fn secs(ticks: u64) -> f32 {
     ticks as f32 / TICK_HZ as f32
 }
 
-/// The units a second that all rigs on `rock` together could drill out of crystals of `kind`.
+/// The units a second that all rigs on `rock` together could drill out of substances of `kind`.
 pub(super) fn rigs_rate(world: &GoalWorld, rock: Entity, kind: DepositKind) -> f32 {
     world
         .machines
@@ -62,7 +62,12 @@ pub(super) fn rigs_rate(world: &GoalWorld, rock: Entity, kind: DepositKind) -> f
 
 /// How long (ticks) one of the rigs on a rock with `deposit` takes to push out `units`, if they
 /// drill `rigs_rate` together: how rich the rock is shows.
-fn drilling_ticks(world: &GoalWorld, deposit: &CrystalDeposit, rigs_rate: f32, units: u32) -> u64 {
+fn drilling_ticks(
+    world: &GoalWorld,
+    deposit: &SubstanceDeposit,
+    rigs_rate: f32,
+    units: u32,
+) -> u64 {
     let rate = rig_rate(world, deposit.kind);
     let secs = units as f32 / deposit.yield_to(rate, rigs_rate.max(rate)).max(1e-6);
     (secs * TICK_HZ as f32) as u64
@@ -74,13 +79,13 @@ fn rig_rate(world: &GoalWorld, kind: DepositKind) -> f32 {
         .rate(RigKind::Mining, kind, &world.drill_config)
 }
 
-/// The units a pilot waits for before it comes back to a rig on crystals of `kind`.
+/// The units a pilot waits for before it comes back to a rig on substances of `kind`.
 fn units_per_visit(world: &GoalWorld, kind: DepositKind) -> u32 {
     world.config.rig_canisters_per_visit * world.rig_config.canister_units(kind)
 }
 
 /// How long (ticks) the rig on `rock` takes to fill a canister.
-fn canister_ticks(world: &GoalWorld, rock: Entity, deposit: &CrystalDeposit) -> u64 {
+fn canister_ticks(world: &GoalWorld, rock: Entity, deposit: &SubstanceDeposit) -> u64 {
     let units = world.rig_config.canister_units(deposit.kind);
     let rigs_rate = rigs_rate(world, rock, deposit.kind);
     drilling_ticks(world, deposit, rigs_rate, units)
@@ -171,7 +176,7 @@ pub(super) fn update_machines(
     }
 }
 
-/// The nearest canister with crystals in sight near a rig at `rig` that is nobody else's.
+/// The nearest canister with substances in sight near a rig at `rig` that is nobody else's.
 fn canister_near(
     rig: Vec2,
     name: &Name,
@@ -185,7 +190,7 @@ fn canister_near(
             .canisters
             .iter()
             .filter(|(entity, canister, position)| {
-                !canister.crystals.is_empty()
+                !canister.substances.is_empty()
                     && canister.custody.owner().is_none_or(|owner| owner == name)
                     && sight.visible.contains(entity)
                     && position.0.distance(rig) <= world.config.rig_visit_radius
@@ -455,7 +460,7 @@ fn visit(situation: &Situation, world: &GoalWorld, own: &OwnMachine, tick: u64) 
         .iter()
         .filter(|slot| slot.is_none())
         .count() as u32;
-    let units = out.min(free_mounts * canister_units + situation.crystal_room);
+    let units = out.min(free_mounts * canister_units + situation.substance_room);
     (units > 0).then(|| Job {
         goal: AiGoal::TendRig {
             rig: own.machine,

@@ -1,4 +1,4 @@
-//! What the base station lists: every crystal, item, weapon, module, valuable and material, with a
+//! What the base station lists: every substance, item, weapon, module, valuable and material, with a
 //! description of what it does and how it is used ([`description`], [`usage`]), and the order to find them in
 //! ([`things_by_kind_and_price`]). Their icons are the HUD's
 //! (`crate::icons`).
@@ -11,12 +11,13 @@ use kyper_sim::prelude::*;
 
 use crate::button_labels::ButtonCap;
 use crate::prompt::{PromptText, prompt};
+use crate::ui;
 use crate::units;
 
 /// What a thing is for: things of a kind are listed together, in this order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum ThingKind {
-    Crystal,
+    Substance,
     Item,
     Weapon,
     Bow,
@@ -32,7 +33,7 @@ enum ThingKind {
 impl ThingKind {
     fn of(thing: Thing) -> Self {
         match thing {
-            Thing::Crystal(_) => ThingKind::Crystal,
+            Thing::Substance(_) => ThingKind::Substance,
             Thing::Item(_) => ThingKind::Item,
             Thing::Weapon(_) => ThingKind::Weapon,
             Thing::Module(Module::Bow(_)) => ThingKind::Bow,
@@ -47,16 +48,16 @@ impl ThingKind {
     }
 }
 
-/// Every crystal, item, weapon, module, valuable and material: by kind, and the cheapest of a
+/// Every substance, item, weapon, module, valuable and material: by kind, and the cheapest of a
 /// kind first.
 pub(super) fn things_by_kind_and_price() -> Vec<Thing> {
-    let crystals = CrystalKind::BY_WORTH.into_iter().map(Thing::Crystal);
+    let substances = SubstanceKind::BY_WORTH.into_iter().map(Thing::Substance);
     let items = ItemKind::ALL.into_iter().map(Thing::Item);
     let weapons = WeaponKind::ALL.into_iter().map(Thing::Weapon);
     let modules = Module::ALL.into_iter().map(Thing::Module);
     let valuables = Valuable::ALL.into_iter().map(Thing::Valuable);
     let materials = MaterialKind::BY_WORTH.into_iter().map(Thing::Material);
-    let mut things: Vec<Thing> = crystals
+    let mut things: Vec<Thing> = substances
         .chain(items)
         .chain(weapons)
         .chain(modules)
@@ -88,14 +89,19 @@ pub(super) fn description(
     mines: &MineConfig,
     rigs: &RigConfig,
 ) -> Cow<'static, str> {
+    let brack = ui::substance_name(SubstanceKind::Brack);
+    let halcene = ui::substance_name(SubstanceKind::Halcene);
+    let morvane = ui::substance_name(SubstanceKind::Morvane);
     let text = match thing {
         Thing::DamagedPart(_) => return description(thing.whole(), rockets, mines, rigs),
-        Thing::Crystal(CrystalKind::Common) => "MINED FROM ROCKS THAT GLOW TEAL.",
-        Thing::Crystal(CrystalKind::Rare) => {
-            "MINED FROM ROCKS THAT GLOW AMBER, AWAY FROM THE CENTRE."
+        Thing::Substance(SubstanceKind::Brack) => {
+            "A MINERAL, MINED FROM ROCKS WITH SEAMS OF GREY TEAL METAL."
         }
-        Thing::Crystal(CrystalKind::Exotic) => {
-            "MINED FROM ROCKS THAT GLOW VIOLET, FAR FROM THE CENTRE."
+        Thing::Substance(SubstanceKind::Halcene) => {
+            "A CRYSTAL, MINED FROM ROCKS WITH ALMOST WHITE SHARDS IN THEM, AWAY FROM THE CENTRE."
+        }
+        Thing::Substance(SubstanceKind::Morvane) => {
+            "A LIQUID METAL, MINED FROM ROCKS WITH DARK, SHINY CRACKS, FAR FROM THE CENTRE."
         }
         Thing::Item(ItemKind::ShieldCharge) => {
             "RESTORES PART OF THE SHIELD, EVEN A BROKEN ONE. THE SHIELD NEVER RECHARGES BY ITSELF."
@@ -108,24 +114,33 @@ pub(super) fn description(
             "A PROBE THAT FLIES ITSELF: ROUND THE ROCKS IN ITS WAY TO A POINT, WHERE IT HOVERS AND SCANS."
         }
         Thing::Item(ItemKind::Prospector) => {
-            "A DRONE THAT FLIES FROM ROCK TO ROCK AND MARKS THE CRYSTALS IN THEM, FOR YOU ALONE. FINDS HIDDEN VEINS: RICH ROCKS THAT LOOK BARE. COMES BACK AFTER A MINUTE: PICK IT UP AND USE IT AGAIN."
+            "A DRONE THAT FLIES FROM ROCK TO ROCK AND MARKS WHAT CAN BE DRILLED, FOR YOU ALONE. FINDS HIDDEN VEINS: RICH ROCKS THAT LOOK BARE. COMES BACK AFTER A MINUTE: PICK IT UP AND USE IT AGAIN."
         }
         Thing::Item(ItemKind::Rocket) => {
             "SPEEDS UP AND EXPLODES WHERE IT HITS: A DIRECT HIT TAKES A FULL SHIELD AND PART OF THE HULL. IT DOESN'T HOME."
         }
-        Thing::Crystal(CrystalKind::Condensed) => {
-            "PRESSED BY A COMPRESSING RIG FROM 8 COMMON CRYSTALS EACH: WORTH 6 OF THEM, AS LIGHT AS ONE."
+        Thing::Substance(SubstanceKind::Pressed) => {
+            return format!(
+                "PRESSED BY A COMPRESSING RIG FROM 8 {brack} EACH: WORTH 6 OF THEM, AS LIGHT AS ONE."
+            )
+            .into();
         }
-        Thing::Crystal(CrystalKind::Fused) => {
-            "MADE BY A SYNTHESIZER FROM 6 COMMON AND 2 RARE CRYSTALS EACH, AS LIGHT AS ONE."
+        Thing::Substance(SubstanceKind::Fused) => {
+            return format!(
+                "MADE BY A SYNTHESIZER FROM 6 {brack} AND 2 {halcene} EACH, AS LIGHT AS ONE."
+            )
+            .into();
         }
         Thing::Item(ItemKind::CompressingRig) => {
-            "DRILLS A ROCK WITH COMMON CRYSTALS ON ITS OWN AND PRESSES THEM, 8 INTO 1 WORTH 6, INTO CANISTERS OF 10. LOUD, AND ANYONE CAN TAKE THEM."
+            return format!(
+                "DRILLS A ROCK WITH {brack} ON ITS OWN AND PRESSES IT, 8 INTO 1 WORTH 6, INTO CANISTERS OF 10. LOUD, AND ANYONE CAN TAKE THEM."
+            )
+            .into();
         }
         Thing::Item(ItemKind::MiningRig) => {
             return format!(
-                "DRILLS A ROCK ON ITS OWN, SLOWER THAN A SHIP, INTO CANISTERS OF {} COMMON, {} RARE OR {} EXOTIC CRYSTALS. LOUD, AND ANYONE CAN TAKE THEM: GUARD IT.",
-                rigs.common_canister_units, rigs.rare_canister_units, rigs.exotic_canister_units
+                "DRILLS A ROCK ON ITS OWN, SLOWER THAN A SHIP, INTO CANISTERS OF {} {brack}, {} {halcene} OR {} {morvane}. LOUD, AND ANYONE CAN TAKE THEM: GUARD IT.",
+                rigs.brack_canister_units, rigs.halcene_canister_units, rigs.morvane_canister_units
             )
             .into();
         }
@@ -133,7 +148,11 @@ pub(super) fn description(
             "ITS 3 DRONES FETCH THE CANISTERS YOUR MACHINES PUSH OUT WITHIN 60 M AND MOOR UP TO 8. TAKE THEM WITH YOUR BEAM, AS ANYONE CAN: GUARD IT."
         }
         Thing::Item(ItemKind::Synthesizer) => {
-            "A STATION THAT MAKES 1 FUSED CRYSTAL OF 6 COMMON AND 2 RARE. ITS 3 DRONES BRING IT YOUR RIGS' CANISTERS FROM WITHIN 60 M: ABOUT 3 RIGS KEEP IT BUSY. LOUD, BRIGHT AND WORTH ROBBING: GUARD IT."
+            return format!(
+                "A STATION THAT MAKES 1 {} OF 6 {brack} AND 2 {halcene}. ITS 3 DRONES BRING IT YOUR RIGS' CANISTERS FROM WITHIN 60 M: ABOUT 3 RIGS KEEP IT BUSY. LOUD, BRIGHT AND WORTH ROBBING: GUARD IT.",
+                ui::substance_name(SubstanceKind::Fused)
+            )
+            .into();
         }
         Thing::Item(ItemKind::SentryKit) => {
             "YOUR OWN SENTRY. FIRES AT GUARDS AND HAZARDS, AT A SHIP ONLY FOR A MINUTE AFTER IT HARMED YOU OR YOUR MACHINES OR TOOK YOUR CANISTER. BLUE LIGHT: PEACEFUL. MAX 3."
@@ -168,7 +187,7 @@ pub(super) fn description(
             "SOUNDS LIKE A SHIP'S ENGINE FOR 15 S: AI SHIPS SEARCH WHERE THEY HEAR IT, PROBES PING IT AS A SHIP."
         }
         Thing::Weapon(WeaponKind::MiningLaser) => {
-            "A STEADY BEAM: EATS THROUGH ROCKS AND KNOCKS CRYSTALS OFF THEM, BUT BARELY SCRATCHES A SHIELD."
+            "A STEADY BEAM: EATS THROUGH ROCKS AND KNOCKS BITS OF THEIR VEINS OFF, BUT BARELY SCRATCHES A SHIELD."
         }
         Thing::Weapon(WeaponKind::Cannon) => {
             "FIRES BOLTS WHILE THE TRIGGER IS HELD; A FEW IN A ROW OVERHEAT IT. THE FREE SHIP COMES WITH ONE."
@@ -203,7 +222,7 @@ pub(super) fn description(
         }
         Thing::Module(Module::Frame) => "LENGTHENS THE SHIP AND CARRIES AN ENGINE ON EACH FLANK.",
         Thing::Module(Module::CargoPod) => {
-            "A SEGMENT WITH A HOLD: MORE ROOM FOR CRYSTALS AND GEAR, A LONGER SHIP."
+            "A SEGMENT WITH A HOLD: MORE ROOM FOR WHAT YOU MINE AND FIND, A LONGER SHIP."
         }
         Thing::Module(Module::Stern) => {
             "THE BACK OF THE SHIP: ONE ENGINE IN THE MIDDLE AND A PAIR OF JETS."
@@ -312,7 +331,7 @@ pub(super) fn usage(
         ]
     };
     match thing {
-        Thing::Crystal(_) => {
+        Thing::Substance(_) => {
             prompt!["SELL THEM. IN A MATCH THEY FIT INTO CANISTERS, AND ARE LOST WITH THE SHIP."]
         }
         Thing::Item(ItemKind::ShieldCharge | ItemKind::RepairKit) => {
@@ -338,7 +357,7 @@ pub(super) fn usage(
             units::length(machines.reach)
         )),
         Thing::Item(ItemKind::Synthesizer) => item_use(&format!(
-            "SET ON THE ROCK YOUR AIM POINTS AT, UP TO {} OFF, OR IN FREE SPACE, WHERE THERE IS ROOM. BEAM IT TO MOVE CRYSTALS BY HAND; ONCE IT IS EMPTY, HOLD THE BUTTON TO DRILL TO PACK IT UP",
+            "SET ON THE ROCK YOUR AIM POINTS AT, UP TO {} OFF, OR IN FREE SPACE, WHERE THERE IS ROOM. BEAM IT TO FILL OR EMPTY IT BY HAND; ONCE IT IS EMPTY, HOLD THE BUTTON TO DRILL TO PACK IT UP",
             units::length(machines.reach)
         )),
         Thing::Item(ItemKind::SentryKit) => item_use(&format!(
@@ -386,7 +405,7 @@ mod tests {
     #[test]
     fn everything_is_listed_once_by_kind_and_then_price() {
         let things = things_by_kind_and_price();
-        let count = CrystalKind::BY_WORTH.len()
+        let count = SubstanceKind::BY_WORTH.len()
             + ItemKind::ALL.len()
             + WeaponKind::ALL.len()
             + Module::ALL.len()

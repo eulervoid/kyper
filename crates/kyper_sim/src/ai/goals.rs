@@ -34,7 +34,6 @@ use crate::asteroid::Asteroid;
 use crate::canister::{Canister, CanisterConfig};
 use crate::canister_mount::CanisterMounts;
 use crate::clamp::Clamp;
-use crate::crystal::CrystalDeposit;
 use crate::decoy::Decoy;
 use crate::depot::DepotConfig;
 use crate::drill::DrillConfig;
@@ -63,6 +62,7 @@ use crate::ship::{Ship, ShipInactive};
 use crate::ship_end::ShipEndConfig;
 use crate::ship_stats::{ModuleConfig, ShipOutput, ShipStats};
 use crate::slice::CrossSection;
+use crate::substance::SubstanceDeposit;
 use crate::survey::Survey;
 use crate::transport::{Transport, TransportConfig};
 use crate::tug::{Tug, TugKind};
@@ -145,14 +145,14 @@ pub(crate) struct GoalWorld<'w, 's> {
     >,
     canisters: Query<'w, 's, (Entity, &'static Canister, &'static Position)>,
     pickups: Query<'w, 's, (Entity, &'static Position, &'static Pickup)>,
-    /// Every rock, with the crystals that show in it.
+    /// Every rock, with the substances that show in it.
     rocks: Query<
         'w,
         's,
         (
             Entity,
             &'static Position,
-            Option<&'static CrystalDeposit>,
+            Option<&'static SubstanceDeposit>,
             &'static Rotation,
             &'static CrossSection,
         ),
@@ -188,18 +188,18 @@ pub(crate) struct GoalWorld<'w, 's> {
 }
 
 impl GoalWorld<'_, '_> {
-    /// The crystals a ship with this `survey` knows of in `rock`: those that show, or a hidden
+    /// The substances a ship with this `survey` knows of in `rock`: those that show, or a hidden
     /// vein its own prospectors found.
-    fn known_deposit(&self, survey: &Survey, rock: Entity) -> Option<CrystalDeposit> {
+    fn known_deposit(&self, survey: &Survey, rock: Entity) -> Option<SubstanceDeposit> {
         let (_, _, showing, ..) = self.rocks.get(rock).ok()?;
         showing.or_else(|| survey.deposit_in(rock)).copied()
     }
 
-    /// The rocks it knows to hold crystals: each with where it is and its deposit.
+    /// The rocks it knows to hold substances: each with where it is and its deposit.
     fn known_deposits(
         &self,
         survey: &Survey,
-    ) -> impl Iterator<Item = (Entity, Vec2, CrystalDeposit)> {
+    ) -> impl Iterator<Item = (Entity, Vec2, SubstanceDeposit)> {
         self.rocks
             .iter()
             .filter_map(|(rock, position, showing, ..)| {
@@ -242,9 +242,9 @@ struct Situation<'a> {
     fill: f32,
     /// How full (0..1) it has to be for it to leave.
     evacuate_fill: f32,
-    /// How many more crystals it can take.
-    crystal_room: u32,
-    /// Credits of the crystals it carries, in the hold and on its mounts, and of the
+    /// How many more substances it can take.
+    substance_room: u32,
+    /// Credits of the substances it carries, in the hold and on its mounts, and of the
     /// materials and valuables.
     cargo_credits: f32,
     clamp: &'a Clamp,
@@ -504,7 +504,7 @@ pub(crate) fn choose_goals(
             arsenal,
             fill: fill_without_machines(hold, &world.hold_config),
             evacuate_fill: config.evacuate_fill * leanings.evacuate_fill,
-            crystal_room: hold.room_for_crystals(&world.hold_config),
+            substance_room: hold.room_for_substances(&world.hold_config),
             cargo_credits: cargo_credits(hold, mounts),
             clamp,
             salvage,
@@ -609,7 +609,7 @@ fn nearest(here: Vec2, candidates: impl Iterator<Item = (Entity, Vec2)>) -> Opti
 }
 
 /// How full `hold` is (0..1) with what the pilot collects. Machines are heavy, and counted
-/// in, they would send the pilot home with that many crystals less.
+/// in, they would send the pilot home with that many substances less.
 fn fill_without_machines(hold: &Hold, config: &HoldConfig) -> f32 {
     let machines_grams: u32 = RigKind::ALL
         .into_iter()
@@ -621,14 +621,14 @@ fn fill_without_machines(hold: &Hold, config: &HoldConfig) -> f32 {
     (load as f32 / hold.capacity_grams().max(1) as f32).min(1.0)
 }
 
-/// Credits of the crystals, materials and valuables in `hold` and of the canisters on `mounts`.
+/// Credits of the substances, materials and valuables in `hold` and of the canisters on `mounts`.
 fn cargo_credits(hold: &Hold, mounts: &CanisterMounts) -> f32 {
     let mounted: u32 = mounts
         .mounted()
-        .map(|(_, canister)| canister.crystals.credits())
+        .map(|(_, canister)| canister.substances.credits())
         .sum();
     let valuables: u32 = hold.valuables().iter().map(|kind| kind.credits()).sum();
-    (hold.crystals().credits() + hold.materials().credits() + valuables + mounted) as f32
+    (hold.substances().credits() + hold.materials().credits() + valuables + mounted) as f32
 }
 
 /// Where the enemies in sight are, and where it expects those it lost sight of.
@@ -776,7 +776,7 @@ fn shoot_grappler(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
     })
 }
 
-/// A scavenger in sight that tows crystals away, while there is room for them and the hold
+/// A scavenger in sight that tows substances away, while there is room for them and the hold
 /// isn't full enough to leave: shot down, it drops them. It is soon home, so this comes before
 /// looking into a noise, which is often its beam's.
 fn shoot_scavenger(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
@@ -792,7 +792,7 @@ fn shoot_scavenger(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
                 // A rival's machine, not a thief.
                 TugKind::Collector { .. } => return None,
             };
-            // Of what loose things there are, scavengers take only crystals.
+            // Of what loose things there are, scavengers take only substances.
             let worth_having = world
                 .pickups
                 .get(loot)
@@ -1000,7 +1000,7 @@ pub(super) fn tops_up(shield: &Shield, amount: f32) -> bool {
 }
 
 /// Whether `enemy` would win a fight against the pilot. The Guards fight together, so the
-/// ones in sight count as one enemy. The more crystals it carries, the more
+/// ones in sight count as one enemy. The more substances it carries, the more
 /// there is to lose: the better the odds it takes to fight. Rockets and other gear are no
 /// reason to run. Better gear makes a pilot bolder: the worse the odds
 /// it takes. `margin` asks for that much better odds still.
@@ -1036,7 +1036,7 @@ fn outmatched(situation: &Situation, world: &GoalWorld, enemy: Entity, margin: f
 /// How many times as long as a fight takes the pilot wants to last in it.
 fn caution(situation: &Situation, world: &GoalWorld) -> f32 {
     let config = &world.config;
-    let cargo = situation.hold.crystal_share(&world.hold_config);
+    let cargo = situation.hold.substance_share(&world.hold_config);
     config.flee_odds
         * situation.leanings.flee_odds
         * (1.0 + config.cargo_caution * cargo)

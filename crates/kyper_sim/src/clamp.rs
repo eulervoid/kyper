@@ -6,7 +6,7 @@
 //! to the rock ([`approach_thrust`], through `fly_ships`), while the player's thrust does
 //! nothing. There its clamp arms grip the rock, which welds the ship on ([`crate::weld`]).
 //! A ship whose jets are broken can't: it takes sideways thrust to settle on the spot.
-//! If the rock holds crystals and the hold has room for them, the drill starts by itself.
+//! If the rock holds substances and the hold has room for them, the drill starts by itself.
 //!
 //! Clamped on, the ship's engines push the rock, drilling or not (`fly_ships`), and the
 //! turret, the beam, the shield and the items work. It stays on until a press lets go, which
@@ -20,7 +20,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::asteroid::Asteroid;
 use crate::beam::{BeamConfig, TractorBeam, pull_on};
-use crate::crystal::CrystalDeposit;
 use crate::drill::{AfterRetracting, Drill, DrillConfig, can_drill};
 use crate::geometry::{convex_hull, nearest_surface};
 use crate::hold::{Hold, HoldConfig};
@@ -29,6 +28,7 @@ use crate::light::{Exposure, LightConfig};
 use crate::ship::{Ship, ShipInactive};
 use crate::ship_stats::{ShipOutput, ShipStats};
 use crate::slice::CrossSection;
+use crate::substance::SubstanceDeposit;
 use crate::survey::Survey;
 use crate::weld::{Weld, WeldStrength, Welded, weld_holds};
 use crate::{SimSet, SimTick};
@@ -439,7 +439,7 @@ pub(crate) fn run_clamps(
     beams: Query<(&TractorBeam, Has<Ship>)>,
     sections: Query<&CrossSection, With<Asteroid>>,
     rock_motion: Query<(&Position, &Rotation, &LinearVelocity, &AngularVelocity), With<Asteroid>>,
-    deposits: Query<&CrystalDeposit>,
+    deposits: Query<&SubstanceDeposit>,
     mut ships: Query<
         (
             Entity,

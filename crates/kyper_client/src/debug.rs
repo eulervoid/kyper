@@ -81,19 +81,19 @@
 //! has its lights on, the headlight pointing that way.
 //! `KYPER_SHIP_COLORS_AT=<x>,<y>` lines up an unpiloted ship of every colour round there, in two
 //! rows of five, to compare the liveries in starlight, shadow or a headlight (local matches only).
-//! `KYPER_ROCKS=<x>,<y>,<radius>[,<crystals>[,<family>[,<drills>]]][;...]` adds rocks at rest there, to
-//! shoot at or to compare (local matches only), with `common`, `rare` or `exotic` crystals in
-//! them (`hidden_rare`: a hidden vein) or nothing (empty), and of a family (`boulder` unless given, `splinter`,
+//! `KYPER_ROCKS=<x>,<y>,<radius>[,<substances>[,<family>[,<drills>]]][;...]` adds rocks at rest there, to
+//! shoot at or to compare (local matches only), with `brack`, `halcene` or `morvane` in
+//! them (`hidden_halcene`: a hidden vein) or nothing (empty), and of a family (`boulder` unless given, `splinter`,
 //! `slab`, `block`, `twin`, `bitten`), so rich that they keep `drills` ships' drills busy (1
 //! unless given; a motherlode from 1.6). Screenshot runs log where the
-//! biggest rocks, the derelicts, the mines, the rocks with crystals and the extraction zones lie, to put the ship next to one. `KYPER_RIG=1` then sets a
-//! drilling mining rig on the rock with crystals nearest the first local ship, once, to look at one
-//! (`KYPER_RIG=compressing` a compressing rig, on the nearest with common ones; local
+//! biggest rocks, the derelicts, the mines, the rocks with substances and the extraction zones lie, to put the ship next to one. `KYPER_RIG=1` then sets a
+//! drilling mining rig on the rock with substances nearest the first local ship, once, to look at one
+//! (`KYPER_RIG=compressing` a compressing rig, on the nearest with Brack; local
 //! matches only; screenshot runs can't aim one). `KYPER_DEPOT=<canisters>` likewise sets a
 //! canister depot of that ship on the nearest rock, with that many of its canisters floating off
 //! its tip for the collectors to fetch. `KYPER_SYNTHESIZER=<dx>,<dy>,<canisters>` sets a synthesizer
 //! of that ship that far (m) from it in free space, with that many canisters around it for the
-//! collectors to fetch, two of common crystals to one of rare. `KYPER_SENTRY=own|peaceful|hostile`
+//! collectors to fetch, two of Brack to one of Halcene. `KYPER_SENTRY=own|peaceful|hostile`
 //! sets a sentry on the nearest rock, the ship's own or an AI ship's; a hostile one was shot at by
 //! the ship. `KYPER_CAMERA_HEIGHT=<m>` sets the
 //! follow camera's height (70 m with one view), to look at things closer up.
@@ -119,7 +119,7 @@
 //! `guard_scout`; local matches only).
 //! `KYPER_SHIP_ENDS=<dx>,<dy>,<secs>` puts a ship of every end that far (m) from the first local
 //! ship and destroys them `secs` into the match, 8 m apart along x: a derelict, an explosion and a
-//! Guard ship's derelict, all drifting to the right with 40 crystals aboard (local matches only).
+//! Guard ship's derelict, all drifting to the right with 40 substances aboard (local matches only).
 //! `KYPER_COLLISION_ASSIST=on|off` sets whether players' ships brake by themselves before
 //! obstacles (local matches and `KYPER_HOST`, also `kyper_server`; on a joined server, its
 //! setting counts). The tuning panel switches it during a local match.
@@ -134,7 +134,7 @@
 //! same shield. `KYPER_TRANSPORT_AT=<x>,<y>` puts a transport there that waits for the local
 //! ship, to look at shields being hit and recharged, or to dock (`KYPER_AIM=0,1
 //! KYPER_HOLD=beam,interact@1.5-1.6` from behind it); `KYPER_TRANSPORT_AT=<x>,<y>,<secs>` has it
-//! warp in after that long, and `KYPER_TRANSPORT_LOAD=<units>` puts common crystals aboard, to
+//! warp in after that long, and `KYPER_TRANSPORT_LOAD=<units>` puts Brack aboard, to
 //! see how full it is (204 is full; local matches only).
 //! `KYPER_NOTICES=1` keeps the longest notices showing in every view's notice area, and
 //! the longest salvage and canister prompts in its prompt slot, to check that nothing in
@@ -566,19 +566,19 @@ fn spawn_rocks(
             .get(5)
             .and_then(|number| number.parse().ok())
             .unwrap_or(1.0);
-        let crystals = |kind| Some(CrystalDeposit::feeding(kind, drills, &drill_config));
-        let crystals_name = fields.get(3).copied().unwrap_or_default();
-        let (is_hidden, kind_name) = match crystals_name.strip_prefix("hidden_") {
+        let substances = |kind| Some(SubstanceDeposit::feeding(kind, drills, &drill_config));
+        let substances_name = fields.get(3).copied().unwrap_or_default();
+        let (is_hidden, kind_name) = match substances_name.strip_prefix("hidden_") {
             Some(kind_name) => (true, kind_name),
-            None => (false, crystals_name),
+            None => (false, substances_name),
         };
         let deposit = match kind_name {
             "" => None,
-            "common" => crystals(DepositKind::Common),
-            "rare" => crystals(DepositKind::Rare),
-            "exotic" => crystals(DepositKind::Exotic),
+            "brack" => substances(DepositKind::Brack),
+            "halcene" => substances(DepositKind::Halcene),
+            "morvane" => substances(DepositKind::Morvane),
             other => {
-                warn!("KYPER_ROCKS: {other:?} is no kind of crystal");
+                warn!("KYPER_ROCKS: {other:?} is no substance that is mined");
                 None
             }
         };
@@ -1191,11 +1191,11 @@ pub fn screenshot_frame_interval() -> std::time::Duration {
     }
 }
 
-/// Where the biggest rocks, the derelicts, the mines and the rocks with crystals lie, for `KYPER_SHIP_AT` (see the module docs).
+/// Where the biggest rocks, the derelicts, the mines and the rocks with substances lie, for `KYPER_SHIP_AT` (see the module docs).
 fn log_big_rocks(
     mut logged: Local<bool>,
     rocks: Query<(&AsteroidShape, &Position)>,
-    deposits: Query<(&CrystalDeposit, &AsteroidShape, &Position)>,
+    deposits: Query<(&SubstanceDeposit, &AsteroidShape, &Position)>,
     veins: Query<(&HiddenVein, &Position)>,
     derelicts: Query<(&Derelict, &Position)>,
     mines: Query<&Position, With<Mine>>,
@@ -1223,7 +1223,7 @@ fn log_big_rocks(
     }
     for (deposit, shape, position) in &deposits {
         info!(
-            "{:?} crystals in the rock at {} ({:.0} m², {:.2} units/s)",
+            "{:?} substances in the rock at {} ({:.0} m², {:.2} units/s)",
             deposit.kind,
             position.0,
             shape.area(),
@@ -1288,7 +1288,7 @@ fn post_longest_notices(
         for text in [
             "PROBE FOUND 12 SHIPS / NEAREST 1234 M",
             "CANISTER NOT READY YET",
-            "NO CRYSTALS IN THIS ROCK: FIND ONE THAT GLOWS",
+            crate::mining::NOTHING_TO_DRILL,
         ] {
             notices.write(HudNotice {
                 ship: view.ship,
@@ -1555,7 +1555,10 @@ fn spawn_own_transport(
         .spawn(transport_bundle(&config, caller, place, facing, state))
         .entry::<Transport>()
         .and_modify(move |mut transport| {
-            transport.stow(Crystals::of(CrystalKind::Common, load), container_capacity);
+            transport.stow(
+                Substances::of(SubstanceKind::Brack, load),
+                container_capacity,
+            );
         });
 }
 
@@ -1627,7 +1630,7 @@ fn show_ship_ends(
                 };
                 shield.charge = 0.0;
                 health.current = 1.0;
-                hold.set_crystals(Crystals::of(CrystalKind::Common, 40));
+                hold.set_substances(Substances::of(SubstanceKind::Brack, 40));
                 damage.write(kyper_sim::health::Damage {
                     target: ship,
                     amount: match end {
@@ -1705,7 +1708,7 @@ fn set_sentry_once(
     config: Res<SentryConfig>,
     local_ships: Res<LocalShips>,
     ships: Query<(Entity, &Position, &Name), With<Ship>>,
-    rocks: Query<(Entity, &CrossSection, &Position, &Rotation), With<CrystalDeposit>>,
+    rocks: Query<(Entity, &CrossSection, &Position, &Rotation), With<SubstanceDeposit>>,
     mut damage: MessageWriter<kyper_sim::health::Damage>,
 ) {
     let own = local_ships.0.first().and_then(|&ship| ships.get(ship).ok());
@@ -1750,7 +1753,13 @@ fn set_rig_once(
     config: Res<RigConfig>,
     local_ships: Res<LocalShips>,
     ships: Query<(&Position, &Name), With<Ship>>,
-    rocks: Query<(Entity, &CrossSection, &Position, &Rotation, &CrystalDeposit)>,
+    rocks: Query<(
+        Entity,
+        &CrossSection,
+        &Position,
+        &Rotation,
+        &SubstanceDeposit,
+    )>,
 ) {
     let kind = match std::env::var("KYPER_RIG").as_deref() {
         Ok("compressing") => RigKind::Compressing,
@@ -1837,7 +1846,7 @@ fn set_depot_once(
         let angle = (index as f32 + 0.5) / count as f32 * 2.0 - 1.0;
         let away = Rot2::radians(angle) * spot.normal;
         let canister = Canister {
-            crystals: Crystals::of(CrystalKind::Common, canister_config.capacity),
+            substances: Substances::of(SubstanceKind::Brack, canister_config.capacity),
             custody: Custody::PushedOut {
                 owner: name.clone(),
             },
@@ -1882,15 +1891,15 @@ fn set_synthesizer_once(
     spawn_synthesizer(&mut commands, &config, &tug_config, name.clone(), site);
     for index in 0..count as u32 {
         let kind = if index % 3 == 2 {
-            CrystalKind::Rare
+            SubstanceKind::Halcene
         } else {
-            CrystalKind::Common
+            SubstanceKind::Brack
         };
         let away = Rot2::radians(index as f32 * TAU / count) * Vec2::Y;
         commands.spawn(canister_bundle(
             &canister_config,
             Canister {
-                crystals: Crystals::of(kind, canister_config.capacity),
+                substances: Substances::of(kind, canister_config.capacity),
                 custody: Custody::PushedOut {
                     owner: name.clone(),
                 },
@@ -2049,16 +2058,16 @@ fn drop_items(
             Vec2::new(index as f32 * 1.2 - 1.2, -4.5),
         )
     });
-    // Loose crystals of each kind beside the ship, each a row of chunks of different sizes.
+    // Loose substances of each kind beside the ship, each a row of chunks of different sizes.
     let chunks = [6, 3, 1, 30].into_iter().enumerate();
-    let kinds = CrystalKind::BY_WORTH.into_iter().enumerate();
-    let crystals = kinds.flat_map(|(row, kind)| {
+    let kinds = SubstanceKind::BY_WORTH.into_iter().enumerate();
+    let substances = kinds.flat_map(|(row, kind)| {
         chunks.clone().map(move |(column, units)| {
             let offset = Vec2::new(4.0 + column as f32 * 1.5, 3.0 - row as f32 * 1.5);
-            (Pickup::Crystals { kind, units }, offset)
+            (Pickup::Substances { kind, units }, offset)
         })
     });
-    let found = valuables.chain(materials).chain(crystals);
+    let found = valuables.chain(materials).chain(substances);
     for (pickup, offset) in drops.into_iter().chain(modules).chain(found) {
         let position = ship.0 + offset;
         commands.spawn((
@@ -2071,8 +2080,11 @@ fn drop_items(
         ));
     }
     // And canisters, half full, of a mined kind and a compact one of the same colour.
-    for (kind, x) in [(CrystalKind::Rare, -5.0), (CrystalKind::Condensed, -6.5)] {
-        let canister = Canister::unowned(Crystals::of(kind, canister_config.capacity / 2));
+    for (kind, x) in [
+        (SubstanceKind::Halcene, -5.0),
+        (SubstanceKind::Pressed, -6.5),
+    ] {
+        let canister = Canister::unowned(Substances::of(kind, canister_config.capacity / 2));
         commands.spawn(canister_bundle(
             &canister_config,
             canister,

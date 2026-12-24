@@ -37,7 +37,7 @@ pub enum Stance {
 #[derive(Reflect, Debug, Clone, Copy, PartialEq)]
 pub struct Leanings {
     pub stance: Stance,
-    /// What the jobs at a rock with crystals pay (mining, setting a rig and tending it), and,
+    /// What the jobs at a rock with substances pay (mining, setting a rig and tending it), and,
     /// above 1, how far off it goes for them.
     pub mining: f32,
     /// What wrecks and loose pickups pay, and, above 1, how far off it goes for them.

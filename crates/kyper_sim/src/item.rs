@@ -28,7 +28,7 @@ pub enum ItemKind {
     BasicProbe,
     /// Flies out along the aim round the rocks in its way, then hovers and scans.
     DroneProbe,
-    /// Flies from rock to rock and finds the crystals in them, hidden ones too, then comes back
+    /// Flies from rock to rock and finds the substances in them, hidden ones too, then comes back
     /// to be picked up.
     Prospector,
     /// Fired along the aim; speeds up and explodes where it hits.
@@ -48,17 +48,17 @@ pub enum ItemKind {
     /// Flies on along the aim, as loud as a ship: listeners hear its engine and probes
     /// ping it.
     Decoy,
-    /// Set on the rock with crystals the turret points at: drills on its own and pushes out full
+    /// Set on the rock with substances the turret points at: drills on its own and pushes out full
     /// canisters ([`crate::rig`]).
     MiningRig,
-    /// Set on a rock with common crystals like a mining rig, it presses what it drills into
-    /// condensed crystal ([`crate::rig`]).
+    /// Set on a rock with Brack like a mining rig, it presses what it drills into
+    /// pressed Brack ([`crate::rig`]).
     CompressingRig,
     /// Set on the rock the turret points at: its drones bring the canisters the owner's
     /// machines push out nearby and moor them at it ([`crate::depot`]).
     CanisterDepot,
     /// Set on the rock the turret points at, or in free space: a station whose drones bring it the
-    /// canisters the owner's machines push out nearby, and which makes fused crystal of what is in
+    /// canisters the owner's machines push out nearby, and which makes fused substance of what is in
     /// them ([`crate::synthesizer`]).
     Synthesizer,
     /// Set on a rock like a rig: a sentry that fires at what is hostile to the ship that set

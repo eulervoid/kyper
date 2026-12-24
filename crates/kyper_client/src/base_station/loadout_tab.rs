@@ -189,7 +189,7 @@ struct HoldLine {
 struct HoldContent {
     lines: Vec<HoldLine>,
     capacity_grams: u32,
-    room_for_crystals: u32,
+    room_for_substances: u32,
     canisters: usize,
 }
 
@@ -371,7 +371,7 @@ impl LoadoutView<'_, '_> {
                 let pick_slot = draft.best_slot(thing);
                 let pick_slot = pick_slot.map(|_| "PICK SLOT");
                 match thing {
-                    Thing::Crystal(_) | Thing::Item(_) => (take_in, None),
+                    Thing::Substance(_) | Thing::Item(_) => (take_in, None),
                     Thing::Weapon(_) => (pick_slot, take_in),
                     Thing::Module(_) => (pick_slot, None),
                     Thing::DamagedPart(part) => (pick_slot, affordable(part).then_some("REPAIR")),
@@ -398,7 +398,7 @@ fn slot_hints(slot: ShipSlot, picked: Picked, draft: &LoadoutDraft) -> Vec<KeyHi
         Picked::Nothing | Picked::Slot(_) => match draft.thing_in(slot) {
             Some(Thing::DamagedPart(_)) => "REPAIR/CHANGE",
             Some(
-                Thing::Crystal(_)
+                Thing::Substance(_)
                 | Thing::Item(_)
                 | Thing::Weapon(_)
                 | Thing::Module(_)
@@ -741,7 +741,7 @@ fn spawn_stash_row(parent: &mut ChildSpawnerCommands, font: &UiFont, row: StashR
                     Thing::DamagedPart(_) => {
                         _ = cells.spawn(font.text(format!("×{count}"), TEXT_SIZE, colors::TEXT));
                     }
-                    Thing::Crystal(_)
+                    Thing::Substance(_)
                     | Thing::Item(_)
                     | Thing::Weapon(_)
                     | Thing::Module(_)
@@ -749,7 +749,7 @@ fn spawn_stash_row(parent: &mut ChildSpawnerCommands, font: &UiFont, row: StashR
                     | Thing::Material(_) => _ = cells.spawn(count_cell(font, count)),
                 }
                 match thing {
-                    Thing::Crystal(_) | Thing::Item(_) | Thing::Weapon(_) => {
+                    Thing::Substance(_) | Thing::Item(_) | Thing::Weapon(_) => {
                         spawn_move_button(cells, font, ">");
                     }
                     Thing::DamagedPart(part) => {
@@ -804,7 +804,7 @@ fn spawn_stash_row(parent: &mut ChildSpawnerCommands, font: &UiFont, row: StashR
     }
 }
 
-/// Wider for the hundreds that crystals come by.
+/// Wider for the hundreds that substances come by.
 fn count_cell(font: &UiFont, count: u32) -> impl Bundle {
     (
         font.text(format!("×{count}"), TEXT_SIZE, colors::TEXT),
@@ -872,7 +872,8 @@ fn hold_content(
     HoldContent {
         lines: lines.collect(),
         capacity_grams,
-        room_for_crystals: capacity_grams.saturating_sub(taken) / hold_config.crystal_grams.max(1),
+        room_for_substances: capacity_grams.saturating_sub(taken)
+            / hold_config.substance_grams.max(1),
         canisters: stats.canister_mounts.len(),
     }
 }
@@ -1008,8 +1009,8 @@ fn spawn_hold_summary(
         });
     parent.spawn(font.text(
         format!(
-            "ROOM FOR {} CRYSTALS\n{}",
-            content.room_for_crystals,
+            "ROOM FOR {} UNITS\n{}",
+            content.room_for_substances,
             match content.canisters {
                 0 => "NO CANISTER MOUNTS".to_string(),
                 1 => "1 CANISTER MOUNT BESIDES".to_string(),
@@ -1153,8 +1154,8 @@ impl LoadoutEditor<'_, '_> {
             }
             (Picked::Nothing | Picked::Thing(_), StashRow::Thing(thing)) => match thing {
                 // A click only focuses it: its button takes it in.
-                Thing::Crystal(_) | Thing::Item(_) if clicked => {}
-                Thing::Crystal(_) | Thing::Item(_) => self.take_in(thing),
+                Thing::Substance(_) | Thing::Item(_) if clicked => {}
+                Thing::Substance(_) | Thing::Item(_) => self.take_in(thing),
                 Thing::Weapon(_) | Thing::Module(_) | Thing::DamagedPart(_) => {
                     self.pick_thing(thing, clicked)
                 }
@@ -1301,7 +1302,7 @@ fn act_on_quick_move(
             | Thing::Module(_)
             | Thing::Valuable(_)
             | Thing::Material(_)
-            | Thing::Crystal(_) => {
+            | Thing::Substance(_) => {
                 editor.take_in(thing);
             }
         }
@@ -2049,10 +2050,10 @@ mod tests {
             let mut bench = Self::new(&stashed);
             let mut profiles = bench.app.world_mut().resource_mut::<LocalProfiles>();
             let profile = &mut profiles.0[0].profile;
-            let mut crystals = Gear::default();
-            crystals.add(Thing::Crystal(CrystalKind::Common), credits);
-            profile.stash.put(&crystals);
-            profile.sell(Thing::Crystal(CrystalKind::Common), u32::MAX);
+            let mut substances = Gear::default();
+            substances.add(Thing::Substance(SubstanceKind::Brack), credits);
+            profile.stash.put(&substances);
+            profile.sell(Thing::Substance(SubstanceKind::Brack), u32::MAX);
             let (row, slot) = (bench.row(worn()), bench.slot(ShipSlot::SternEngine));
             bench.confirm(row);
             bench.confirm(slot);

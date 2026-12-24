@@ -21,7 +21,7 @@ pub struct ServerFinds(pub Vec<ServerFind>);
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct ServerFind {
     pub rock: Entity,
-    pub deposit: CrystalDeposit,
+    pub deposit: SubstanceDeposit,
 }
 
 impl MapEntities for ServerFinds {
@@ -104,10 +104,10 @@ mod tests {
         app
     }
 
-    /// Of the client's rocks, how many show crystals, and what its own ship's survey holds.
+    /// Of the client's rocks, how many show substances, and what its own ship's survey holds.
     fn knows(client: &mut App) -> (usize, Vec<Find>) {
         let world = client.world_mut();
-        let showing = world.query::<&CrystalDeposit>().iter(world).count();
+        let showing = world.query::<&SubstanceDeposit>().iter(world).count();
         let finds = world
             .query::<&Survey>()
             .iter(world)
@@ -198,8 +198,8 @@ mod tests {
     #[test]
     fn only_the_finder_is_told_of_a_hidden_vein() {
         let mut session = Session::start(2);
-        let deposit = CrystalDeposit {
-            kind: DepositKind::Exotic,
+        let deposit = SubstanceDeposit {
+            kind: DepositKind::Morvane,
             richness: 0.2,
         };
         let links = [session.clients[0].1, session.clients[1].1];

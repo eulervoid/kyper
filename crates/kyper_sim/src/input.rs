@@ -4,10 +4,10 @@ use bevy::{ecs::entity::MapEntities, prelude::*};
 use serde::{Deserialize, Serialize};
 
 use crate::SimSet;
-use crate::crystal::CrystalKind;
 use crate::hold::Thing;
 use crate::item::ItemKind;
 use crate::salvage::HatchPart;
+use crate::substance::SubstanceKind;
 use crate::weapon::WeaponKind;
 
 /// Per-tick control state of a ship. Written by the local device, an AI, or (later)
@@ -127,7 +127,7 @@ impl Steering {
 /// Something a ship does with its hold (`docs/PLAN.md` §6.9). It names what it acts on, a
 /// pickup, a derelict or a canister, by its entity, which the netcode maps between server
 /// and client like any other. Most act once, on the tick they are pressed (see
-/// [`ShipInput::pressed_inventory`]); moving crystals to or from a canister goes on while
+/// [`ShipInput::pressed_inventory`]); moving substances to or from a canister goes on while
 /// held.
 #[derive(Reflect, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InventoryAction {
@@ -141,20 +141,20 @@ pub enum InventoryAction {
         spot: usize,
         part: HatchPart,
     },
-    /// Throw up to `count` of `thing` out of the back: crystals in as many canisters as they
+    /// Throw up to `count` of `thing` out of the back: substances in as many canisters as they
     /// fill, anything else as a pickup each.
     Drop { thing: Thing, count: u32 },
     /// Fit the spare weapon `kind` from the hold; the fitted one goes into the hold.
     Equip(WeaponKind),
-    /// While held: move crystals of `kind` from the hold into the canister.
+    /// While held: move substances of `kind` from the hold into the canister.
     FillCanister {
         canister: CarriedCanister,
-        kind: CrystalKind,
+        kind: SubstanceKind,
     },
-    /// While held: move crystals of `kind` from the canister into the hold.
+    /// While held: move substances of `kind` from the canister into the hold.
     EmptyCanister {
         canister: CarriedCanister,
-        kind: CrystalKind,
+        kind: SubstanceKind,
     },
     /// Release the canister on mount `mount` (`ShipStats::canister_mounts`) out of the back.
     DropCanister { mount: usize },
@@ -491,17 +491,17 @@ mod tests {
                 count: 1,
             },
             InventoryAction::Drop {
-                thing: Thing::Crystal(CrystalKind::Rare),
+                thing: Thing::Substance(SubstanceKind::Halcene),
                 count: 150,
             },
             InventoryAction::Equip(WeaponKind::MiningLaser),
             InventoryAction::FillCanister {
                 canister: CarriedCanister::Towed(entity),
-                kind: CrystalKind::Exotic,
+                kind: SubstanceKind::Morvane,
             },
             InventoryAction::EmptyCanister {
                 canister: CarriedCanister::Mounted(1),
-                kind: CrystalKind::Common,
+                kind: SubstanceKind::Brack,
             },
             InventoryAction::DropCanister { mount: 5 },
         ] {

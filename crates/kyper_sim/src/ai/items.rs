@@ -661,7 +661,7 @@ impl Carrier<'_> {
             .then(|| Launch::along(ItemKind::DroneProbe, offset))
     }
 
-    /// Its prospector, to look for crystals where it is headed, one at a time. It takes the
+    /// Its prospector, to look for substances where it is headed, one at a time. It takes the
     /// drone in again like any other thing it can use.
     fn prospect(&self, world: &ItemWorld) -> Option<Launch> {
         let is_out = world

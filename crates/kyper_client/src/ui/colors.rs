@@ -2,8 +2,7 @@
 //! everything that belongs to it follows.
 //!
 //! The colours of things in the world (items, weapons, ships) are not here: the UI shows them
-//! as they are drawn on the field (`crate::render`, `crate::icons::accent_color`). Crystals
-//! are the exception: they glow in the colours of the classes of rarity.
+//! as they are drawn on the field (`crate::render`, `crate::icons::accent_color`).
 
 use bevy::prelude::*;
 use kyper_sim::prelude::Rarity;
@@ -33,7 +32,7 @@ pub const REFUSAL: Color = rgb(0xff9940);
 pub const SHIELD: Color = rgb(0x73ccff);
 /// A damaged part on a ship's plan; the worse, the stronger.
 pub const DAMAGED_PART: Color = rgb(0xffb833);
-/// The classes of rarity ([`rarity`]). Crystals glow in the first three.
+/// The classes of rarity ([`rarity`]).
 pub const COMMON: Color = rgb(0x66ffcc);
 pub const RARE: Color = rgb(0xffb847);
 pub const EXOTIC: Color = rgb(0xd966ff);

@@ -11,12 +11,12 @@ use bevy_inspector_egui::bevy_inspector;
 use kyper_sim::{asteroid::AsteroidFieldConfig, prelude::*};
 
 use crate::camera::RetroLooks;
-use crate::crystals::CrystalLooks;
 use crate::dust_motes::DustMoteLooks;
 use crate::glimpse::GlimpseLooks;
 use crate::graphics::{GraphicsMode, RenderScale};
 use crate::headline::HeadlineFont;
 use crate::lighting::{FogStyle, HazeLooks, LampLooks, OcclusionLooks, SceneLooks, StarLooks};
+use crate::substances::VeinLooks;
 
 pub(super) fn plugin(app: &mut App) {
     app.add_systems(
@@ -53,7 +53,7 @@ fn show(world: &mut World) {
             section::<LampLooks>(world, ui, true);
             section::<FogStyle>(world, ui, true);
             section::<DustMoteLooks>(world, ui, true);
-            section::<CrystalLooks>(world, ui, true);
+            section::<VeinLooks>(world, ui, true);
             section::<GlimpseLooks>(world, ui, false);
             section::<OcclusionLooks>(world, ui, true);
             section::<RetroLooks>(world, ui, true);
@@ -70,7 +70,7 @@ fn show(world: &mut World) {
             section::<BeamConfig>(world, ui, false);
             section::<ImpactConfig>(world, ui, false);
             section::<AsteroidFieldConfig>(world, ui, false);
-            section::<CrystalConfig>(world, ui, false);
+            section::<SubstanceConfig>(world, ui, false);
             section::<CanisterConfig>(world, ui, false);
             section::<LightConfig>(world, ui, false);
             section::<MegastructureConfig>(world, ui, false);

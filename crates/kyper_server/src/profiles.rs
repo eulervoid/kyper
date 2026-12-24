@@ -290,7 +290,7 @@ fn give_loadouts_back_on_exit(
 mod tests {
     use std::time::Duration;
 
-    use kyper_sim::crystal::{CrystalKind, Crystals};
+    use kyper_sim::substance::{SubstanceKind, Substances};
 
     use bevy::state::app::StatesPlugin;
     use bevy::time::TimeUpdateStrategy;
@@ -326,13 +326,13 @@ mod tests {
         }
     }
 
-    /// Gives `profile` `credits`: common crystals, sold.
+    /// Gives `profile` `credits`: Brack, sold.
     fn earn(profile: &mut Profile, credits: u32) {
-        let common = Thing::Crystal(CrystalKind::Common);
-        let mut crystals = Gear::default();
-        crystals.add(common, credits);
-        profile.stash.put(&crystals);
-        assert_eq!(profile.sell(common, credits), credits);
+        let brack = Thing::Substance(SubstanceKind::Brack);
+        let mut substances = Gear::default();
+        substances.add(brack, credits);
+        profile.stash.put(&substances);
+        assert_eq!(profile.sell(brack, credits), credits);
     }
 
     /// 100 credits and a repair kit, which the loadout takes.
@@ -519,8 +519,8 @@ mod tests {
         for kind in MaterialKind::BY_WORTH {
             goods.add(Thing::Material(kind), 1000);
         }
-        for kind in CrystalKind::BY_WORTH {
-            goods.add(Thing::Crystal(kind), 1000);
+        for kind in SubstanceKind::BY_WORTH {
+            goods.add(Thing::Substance(kind), 1000);
         }
         goods.add(data_core, 2);
         profile.stash.put(&goods);
@@ -598,7 +598,7 @@ mod tests {
                 taken_in: repair_kits(1),
                 haul: Haul {
                     extracted: Gear {
-                        crystals: Crystals::of(CrystalKind::Common, 7),
+                        substances: Substances::of(SubstanceKind::Brack, 7),
                         weapons: vec![WeaponKind::GrenadeLauncher],
                         ..repair_kits(2)
                     },
@@ -606,14 +606,14 @@ mod tests {
                 },
                 fate: ShipFate::Extracted,
                 kills: 0,
-                drilled: Crystals::NONE,
+                drilled: Substances::NONE,
             }],
         };
         let configs = (&HoldConfig::default(), &ModuleConfig::default());
         settle(&taken, Some(&results), configs, &mut profiles);
         let banked = profiles.profile(player(1)).stash.clone();
         assert_eq!(banked.credits(), 100, "nothing sells by itself");
-        assert_eq!(banked.crystal_count(CrystalKind::Common), 7);
+        assert_eq!(banked.substance_count(SubstanceKind::Brack), 7);
         assert_eq!(banked.item_count(ItemKind::RepairKit), 2);
         assert_eq!(
             profiles

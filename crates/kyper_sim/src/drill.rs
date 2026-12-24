@@ -1,13 +1,13 @@
 //! Drilling (`docs/PLAN.md` §6.2): a ship clamped onto a rock ([`crate::clamp`]) mines it with
 //! its own drill.
 //!
-//! Once the arms grip a rock with crystals and the hold has room, the bit runs out and bites
+//! Once the arms grip a rock with substances and the hold has room, the bit runs out and bites
 //! in, then drills units into the hold until it is full. Then the bit pulls back and the ship
 //! stays clamped on.
 //!
-//! How fast it drills goes by the kind of crystal ([`DrillConfig::rate`]); a rig
+//! How fast it drills goes by the kind of substance ([`DrillConfig::rate`]); a rig
 //! ([`crate::rig`]) is slower by a factor. Together they get no more out of a rock than it
-//! yields ([`CrystalDeposit::richness`]): past that, each gets its share ([`drill_deposits`]).
+//! yields ([`SubstanceDeposit::richness`]): past that, each gets its share ([`drill_deposits`]).
 //!
 //! Drilling is loud ([`crate::noise`]) and exposes the ship, so it is the moment rivals and
 //! hazards come for it.
@@ -16,11 +16,11 @@ use bevy::{ecs::entity::EntityHashMap, prelude::*};
 use serde::{Deserialize, Serialize};
 
 use crate::clamp::Clamp;
-use crate::crystal::{CrystalDeposit, Crystals, DepositKind, HiddenVein};
 use crate::hold::{Hold, HoldConfig};
 use crate::machine::{Machine, MachineKind};
 use crate::rig::{Rig, RigConfig};
 use crate::ship::{Ship, ShipInactive};
+use crate::substance::{DepositKind, HiddenVein, SubstanceDeposit, Substances};
 use crate::tally::Tally;
 use crate::{SimSet, SimTick, TICK_HZ, is_authoritative};
 
@@ -29,10 +29,10 @@ use crate::{SimSet, SimTick, TICK_HZ, is_authoritative};
 pub struct DrillConfig {
     /// How long (ticks) the bit takes to run out and bite in, before the first unit.
     pub spin_up_ticks: u32,
-    /// Units a second a ship drills out of a rock with crystals of each kind that yields enough.
-    pub common_rate: f32,
-    pub rare_rate: f32,
-    pub exotic_rate: f32,
+    /// Units a second a ship drills out of a rock with substances of each kind that yields enough.
+    pub brack_rate: f32,
+    pub halcene_rate: f32,
+    pub morvane_rate: f32,
     /// How long (ticks) the bit takes to pull back.
     pub retract_ticks: u32,
 }
@@ -41,9 +41,9 @@ impl Default for DrillConfig {
     fn default() -> Self {
         Self {
             spin_up_ticks: 64,
-            common_rate: 1.1,
-            rare_rate: 0.3,
-            exotic_rate: 0.12,
+            brack_rate: 1.1,
+            halcene_rate: 0.3,
+            morvane_rate: 0.12,
             retract_ticks: 24,
         }
     }
@@ -53,9 +53,9 @@ impl DrillConfig {
     /// Units a second a ship drills of `kind`.
     pub fn rate(&self, kind: DepositKind) -> f32 {
         match kind {
-            DepositKind::Common => self.common_rate,
-            DepositKind::Rare => self.rare_rate,
-            DepositKind::Exotic => self.exotic_rate,
+            DepositKind::Brack => self.brack_rate,
+            DepositKind::Halcene => self.halcene_rate,
+            DepositKind::Morvane => self.morvane_rate,
         }
     }
 }
@@ -128,13 +128,13 @@ pub(crate) fn plugin(app: &mut App) {
         );
 }
 
-/// Whether a drill has anything to do: crystals in the rock, and room for them.
+/// Whether a drill has anything to do: substances in the rock, and room for them.
 pub(crate) fn can_drill(
-    deposit: Option<&CrystalDeposit>,
+    deposit: Option<&SubstanceDeposit>,
     hold: &Hold,
     hold_config: &HoldConfig,
 ) -> bool {
-    deposit.is_some() && hold.room_for_crystals(hold_config) > 0
+    deposit.is_some() && hold.room_for_substances(hold_config) > 0
 }
 
 /// A drill that bites into a rock lays its hidden vein bare. (A ship's only starts in one its
@@ -166,7 +166,7 @@ fn drill_deposits(
     config: Res<DrillConfig>,
     rig_config: Res<RigConfig>,
     hold_config: Res<HoldConfig>,
-    deposits: Query<&CrystalDeposit>,
+    deposits: Query<&SubstanceDeposit>,
     mut ships: Query<
         (&Clamp, &mut Hold, &mut Tally, &mut UnitProgress),
         (With<Ship>, Without<ShipInactive>),
@@ -209,8 +209,10 @@ fn drill_deposits(
         };
         let whole = progress.advance(units);
         if whole > 0 {
-            let crystals = Crystals::of(kind.crystal(), whole);
-            tally.drilled.add(hold.add_crystals(crystals, &hold_config));
+            let substances = Substances::of(kind.substance(), whole);
+            tally
+                .drilled
+                .add(hold.add_substances(substances, &hold_config));
         }
     }
     for (machine, mut rig, mut progress) in &mut rigs {
@@ -222,7 +224,7 @@ fn drill_deposits(
         };
         let whole = progress.advance(units);
         if whole > 0 {
-            rig.store.add(Crystals::of(kind.crystal(), whole));
+            rig.store.add(Substances::of(kind.substance(), whole));
         }
     }
 }

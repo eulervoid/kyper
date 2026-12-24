@@ -90,7 +90,7 @@ impl LightConfig {
     }
 }
 
-/// Things subject to the visibility rule (ships, canisters). Asteroids, crystals and
+/// Things subject to the visibility rule (ships, canisters). Asteroids, substances and
 /// transports are always visible.
 #[derive(Component, Reflect, Debug, Default, Clone)]
 #[reflect(Component)]

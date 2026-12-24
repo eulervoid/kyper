@@ -18,8 +18,9 @@ use bevy::{
 
 use super::materials::shader;
 use super::{ModelTexture, RockTextures, SceneBuffers};
-use crate::crystals::CrystalLooks;
 use crate::glimpse::GlimpseLooks;
+use crate::substances::VeinLooks;
+use kyper_sim::substance::DepositKind;
 
 /// Everything drawn in the world: ships, hazards, pickups, projectiles, rocks, derelicts
 /// and their glowing bits (lamps, lenses, beams). Make one with [`scene_material`] or
@@ -48,7 +49,7 @@ pub fn scene_material(
                 sight_fog: sight_fog.shader_value(),
                 surface: SceneSurface::Plain.shader_value(),
                 cutaway: Cutaway::Never.shader_value(),
-                crystals: CrystalParams::new(RockCrystals::None, &CrystalLooks::default()),
+                veins: VeinParams::new(RockVeins::None, &VeinLooks::default()),
             },
             rock_grain: None,
             rock_cells: None,
@@ -63,58 +64,60 @@ pub fn scene_material(
     }
 }
 
-/// The crystals that show all over a rock's surface.
+/// What shows on a rock's surface of the substance that runs through it.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum RockCrystals {
+pub enum RockVeins {
     None,
-    /// Glowing in this colour, `strength` times as richly as `CrystalLooks` says.
-    Glowing {
-        color: LinearRgba,
-        strength: f32,
+    /// `richness` times as much as `VeinLooks` says.
+    Of {
+        kind: DepositKind,
+        richness: f32,
     },
 }
 
-/// [`RockCrystals`] and the [`CrystalLooks`] they are drawn with, as the shader reads them. Must
-/// match `CrystalParams` in `scene_material.wesl`.
+/// [`RockVeins`] and the [`VeinLooks`] they are drawn with, as the shader reads them. Must
+/// match `VeinParams` in `vein_surface.wesl`.
 #[derive(ShaderType, Clone, PartialEq)]
-struct CrystalParams {
-    color: Vec3,
-    /// 1 if there are any.
-    present: u32,
-    crack_width: f32,
+struct VeinParams {
+    /// 0 for none, or which substance.
+    kind: u32,
+    /// How much of it there is, against the looks below.
+    richness: f32,
+    width: f32,
     coverage: f32,
-    fleck_share: f32,
-    glow: f32,
-    halo: f32,
-    /// How richly they grow and glow, against the looks above.
-    strength: f32,
+    shard_share: f32,
+    sheen: f32,
 }
 
-impl CrystalParams {
-    fn new(crystals: RockCrystals, looks: &CrystalLooks) -> Self {
-        let (color, present, strength) = match crystals {
-            RockCrystals::None => (Vec3::ZERO, 0, 0.0),
-            RockCrystals::Glowing { color, strength } => (color.to_vec3(), 1, strength),
+impl VeinParams {
+    fn new(veins: RockVeins, looks: &VeinLooks) -> Self {
+        let (kind, richness) = match veins {
+            RockVeins::None => (0, 0.0),
+            RockVeins::Of { kind, richness } => {
+                let kind = match kind {
+                    DepositKind::Brack => 1,
+                    DepositKind::Halcene => 2,
+                    DepositKind::Morvane => 3,
+                };
+                (kind, richness)
+            }
         };
         Self {
-            color,
-            present,
-            crack_width: looks.crack_width,
+            kind,
+            richness,
+            width: looks.width,
             coverage: looks.coverage,
-            fleck_share: looks.fleck_share,
-            glow: looks.glow,
-            halo: looks.halo,
-            strength,
+            shard_share: looks.shard_share,
+            sheen: looks.sheen,
         }
     }
 
-    /// The same crystals, drawn with `looks`.
-    fn with_looks(&self, looks: &CrystalLooks) -> Self {
+    /// The same veins, drawn with `looks`.
+    fn with_looks(&self, looks: &VeinLooks) -> Self {
         Self {
-            color: self.color,
-            present: self.present,
-            strength: self.strength,
-            ..Self::new(RockCrystals::None, looks)
+            kind: self.kind,
+            richness: self.richness,
+            ..Self::new(RockVeins::None, looks)
         }
     }
 }
@@ -124,11 +127,11 @@ pub fn rock_scene_material(
     scene_buffers: &SceneBuffers,
     base: StandardMaterial,
     rock_textures: &RockTextures,
-    crystals: RockCrystals,
+    veins: RockVeins,
 ) -> SceneMaterial {
     let mut material = scene_material(scene_buffers, base, SightFog::Unfogged);
     material.extension.params.surface = SceneSurface::Rock.shader_value();
-    material.extension.params.crystals = CrystalParams::new(crystals, &CrystalLooks::default());
+    material.extension.params.veins = VeinParams::new(veins, &VeinLooks::default());
     material.extension.rock_grain = Some(rock_textures.grain.clone());
     material.extension.rock_cells = Some(rock_textures.cells.clone());
     material.extension.rock_cell_slopes = Some(rock_textures.cell_slopes.clone());
@@ -294,8 +297,9 @@ struct SceneParams {
     surface: u32,
     /// `Cutaway` as the shader reads it. `scene_prepass.wesl` reads it too.
     cutaway: u32,
-    /// The crystals in a rock.
-    crystals: CrystalParams,
+    /// What runs through a rock.
+    #[shader(align(16))]
+    veins: VeinParams,
 }
 
 impl MaterialExtension for SceneExtension {
@@ -308,13 +312,13 @@ impl MaterialExtension for SceneExtension {
     }
 }
 
-/// Keep the materials on the glimpse and crystal looks (F2).
+/// Keep the materials on the glimpse and vein looks (F2).
 fn update_scene_materials(
     glimpse_looks: Res<GlimpseLooks>,
-    crystal_looks: Res<CrystalLooks>,
+    vein_looks: Res<VeinLooks>,
     mut materials: ResMut<Assets<SceneMaterial>>,
 ) {
-    if !glimpse_looks.is_changed() && !crystal_looks.is_changed() {
+    if !glimpse_looks.is_changed() && !vein_looks.is_changed() {
         return;
     }
     let glimpse = glimpse_looks.shader_params();
@@ -323,10 +327,10 @@ fn update_scene_materials(
         if material.extension.params.glimpse != glimpse {
             material.extension.params.glimpse = glimpse;
         }
-        let crystals = &material.extension.params.crystals;
-        let tuned = crystals.with_looks(&crystal_looks);
-        if crystals.present != 0 && *crystals != tuned {
-            material.extension.params.crystals = tuned;
+        let veins = &material.extension.params.veins;
+        let tuned = veins.with_looks(&vein_looks);
+        if veins.kind != 0 && *veins != tuned {
+            material.extension.params.veins = tuned;
         }
     }
 }

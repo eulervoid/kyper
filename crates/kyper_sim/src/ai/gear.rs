@@ -87,7 +87,7 @@ impl StartingGearOdds {
         let mut odds = self.clone();
         match temperament {
             Temperament::Balanced => {}
-            // Room for crystals, and the tools to get them.
+            // Room for substances, and the tools to get them.
             Temperament::Miner => {
                 favour(&mut odds.weapons, WeaponKind::MiningLaser, 5.0);
                 favour(&mut odds.shapes, StockFitting::Heavy, 4.0);

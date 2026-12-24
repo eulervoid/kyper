@@ -9,14 +9,14 @@
 //! seems to carry something they finish off with weak hits, which leave it a derelict.
 //! Then it gets out in time: with a full-ish hold, or while an extraction still fits before
 //! the match ends (with precious cargo, before the Lockdown), it flies to an extraction zone,
-//! calls a transport and docks with it. Then it shoots a scavenger that carries off crystals,
+//! calls a transport and docks with it. Then it shoots a scavenger that carries off substances,
 //! or searches where it lost the enemy it fought or where it heard something it can't see
 //! (PLAN §7.5). While no transport can be called, it stashes a full-ish hold in a canister.
 //!
 //! With nothing urgent it does the job that pays best for the time it takes, the risk from
 //! enemies it knows of counted in: raid a rival's transport, collect
 //! pickups, salvage a derelict or mine a rock. Otherwise it wanders. It takes
-//! only what it can use, by value, and throws out common crystals or lesser gear to make room
+//! only what it can use, by value, and throws out Brack or lesser gear to make room
 //! for something better ([`loot`]).
 //!
 //! With a mining rig aboard, they set it on a rich rock and come back for its canisters
@@ -199,7 +199,7 @@ pub enum AiGoal {
         fire_from_tick: u64,
     },
     /// Shoot down a grappler that comes for us or holds us, or a scavenger that carries off
-    /// crystals, opening fire at `fire_from_tick` (the pilot's reaction time).
+    /// substances, opening fire at `fire_from_tick` (the pilot's reaction time).
     ShootDrone {
         drone: Entity,
         fire_from_tick: u64,
@@ -284,7 +284,7 @@ pub enum AiGoal {
     StealMachine {
         machine: Entity,
     },
-    /// Carry off a canister with crystals that isn't its own, as it does its own.
+    /// Carry off a canister with substances that isn't its own, as it does its own.
     TakeCanister {
         canister: Entity,
     },

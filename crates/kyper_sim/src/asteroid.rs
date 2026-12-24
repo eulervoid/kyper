@@ -7,10 +7,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::arena::{ArenaConfig, ArenaPart};
 use crate::asteroid_model::{AsteroidModel, AsteroidModelId, AsteroidModels};
-use crate::crystal::{
-    CrystalConfig, CrystalDeposit, HiddenVein, RockContents, Spill, choose_deposit_rocks,
-    spawn_crystal_pickups,
-};
 use crate::drill::DrillConfig;
 use crate::extraction_zone::{ExtractionZone, clear_of_zones};
 use crate::geometry::{
@@ -24,6 +20,10 @@ use crate::procedural_rock::{RockFamily, RockPlan};
 use crate::rng::SimRng;
 use crate::rock_mesh::RockMesh;
 use crate::slice::{CrossSection, ShadowCaster};
+use crate::substance::{
+    HiddenVein, RockContents, Spill, SubstanceConfig, SubstanceDeposit, choose_deposit_rocks,
+    spawn_substance_pickups,
+};
 use crate::{SimSet, is_authoritative};
 
 #[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
@@ -153,7 +153,7 @@ pub struct AsteroidShape {
     /// surface really is, bays and all, says the mesh's cross-section
     /// ([`crate::rock_mesh::RockMesh::cross_section`]): the collider, and what things stand on. Centred on the centroid when the
     /// asteroid is spawned or split off; chips keep the frame (so welds, beam anchors and
-    /// crystal slots stay put) and leave the centroid off the origin.
+    /// substance slots stay put) and leave the centroid off the origin.
     pub vertices: Vec<Vec2>,
     /// Vertical extent (m), centred on the plane. Uncut asteroids have the height of their
     /// source; cut ones the height a rock of their thickness would have (see
@@ -634,7 +634,7 @@ pub(crate) fn spawn_asteroid_field(
     field: Res<AsteroidFieldConfig>,
     models: Res<AsteroidModels>,
     arena: Res<ArenaConfig>,
-    crystal_config: Res<CrystalConfig>,
+    substance_config: Res<SubstanceConfig>,
     drill_config: Res<DrillConfig>,
     footprint: Res<MegastructureFootprint>,
     zones: Query<&ExtractionZone>,
@@ -647,7 +647,7 @@ pub(crate) fn spawn_asteroid_field(
 
     // The motherlodes come first, while there is room for rocks as big as those.
     let motherlodes = rng
-        .random_range(crystal_config.motherlodes.clone())
+        .random_range(substance_config.motherlodes.clone())
         .min(field.count);
     while placed.len() < field.count && attempts < field.count * 50 {
         attempts += 1;
@@ -655,7 +655,7 @@ pub(crate) fn spawn_asteroid_field(
         let t: f32 = rng.random_range(0.0..1.0);
         let is_motherlode = placed.len() < motherlodes;
         let radius = if is_motherlode {
-            rng.random_range(crystal_config.motherlode_radius.clone())
+            rng.random_range(substance_config.motherlode_radius.clone())
         } else {
             field.min_radius + (field.max_radius - field.min_radius) * t * t
         };
@@ -678,7 +678,7 @@ pub(crate) fn spawn_asteroid_field(
             continue;
         }
         let depth = arena.distance_to_edge(ArenaPart::Field, pos);
-        if is_motherlode && depth > crystal_config.max_depth(crystal_config.motherlode_kind) {
+        if is_motherlode && depth > substance_config.max_depth(substance_config.motherlode_kind) {
             continue;
         }
         if rocks
@@ -694,32 +694,37 @@ pub(crate) fn spawn_asteroid_field(
         rocks.push((shape, pos, velocity, spin));
     }
 
-    // A few more rocks hold crystals, the rarer kinds further out.
-    let mut deposits: Vec<Option<CrystalDeposit>> = vec![None; rocks.len()];
+    // A few more rocks hold substances, the rarer kinds further out.
+    let mut deposits: Vec<Option<SubstanceDeposit>> = vec![None; rocks.len()];
     let motherlodes = motherlodes.min(rocks.len());
     for deposit in &mut deposits[..motherlodes] {
-        let drills = rng.random_range(crystal_config.drills_fed_by_motherlode.clone());
-        let kind = crystal_config.motherlode_kind;
-        *deposit = Some(CrystalDeposit::feeding(kind, drills, &drill_config));
+        let drills = rng.random_range(substance_config.drills_fed_by_motherlode.clone());
+        let kind = substance_config.motherlode_kind;
+        *deposit = Some(SubstanceDeposit::feeding(kind, drills, &drill_config));
     }
     let others = &placed[motherlodes..];
-    let showing = choose_deposit_rocks(&mut rng, others, &arena, &crystal_config, &[], |kind| {
-        crystal_config.deposits(kind)
+    let showing = choose_deposit_rocks(&mut rng, others, &arena, &substance_config, &[], |kind| {
+        substance_config.deposits(kind)
     });
     for &(index, kind) in &showing {
-        let drills = rng.random_range(crystal_config.drills_fed.clone());
-        let deposit = CrystalDeposit::feeding(kind, drills, &drill_config);
+        let drills = rng.random_range(substance_config.drills_fed.clone());
+        let deposit = SubstanceDeposit::feeding(kind, drills, &drill_config);
         deposits[motherlodes + index] = Some(deposit);
     }
     // And a few rich ones look bare.
     let mut veins: Vec<Option<HiddenVein>> = vec![None; rocks.len()];
     let taken: Vec<usize> = showing.iter().map(|&(index, _)| index).collect();
-    let hiding = choose_deposit_rocks(&mut rng, others, &arena, &crystal_config, &taken, |kind| {
-        crystal_config.hidden_veins(kind)
-    });
+    let hiding = choose_deposit_rocks(
+        &mut rng,
+        others,
+        &arena,
+        &substance_config,
+        &taken,
+        |kind| substance_config.hidden_veins(kind),
+    );
     for (index, kind) in hiding {
-        let drills = rng.random_range(crystal_config.drills_fed_by_hidden_vein.clone());
-        let deposit = CrystalDeposit::feeding(kind, drills, &drill_config);
+        let drills = rng.random_range(substance_config.drills_fed_by_hidden_vein.clone());
+        let deposit = SubstanceDeposit::feeding(kind, drills, &drill_config);
         veins[motherlodes + index] = Some(HiddenVein(deposit));
     }
     for (((shape, pos, velocity, spin), deposit), vein) in
@@ -747,7 +752,7 @@ const CHIP_SHOT_SHARE: f32 = 0.5;
 /// [`AsteroidFieldConfig::chip_line`]). The rock keeps its frame and its health per
 /// area. Of a deposit the chip takes its share of the richness by area. A chip big enough to be
 /// a fragment flies off with it as a small asteroid; anything smaller is dust, which spills a
-/// few crystals ([`CrystalConfig::blasted_secs`]). A chip big enough to fly off lays a
+/// few substances ([`SubstanceConfig::blasted_secs`]). A chip big enough to fly off lays a
 /// [`HiddenVein`] bare; dust off one gives nothing away.
 ///
 /// Hits that would leave too little of the rock don't chip; it breaks once its health is
@@ -757,13 +762,13 @@ pub(crate) fn chip_asteroids(
     mut hits: MessageReader<Damage>,
     mut rng: ResMut<SimRng>,
     config: Res<AsteroidFieldConfig>,
-    crystal_config: Res<CrystalConfig>,
+    substance_config: Res<SubstanceConfig>,
     pickup_config: Res<PickupConfig>,
     models: Res<AsteroidModels>,
     mut asteroids: Query<
         (
             &AsteroidShape,
-            Option<&mut CrystalDeposit>,
+            Option<&mut SubstanceDeposit>,
             Option<&mut HiddenVein>,
             &mut Health,
             &Position,
@@ -842,14 +847,14 @@ pub(crate) fn chip_asteroids(
                     fragment.insert(chip_deposit);
                 }
             } else if let Some(chip_deposit) = chip_deposit.filter(|_| shows) {
-                let crystals = chip_deposit.blasted(&mut rng, &crystal_config);
-                spawn_crystal_pickups(
+                let substances = chip_deposit.blasted(&mut rng, &substance_config);
+                spawn_substance_pickups(
                     &mut commands,
                     &mut rng,
                     &pickup_config,
-                    &crystal_config,
+                    &substance_config,
                     Spill {
-                        crystals,
+                        substances,
                         origin: hit.point + normal * (pickup_config.radius + 0.3),
                         velocity: surface_velocity,
                         direction: normal,
@@ -881,7 +886,7 @@ pub(crate) fn split_asteroids(
     mut commands: Commands,
     mut destroyed: MessageReader<Destroyed>,
     config: Res<AsteroidFieldConfig>,
-    crystal_config: Res<CrystalConfig>,
+    substance_config: Res<SubstanceConfig>,
     models: Res<AsteroidModels>,
     asteroids: Query<
         (
@@ -905,7 +910,7 @@ pub(crate) fn split_asteroids(
         let parent_area = shape.area().max(1e-6);
         let kept_deposit = contents
             .deposit()
-            .map(|deposit| deposit.broken(&crystal_config).kept);
+            .map(|deposit| deposit.broken(&substance_config).kept);
         commands.entity(event.entity).despawn();
 
         let inverse = rotation.inverse();

@@ -2,7 +2,7 @@
 //! outlines, dashed construction lines, hatched surfaces), drawn with tiny-skia at the size
 //! they show at, so they stay sharp at any window scale and any size. The pixel font stays
 //! for the numbers; the icons are vector. The HUD and the base station share them: every
-//! [`Thing`] (item, weapon, module, crystal) has one icon, wherever it shows.
+//! [`Thing`] (item, weapon, module, substance) has one icon, wherever it shows.
 //!
 //! Icons are drawn white and tinted by their [`ImageNode`]'s colour, so a state's colour
 //! (quiet, highlighted, a thing's [`accent_color`]) is a tint, not a separate image. An
@@ -25,7 +25,7 @@ use crate::button_labels::ButtonCap;
 use crate::hud::item_color;
 use crate::render::{
     CANNON_COLOR, CHARGE_CANNON_COLOR, DRONE_CORE_COLOR, ELECTRONICS_COLOR, GRENADE_LAUNCHER_COLOR,
-    ION_CANNON_COLOR, MINING_LASER_COLOR, SCRAP_COLOR, crystal_color,
+    ION_CANNON_COLOR, MINING_LASER_COLOR, SCRAP_COLOR, substance_color,
 };
 use crate::ship_model::CORE_GLOW_COLOR;
 use crate::ui::colors;
@@ -50,8 +50,8 @@ pub const RING_STEPS: u8 = 32;
 pub enum Icon {
     Shield,
     Hull,
-    /// An item, weapon, module or crystals: mined ones are a cut gem, whatever their kind,
-    /// compact ones a pressed block.
+    /// An item, weapon, module or substances: each has its own shape, so
+    /// they can be told apart without their colours.
     Thing(Thing),
     /// The filled outline of a thing the player can't make yet.
     Silhouette(Thing),
@@ -126,10 +126,12 @@ impl Icon {
             }
             Icon::Thing(Thing::Valuable(kind)) => valuable(sketch, kind),
             Icon::Thing(Thing::Material(kind)) => material(sketch, kind),
-            Icon::Thing(Thing::Crystal(kind)) => match kind {
-                CrystalKind::Common | CrystalKind::Rare | CrystalKind::Exotic => crystal(sketch),
-                CrystalKind::Condensed => condensed_crystal(sketch),
-                CrystalKind::Fused => fused_crystal(sketch),
+            Icon::Thing(Thing::Substance(kind)) => match kind {
+                SubstanceKind::Brack => brack(sketch),
+                SubstanceKind::Halcene => halcene(sketch),
+                SubstanceKind::Morvane => morvane(sketch),
+                SubstanceKind::Pressed => pressed_substance(sketch),
+                SubstanceKind::Fused => fused_substance(sketch),
             },
             Icon::Silhouette(thing) => {
                 Icon::Thing(thing).draw(sketch);
@@ -726,7 +728,7 @@ fn item(sketch: &mut Sketch, kind: ItemKind) {
             sketch.ink = 0.6;
             sketch.line((1.0, 13.0), (13.0, 13.0));
         }
-        // What goes in on the left and comes out on the right of its core, a fused crystal's hexagon.
+        // What goes in on the left and comes out on the right of its core, a fused substance's hexagon.
         ItemKind::Synthesizer => {
             sketch.polygon(&[
                 (7.0, 2.5),
@@ -1016,7 +1018,7 @@ fn arrow_head(sketch: &mut Sketch, tip: Point, angle: f32) {
     sketch.polyline(&[back(-0.6), tip, back(0.6)]);
 }
 
-/// The colour `thing`'s icon is tinted in, its point picked out: an item, weapon or crystal in
+/// The colour `thing`'s icon is tinted in, its point picked out: an item, weapon or substance in
 /// the colour it's drawn in on the field, a module in the `livery` of the ship it is for
 /// ([`livery::paint`](crate::livery::paint)), its glow or its flame.
 pub fn accent_color(thing: Thing, livery: Color) -> Color {
@@ -1034,7 +1036,7 @@ pub fn accent_color(thing: Thing, livery: Color) -> Color {
         // They are of no use but for their class.
         Thing::Valuable(_) => colors::rarity(thing.rarity()),
         Thing::Material(kind) => material_color(kind),
-        Thing::Crystal(kind) => crystal_color(kind),
+        Thing::Substance(kind) => substance_color(kind),
     }
 }
 
@@ -1319,29 +1321,55 @@ fn tilted_ring(center: Point, long: f32, short: f32, tilt: f32) -> Vec<Point> {
         .collect()
 }
 
-/// A cut gem: its crown and pavilion, with the facets' edges fainter.
-fn crystal(sketch: &mut Sketch) {
-    let (left, right, girdle, top, tip) = (1.5, 12.5, 5.0, 2.0, 12.5);
+/// A lump of ore with two seams of metal across it.
+fn brack(sketch: &mut Sketch) {
     sketch.polygon(&[
-        (left, girdle),
-        (4.0, top),
-        (10.0, top),
-        (right, girdle),
-        (7.0, tip),
+        (1.5, 8.0),
+        (3.5, 3.0),
+        (8.0, 1.5),
+        (12.5, 5.0),
+        (12.0, 10.0),
+        (7.5, 12.5),
+        (3.0, 11.5),
+    ]);
+    sketch.polyline(&[(2.6, 5.3), (6.0, 6.4), (8.0, 9.0), (11.9, 10.0)]);
+    sketch.ink = 0.6;
+    sketch.polyline(&[(5.8, 2.3), (8.6, 4.8), (12.4, 6.2)]);
+}
+
+/// Three shards out of one root, each with an edge down its face.
+fn halcene(sketch: &mut Sketch) {
+    sketch.polygon(&[(5.0, 12.5), (4.6, 4.0), (7.0, 1.0), (9.4, 4.0), (9.0, 12.5)]);
+    sketch.polyline(&[(4.8, 8.6), (2.4, 5.8), (1.2, 7.4), (3.0, 12.5), (5.0, 12.5)]);
+    sketch.polyline(&[
+        (9.2, 7.4),
+        (11.4, 4.8),
+        (12.8, 6.6),
+        (11.2, 12.5),
+        (9.0, 12.5),
     ]);
     sketch.ink = 0.6;
-    sketch.line((left, girdle), (right, girdle));
-    sketch.polyline(&[
-        (4.0, top),
-        (5.5, girdle),
-        (7.0, tip),
-        (8.5, girdle),
-        (10.0, top),
-    ]);
+    sketch.polyline(&[(4.6, 4.0), (7.0, 5.4), (9.4, 4.0)]);
+    sketch.line((7.0, 5.4), (7.0, 12.5));
+}
+
+/// A floating blob with a droplet off it, and the light on its upper left.
+fn morvane(sketch: &mut Sketch) {
+    let center = (6.2, 7.8);
+    let blob: Vec<Point> = (0..32)
+        .map(|step| {
+            let angle = step as f32 * TAU / 32.0;
+            on_circle(center, 4.7 + 0.5 * (angle * 3.0).sin(), angle)
+        })
+        .collect();
+    sketch.polygon(&blob);
+    sketch.fill_circle((11.8, 2.6), 1.3);
+    sketch.ink = 0.6;
+    sketch.polyline(&[(3.6, 8.0), (4.1, 6.4), (5.4, 5.4)]);
 }
 
 /// A pressed block, seen from a corner.
-fn condensed_crystal(sketch: &mut Sketch) {
+fn pressed_substance(sketch: &mut Sketch) {
     let center = (7.0, 7.0);
     let corner = |index: usize| on_circle(center, 6.0, index as f32 * TAU / 6.0);
     sketch.polygon(&(0..6).map(corner).collect::<Vec<_>>());
@@ -1351,18 +1379,16 @@ fn condensed_crystal(sketch: &mut Sketch) {
     }
 }
 
-/// A hexagon grown together round a core.
-fn fused_crystal(sketch: &mut Sketch) {
+/// A shard of Halcene in a collar of Brack.
+fn fused_substance(sketch: &mut Sketch) {
     let center = (7.0, 7.0);
-    let ring = |radius: f32| -> Vec<Point> {
-        (0..6)
-            .map(|index| on_circle(center, radius, index as f32 * TAU / 6.0))
-            .collect()
-    };
-    sketch.polygon(&ring(6.0));
-    sketch.fill_circle(center, 1.6);
+    let collar: Vec<Point> = (0..6)
+        .map(|index| on_circle(center, 6.0, index as f32 * TAU / 6.0))
+        .collect();
+    sketch.polygon(&collar);
+    sketch.polygon(&[(7.0, 2.8), (9.2, 7.0), (7.0, 11.2), (4.8, 7.0)]);
     sketch.ink = 0.6;
-    sketch.polygon(&ring(3.6));
+    sketch.line((7.0, 2.8), (7.0, 11.2));
 }
 
 /// Banked: an arrow down into a tray.
@@ -1414,9 +1440,9 @@ mod tests {
                 Icon::Shield,
                 Icon::Hull,
                 Icon::Banked,
-                Icon::Thing(Thing::Crystal(CrystalKind::Common)),
-                Icon::Thing(Thing::Crystal(CrystalKind::Condensed)),
-                Icon::Thing(Thing::Crystal(CrystalKind::Fused)),
+                Icon::Thing(Thing::Substance(SubstanceKind::Brack)),
+                Icon::Thing(Thing::Substance(SubstanceKind::Pressed)),
+                Icon::Thing(Thing::Substance(SubstanceKind::Fused)),
                 Icon::Thing(Thing::Valuable(Valuable::Relic)),
                 Icon::Thing(Thing::Valuable(Valuable::DataCore(Rarity::Rare))),
                 Icon::Thing(Thing::Material(MaterialKind::Scrap)),

@@ -42,7 +42,7 @@ pub fn price(thing: Thing) -> u64 {
         // than to the trader.
         Thing::Valuable(kind) => 2 * u64::from(kind.credits()),
         Thing::Material(kind) => 2 * u64::from(kind.credits()),
-        Thing::Crystal(kind) => 2 * u64::from(kind.credits()),
+        Thing::Substance(kind) => 2 * u64::from(kind.credits()),
     }
 }
 
@@ -59,7 +59,7 @@ pub fn sell_price(thing: Thing) -> u64 {
         | Thing::Module(_)
         | Thing::Valuable(_)
         | Thing::Material(_)
-        | Thing::Crystal(_) => price(thing) / 2,
+        | Thing::Substance(_) => price(thing) / 2,
     }
 }
 

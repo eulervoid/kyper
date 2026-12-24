@@ -27,23 +27,49 @@ use kyper_sim::{
     prelude::*,
 };
 
-/// Crystal teal: crystals in general, the common kind, holds, mining rigs.
-pub const CRYSTAL_COLOR: Color = crate::ui::colors::COMMON;
-pub const MINING_RIG_COLOR: Color = CRYSTAL_COLOR;
-pub const CANISTER_DEPOT_COLOR: Color = CRYSTAL_COLOR;
-/// The colour of the fused crystals it makes.
-pub const SYNTHESIZER_COLOR: Color = crate::ui::colors::EXOTIC;
-/// The colour of the condensed crystals it makes.
-pub const COMPRESSING_RIG_COLOR: Color = crate::ui::colors::RARE;
+/// Greyish teal metal.
+const BRACK_COLOR: Color = Color::srgb(0.49, 0.66, 0.64);
+/// Almost white, with a hint of warm amber.
+const HALCENE_COLOR: Color = Color::srgb(0.96, 0.9, 0.79);
+/// Dark grey metal with a hint of violet; as light as it takes to read on the HUD.
+const MORVANE_COLOR: Color = Color::srgb(0.47, 0.44, 0.55);
+/// Brack, denser and brighter.
+const PRESSED_COLOR: Color = Color::srgb(0.63, 0.82, 0.79);
+/// Between Brack and Halcene, which it is made of.
+const FUSED_COLOR: Color = Color::srgb(0.78, 0.83, 0.72);
+
+/// Substances in general, holds and mining rigs: the most common one's.
+pub const SUBSTANCE_COLOR: Color = BRACK_COLOR;
+pub const MINING_RIG_COLOR: Color = SUBSTANCE_COLOR;
+pub const CANISTER_DEPOT_COLOR: Color = SUBSTANCE_COLOR;
+/// The colour of what it makes.
+pub const SYNTHESIZER_COLOR: Color = FUSED_COLOR;
+/// The colour of what it presses.
+pub const COMPRESSING_RIG_COLOR: Color = PRESSED_COLOR;
 /// The blue of a peaceful sentry's searchlight.
 pub const SENTRY_KIT_COLOR: Color = Color::srgb(0.4, 0.75, 1.0);
 
 /// The violet blue of torn space (`crate::warp`).
 pub const WARP_BEACON_COLOR: Color = Color::srgb(0.5, 0.52, 1.0);
 
-/// The colour a kind of crystal glows in, in rocks, pickups and canisters: its class's.
-pub fn crystal_color(kind: CrystalKind) -> Color {
-    crate::ui::colors::rarity(Thing::Crystal(kind).rarity())
+/// A substance's own colour, on the HUD, in lists and on arrows. Its class ([`Thing::rarity`])
+/// only colours its name and frame.
+pub fn substance_color(kind: SubstanceKind) -> Color {
+    match kind {
+        SubstanceKind::Brack => BRACK_COLOR,
+        SubstanceKind::Halcene => HALCENE_COLOR,
+        SubstanceKind::Morvane => MORVANE_COLOR,
+        SubstanceKind::Pressed => PRESSED_COLOR,
+        SubstanceKind::Fused => FUSED_COLOR,
+    }
+}
+
+/// The colour of lamps and lights that tell of a substance: its own, but as bright for a dark
+/// one as for the others.
+pub fn substance_light(kind: SubstanceKind) -> LinearRgba {
+    let color = substance_color(kind).to_linear();
+    let brightest = color.red.max(color.green).max(color.blue);
+    (color * (0.8 / brightest)).with_alpha(1.0)
 }
 pub const SHIELD_CHARGE_COLOR: Color = Color::srgb(0.45, 0.8, 1.0);
 pub const REPAIR_KIT_COLOR: Color = Color::srgb(1.0, 0.6, 0.25);
@@ -54,7 +80,7 @@ pub const PROBE_COLOR: Color = Color::srgb(1.0, 0.45, 0.75);
 /// The field's mines, their lights.
 const FIELD_MINE_COLOR: Color = Color::srgb(1.0, 0.22, 0.3);
 /// Mines ships carry and drop: their pickups and lights. Blue, as far from the field's red
-/// as the crystals' colours leave room for.
+/// as the substances' colours leave room for.
 pub const DROPPED_MINE_COLOR: Color = Color::srgb(0.25, 0.45, 1.0);
 /// Electric cyan: EMP rockets and mines, their pulses and the arcs over the ships they hit.
 pub const EMP_COLOR: Color = Color::srgb(0.3, 0.95, 1.0);
@@ -105,10 +131,10 @@ use crate::{
 };
 
 use crate::asteroid_mesh;
-use crate::crystals::RockGlows;
 use crate::inventory_overlay::BeamedStores;
 use crate::prospecting::KnownDeposits;
 use crate::screen_marks::{ScreenMarkGizmos, ViewScreen, ViewScreens};
+use crate::substances::RockSurfaces;
 
 pub fn plugin(app: &mut App) {
     app.insert_resource(ClearColor(Color::srgb(0.0, 0.0, 0.0)))
@@ -425,7 +451,7 @@ impl FromWorld for SolidMaterials {
             nest_store: scene(
                 world,
                 StandardMaterial {
-                    base_color: CRYSTAL_COLOR,
+                    base_color: SUBSTANCE_COLOR,
                     emissive: LinearRgba::rgb(0.6, 2.0, 1.4),
                     ..default()
                 },
@@ -1039,7 +1065,7 @@ fn add_projectile_visuals(
 }
 
 /// What every pickup hangs in (`Model::PickupBracket`) and its accent, both lit in the
-/// colour of its icon. Crystal pickups are gems (`crate::crystals`).
+/// colour of its icon. Substance pickups are gems (`crate::substances`).
 #[derive(Resource)]
 struct PickupAssets {
     accents: Vec<(Thing, Handle<SceneMaterial>)>,
@@ -1180,7 +1206,7 @@ fn add_pickup_visuals(
             let bracket_scale = MODULE_PICKUP_LENGTH / PICKUP_LENGTH;
             (None, Transform::default(), bracket_scale)
         }
-        Thing::DamagedPart(_) | Thing::Crystal(_) => return,
+        Thing::DamagedPart(_) | Thing::Substance(_) => return,
     };
     entity.with_children(|parent| {
         let mut bracket = parent.spawn(Transform::from_scale(Vec3::new(
@@ -1488,10 +1514,10 @@ pub(crate) struct TugLens;
 #[derive(Component)]
 struct NestStore;
 
-/// Crystals at which a nest's store looks full.
+/// Substances at which a nest's store looks full.
 const NEST_FULL_UNITS: f32 = 60.0;
 
-/// A hexagonal hive of scrap plating (`Model::Nest`) with the crystals it hoards glowing in
+/// A hexagonal hive of scrap plating (`Model::Nest`) with the substances it hoards glowing in
 /// its pit. The store stays hidden with the nest itself.
 fn add_nest_visuals(
     add: On<Add<Nest>>,
@@ -1513,13 +1539,13 @@ fn add_nest_visuals(
     ));
 }
 
-/// The store grows with the crystals in the nest.
+/// The store grows with the substances in the nest.
 fn fill_nests(
     nests: Query<(&Nest, &Children), Changed<Nest>>,
     mut stores: Query<&mut Transform, With<NestStore>>,
 ) {
     for (nest, children) in &nests {
-        let scale = match nest.crystals.units() {
+        let scale = match nest.substances.units() {
             0 => 0.0,
             units => 0.3 + 0.7 * (units as f32 / NEST_FULL_UNITS).min(1.0).sqrt(),
         };
@@ -1939,7 +1965,7 @@ fn draw_transports(
                 let capacity = load + transport.room(config.container_capacity);
                 // The two parts side by side: over each other, the one underneath can win.
                 let level = start + full * (load as f32 / capacity.max(1) as f32);
-                gizmos.line(start.extend(BEAM_Z), level.extend(BEAM_Z), CRYSTAL_COLOR);
+                gizmos.line(start.extend(BEAM_Z), level.extend(BEAM_Z), SUBSTANCE_COLOR);
                 gizmos.line(
                     level.extend(BEAM_Z),
                     (start + full).extend(BEAM_Z),
@@ -2166,11 +2192,11 @@ const POINTER_EDGE_INSET: f32 = 24.0;
 enum PointerStyle {
     /// Three hairlines.
     Hairline,
-    /// Hairlines with a gem in place of the shaft: tells the crystals' amber from the zones'
-    /// orange.
-    Gem,
+    /// Hairlines with the substance's sign in place of the shaft: a block of Brack, a shard of
+    /// Halcene, a drop of Morvane.
+    Substance(DepositKind),
     /// Likewise, two thirds as big: for what is there for the player alone and can be many.
-    SmallGem,
+    SmallSubstance(DepositKind),
     /// Half again as big, each line three logical pixels wide: for what must catch the eye.
     Bold,
 }
@@ -2228,8 +2254,8 @@ impl<'a> EdgePointers<'a> {
         let scale = (limit / offset.abs()).min_element();
         let direction = offset.normalize();
         let (size, strokes): (f32, &[f32]) = match style {
-            PointerStyle::Hairline | PointerStyle::Gem => (1.0, &[0.0]),
-            PointerStyle::SmallGem => (0.66, &[0.0]),
+            PointerStyle::Hairline | PointerStyle::Substance(_) => (1.0, &[0.0]),
+            PointerStyle::SmallSubstance(_) => (0.66, &[0.0]),
             PointerStyle::Bold => (1.5, &[-1.0, 0.0, 1.0]),
         };
         let tip = center + offset * scale;
@@ -2239,10 +2265,26 @@ impl<'a> EdgePointers<'a> {
         let mut lines = vec![[head_base - side, tip], [head_base + side, tip]];
         match style {
             PointerStyle::Hairline | PointerStyle::Bold => lines.push([tail, tip]),
-            PointerStyle::Gem | PointerStyle::SmallGem => {
-                let middle = head_base.midpoint(tail);
-                let corners = [head_base, middle + side, tail, middle - side];
-                lines.extend((0..4).map(|index| [corners[index], corners[(index + 1) % 4]]));
+            PointerStyle::Substance(kind) | PointerStyle::SmallSubstance(kind) => {
+                // Along the shaft from its tail (0..1), and across it.
+                let at = |along: f32, across: f32| tail.lerp(head_base, along) + side * across;
+                let corners: Vec<Vec2> = match kind {
+                    DepositKind::Brack => {
+                        vec![at(0.1, 0.7), at(0.9, 0.7), at(0.9, -0.7), at(0.1, -0.7)]
+                    }
+                    DepositKind::Halcene => {
+                        vec![at(1.0, 0.0), at(0.5, 0.7), at(0.0, 0.0), at(0.5, -0.7)]
+                    }
+                    DepositKind::Morvane => (0..=10)
+                        .map(|step| {
+                            let angle = (step as f32 / 10.0 - 0.5) * 1.5 * std::f32::consts::PI;
+                            at(0.35 - 0.35 * angle.cos(), 0.75 * angle.sin())
+                        })
+                        .chain([at(1.0, 0.0)])
+                        .collect(),
+                };
+                let next = corners.iter().cycle().skip(1);
+                lines.extend(corners.iter().zip(next).map(|(&from, &to)| [from, to]));
             }
         }
         for [from, to] in lines {
@@ -2449,15 +2491,15 @@ fn draw_zone_pointers(
     }
 }
 
-/// Towards each motherlode out of view an arrow with a gem at the view's edge, in its crystals'
+/// Towards each motherlode out of view an arrow with its sign at the view's edge, in its substances'
 /// colour: everyone knows where they are.
 fn draw_motherlode_pointers(
     mut gizmos: Gizmos<ScreenMarkGizmos>,
-    crystal_config: Res<CrystalConfig>,
+    substance_config: Res<SubstanceConfig>,
     drill_config: Res<DrillConfig>,
     screens: ViewScreens,
     active_ships: Query<(), (With<Ship>, Without<ShipInactive>)>,
-    rocks: Query<(&CrystalDeposit, &Position), With<Asteroid>>,
+    rocks: Query<(&SubstanceDeposit, &Position), With<Asteroid>>,
 ) {
     for screen in screens.iter() {
         let ship = screen.view.ship;
@@ -2466,9 +2508,14 @@ fn draw_motherlode_pointers(
         }
         let pointers = EdgePointers::new(screen);
         for (deposit, position) in &rocks {
-            if crystal_config.is_motherlode(deposit, &drill_config) {
-                let color = crystal_color(deposit.kind.crystal());
-                pointers.draw(&mut gizmos, position.0, color, PointerStyle::Gem);
+            if substance_config.is_motherlode(deposit, &drill_config) {
+                let color = substance_color(deposit.kind.substance());
+                pointers.draw(
+                    &mut gizmos,
+                    position.0,
+                    color,
+                    PointerStyle::Substance(deposit.kind),
+                );
             }
         }
     }
@@ -2477,12 +2524,12 @@ fn draw_motherlode_pointers(
 /// At most this many arrows to a ship's finds, the nearest, so they stay readable.
 const MAX_FIND_POINTERS: usize = 5;
 
-/// For what a view's ship has its prospectors for: a small arrow with a gem towards each of the
+/// For what a view's ship has its prospectors for: a small arrow with its sign towards each of the
 /// nearest rocks they found that is out of view (motherlodes have their own), and an arrow in the
 /// probes' pink towards each drone that is.
 fn draw_prospecting_pointers(
     mut gizmos: Gizmos<ScreenMarkGizmos>,
-    crystal_config: Res<CrystalConfig>,
+    substance_config: Res<SubstanceConfig>,
     drill_config: Res<DrillConfig>,
     screens: ViewScreens,
     ships: Query<(&Survey, &Position), (With<Ship>, Without<ShipInactive>)>,
@@ -2495,25 +2542,25 @@ fn draw_prospecting_pointers(
             continue;
         };
         let pointers = EdgePointers::new(screen);
-        let mut finds: Vec<(f32, Vec2, CrystalKind)> = survey
+        let mut finds: Vec<(f32, Vec2, DepositKind)> = survey
             .finds
             .iter()
-            .filter(|find| !crystal_config.is_motherlode(&find.deposit, &drill_config))
+            .filter(|find| !substance_config.is_motherlode(&find.deposit, &drill_config))
             .filter_map(|find| {
                 let position = rocks.get(find.rock).ok()?.0;
-                (!pointers.in_view(position)).then(|| {
-                    (
-                        position.distance(here.0),
-                        position,
-                        find.deposit.kind.crystal(),
-                    )
-                })
+                (!pointers.in_view(position))
+                    .then(|| (position.distance(here.0), position, find.deposit.kind))
             })
             .collect();
         finds.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (_, position, kind) in finds.into_iter().take(MAX_FIND_POINTERS) {
-            let color = crystal_color(kind);
-            pointers.draw(&mut gizmos, position, color, PointerStyle::SmallGem);
+            let color = substance_color(kind.substance());
+            pointers.draw(
+                &mut gizmos,
+                position,
+                color,
+                PointerStyle::SmallSubstance(kind),
+            );
         }
         for (probe, transform) in &probes {
             if probe.owner == ship && probe.kind.item() == ItemKind::Prospector {
@@ -2630,7 +2677,7 @@ fn draw_beams<const VIEW: usize>(
                     color,
                 );
                 let hold = holds.get(holder).ok();
-                // Crystals going between the hold and a canister or a synthesizer's store
+                // Substances going between the hold and a canister or a synthesizer's store
                 // (`transfer_canisters`).
                 let transfer = inputs
                     .get(holder)
@@ -2640,13 +2687,13 @@ fn draw_beams<const VIEW: usize>(
                 let (filling, emptying) = match (transfer, stores.get(target), hold) {
                     (Some((_, transfer, kind)), Some(store), Some((hold, _))) => match transfer {
                         CanisterTransfer::Fill => (
-                            hold.crystals().units_of(kind) > 0 && store.takes(kind),
+                            hold.substances().units_of(kind) > 0 && store.takes(kind),
                             false,
                         ),
                         CanisterTransfer::Empty => (
                             false,
-                            store.crystals.units_of(kind) > 0
-                                && hold.room_for_crystals(&hold_config) > 0,
+                            store.substances.units_of(kind) > 0
+                                && hold.room_for_substances(&hold_config) > 0,
                         ),
                     },
                     _ => (false, false),
@@ -2840,7 +2887,7 @@ fn draw_value_flow<Config: GizmoConfigGroup>(
             source + along * distance + across * ripple * VALUE_FLOW_AMPLITUDE * burst * taper;
         (
             point.extend(BEAM_Z + 0.01),
-            CRYSTAL_COLOR.with_alpha((0.15 + 0.85 * burst * taper) * fade),
+            SUBSTANCE_COLOR.with_alpha((0.15 + 0.85 * burst * taper) * fade),
         )
     });
     gizmos.linestrip_gradient(points);
@@ -3030,7 +3077,7 @@ fn add_asteroid_visuals(
     insert: On<Insert<ShadowCaster>>,
     rocks: Query<(&AsteroidShape, Option<&RockMesh>)>,
     known_deposits: KnownDeposits,
-    glows: RockGlows,
+    rock_surfaces: RockSurfaces,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
@@ -3044,7 +3091,7 @@ fn add_asteroid_visuals(
     commands.entity(insert.entity).insert((
         Mesh3d(meshes.add(mesh)),
         MeshMaterial3d(
-            glows
+            rock_surfaces
                 .material(known_deposits.in_rock(insert.entity))
                 .clone(),
         ),

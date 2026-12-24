@@ -1,18 +1,18 @@
 //! Loose things floating in space. A ship takes the one its tractor beam holds into its
-//! [`Hold`] ([`crate::inventory`]). Crystals lie about in chunks of several units, everything
+//! [`Hold`] ([`crate::inventory`]). Substances lie about in chunks of several units, everything
 //! else one by one.
 
 use avian2d::prelude::*;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::crystal::CrystalKind;
 use crate::fitting::Module;
 use crate::hold::{Hold, HoldConfig, Thing};
 use crate::item::ItemKind;
 use crate::match_loop::MatchState;
 use crate::material::MaterialKind;
 use crate::part_damage::DamagedPart;
+use crate::substance::SubstanceKind;
 use crate::valuable::Valuable;
 use crate::weapon::WeaponKind;
 
@@ -40,9 +40,9 @@ impl Default for PickupConfig {
 #[reflect(Component)]
 #[require(DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running), PickupState)]
 pub enum Pickup {
-    /// A chunk of crystals of one kind.
-    Crystals {
-        kind: CrystalKind,
+    /// A chunk of substances of one kind.
+    Substances {
+        kind: SubstanceKind,
         units: u32,
     },
     Item(ItemKind),
@@ -77,16 +77,16 @@ impl From<Thing> for Pickup {
             Thing::DamagedPart(part) => Pickup::DamagedPart(part),
             Thing::Valuable(kind) => Pickup::Valuable(kind),
             Thing::Material(kind) => Pickup::Material(kind),
-            Thing::Crystal(kind) => Pickup::Crystals { kind, units: 1 },
+            Thing::Substance(kind) => Pickup::Substances { kind, units: 1 },
         }
     }
 }
 
 impl Pickup {
-    /// What it is, or for crystals, what each unit of it is.
+    /// What it is, or for substances, what each unit of it is.
     pub fn thing(&self) -> Thing {
         match *self {
-            Pickup::Crystals { kind, .. } => Thing::Crystal(kind),
+            Pickup::Substances { kind, .. } => Thing::Substance(kind),
             Pickup::Item(kind) => Thing::Item(kind),
             Pickup::Weapon(kind) => Thing::Weapon(kind),
             Pickup::Module(module) => Thing::Module(module),
@@ -96,10 +96,10 @@ impl Pickup {
         }
     }
 
-    /// How many of its [`thing`](Self::thing) it is: only crystals come several together.
+    /// How many of its [`thing`](Self::thing) it is: only substances come several together.
     pub fn units(&self) -> u32 {
         match *self {
-            Pickup::Crystals { units, .. } => units,
+            Pickup::Substances { units, .. } => units,
             Pickup::Item(_)
             | Pickup::Weapon(_)
             | Pickup::Module(_)
@@ -143,7 +143,7 @@ pub(crate) fn spawn_pickup(
     velocity: Vec2,
 ) {
     let name = match pickup {
-        Pickup::Crystals { .. } => "Crystal",
+        Pickup::Substances { .. } => "Substance",
         Pickup::Item(_) => "Item",
         Pickup::Weapon(_) => "Weapon",
         Pickup::Module(_) => "Module",

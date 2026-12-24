@@ -39,8 +39,8 @@ pub struct AiConfig {
     /// How long (s) a pilot reckons it takes from its transport's arrival to its departure:
     /// beaming the stern, being reeled in and gripped.
     pub docking_secs: f32,
-    /// Share of its price that gear counts for against crystals when a pilot weighs its jobs:
-    /// it helps to stay alive and fight, but only crystals are banked.
+    /// Share of its price that gear counts for against substances when a pilot weighs its jobs:
+    /// it helps to stay alive and fight, but only substances are banked.
     pub gear_worth: f32,
     /// The job a pilot is at counts this many times what it pays: it turns only to one that
     /// pays clearly better.
@@ -163,7 +163,7 @@ pub struct AiConfig {
     /// It is careful if what that saves of the loot comes to this many credits for each second
     /// it takes longer, the time to search the derelict included.
     pub careful_kill_pay: f32,
-    /// A hold full of crystals makes a pilot careful: it raises the odds it takes to fight
+    /// A hold full of substances makes a pilot careful: it raises the odds it takes to fight
     /// by this share (`flee_odds × (1 + cargo_caution × share of the hold they fill)`).
     pub cargo_caution: f32,
     /// Lost thrust makes a pilot careful too, as it can't get away later: it raises the odds
@@ -262,7 +262,7 @@ pub struct AiConfig {
     pub suspicion_range: f32,
     pub quiet_thrust: f32,
     /// On its way somewhere, a pilot counts a lit metre as this many more metres, and with a
-    /// hold full of crystals as `light_cost_full_hold` more on top, so it takes a detour
+    /// hold full of substances as `light_cost_full_hold` more on top, so it takes a detour
     /// through the dark.
     pub light_cost: f32,
     pub light_cost_full_hold: f32,
@@ -399,7 +399,7 @@ impl Default for AiConfig {
             flee_odds: 1.0,
             // Shots of 30, which spare a ship with one rocket aboard (it goes up at 32).
             careful_damage_share: 0.75,
-            // A quarter of a medium hold full of common crystals is worth it, or a weapon the
+            // A quarter of a medium hold full of Brack is worth it, or a weapon the
             // pilot has a use for.
             careful_kill_pay: 1.5,
             // A full hold needs twice the odds.

@@ -9,7 +9,7 @@ use crate::camera::{PlayerView, ViewUi};
 use crate::hud::POINTER_TOP_INSET;
 use crate::render::{BEAM_Z, SYNTHESIZER_COLOR};
 use crate::synthesizer::unit_progress;
-use crate::ui::{self, UiFont, colors};
+use crate::ui::{self, UiFont, colors, substance_name};
 
 /// Its owner reads it within this distance (m): about as far as it is in view.
 const RANGE: f32 = 50.0;
@@ -73,28 +73,18 @@ fn spawn_readouts(
     }
 }
 
-fn crystal_word(kind: CrystalKind) -> &'static str {
-    match kind {
-        CrystalKind::Common => "COMMON",
-        CrystalKind::Rare => "RARE",
-        CrystalKind::Exotic => "EXOTIC",
-        CrystalKind::Condensed => "CONDENSED",
-        CrystalKind::Fused => "FUSED",
-    }
-}
-
 /// What it makes, or why it doesn't.
 fn state_text(synthesizer: &Synthesizer, tick: SimTick, config: &SynthesizerConfig) -> String {
     match synthesizer.core {
         SynthesisCore::Making { recipe, .. } => {
             let percent = unit_progress(synthesizer, tick).unwrap_or(0.0) * 100.0;
-            format!("MAKING {} {percent:02.0}%", crystal_word(recipe.product))
+            format!("MAKING {} {percent:02.0}%", substance_name(recipe.product))
         }
         SynthesisCore::Idle(IdleCore::LacksIngredients) => {
             let mut lacking: Vec<String> = synthesizer
                 .lacking(config)
                 .kinds()
-                .map(|(kind, units)| format!("{units} {}", crystal_word(kind)))
+                .map(|(kind, units)| format!("{units} {}", substance_name(kind)))
                 .collect();
             // The commonest first, like the store's.
             lacking.reverse();
@@ -108,14 +98,14 @@ fn state_text(synthesizer: &Synthesizer, tick: SimTick, config: &SynthesizerConf
     }
 }
 
-/// How much of each ingredient there is and fits, and finished crystal that waits, if any.
+/// How much of each ingredient there is and fits, and finished substance that waits, if any.
 fn store_text(synthesizer: &Synthesizer, config: &SynthesizerConfig) -> String {
-    let stores: Vec<String> = CrystalKind::BY_WORTH
+    let stores: Vec<String> = SubstanceKind::BY_WORTH
         .into_iter()
         .rev()
         .filter_map(|kind| {
             let (units, capacity) = (synthesizer.store.units_of(kind), config.capacity(kind));
-            let word = crystal_word(kind);
+            let word = substance_name(kind);
             match (units, capacity) {
                 (0, 0) => None,
                 (_, 0) => Some(format!("{word} {units:02}")),
@@ -195,24 +185,26 @@ mod tests {
         let mut synthesizer = Synthesizer::default();
         let state =
             |synthesizer: &Synthesizer, tick| state_text(synthesizer, SimTick(tick), &config);
-        assert_eq!(state(&synthesizer, 0), "LACKS 6 COMMON + 2 RARE");
+        assert_eq!(state(&synthesizer, 0), "LACKS 6 BRACK + 2 HALCENE");
         assert_eq!(
             store_text(&synthesizer, &config),
-            "COMMON 00/96  RARE 00/32"
+            "BRACK 00/96  HALCENE 00/32"
         );
 
-        synthesizer.store = Crystals::of(CrystalKind::Common, 40);
-        assert_eq!(state(&synthesizer, 0), "LACKS 2 RARE");
-        synthesizer.store.add(Crystals::of(CrystalKind::Fused, 1));
+        synthesizer.store = Substances::of(SubstanceKind::Brack, 40);
+        assert_eq!(state(&synthesizer, 0), "LACKS 2 HALCENE");
+        synthesizer
+            .store
+            .add(Substances::of(SubstanceKind::Fused, 1));
         assert_eq!(
             store_text(&synthesizer, &config),
-            "COMMON 40/96  RARE 00/32  FUSED 01"
+            "BRACK 40/96  HALCENE 00/32  BRACENE 01"
         );
 
         let recipe = config.recipes[0];
         let done_tick = 100 + u64::from(recipe.ticks);
         synthesizer.core = SynthesisCore::Making { recipe, done_tick };
-        assert_eq!(state(&synthesizer, 100), "MAKING FUSED 00%");
-        assert_eq!(state(&synthesizer, done_tick), "MAKING FUSED 100%");
+        assert_eq!(state(&synthesizer, 100), "MAKING BRACENE 00%");
+        assert_eq!(state(&synthesizer, done_tick), "MAKING BRACENE 100%");
     }
 }

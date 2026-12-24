@@ -12,12 +12,12 @@ use super::{GoalWorld, Situation, operation, thefts};
 use crate::TICK_HZ;
 use crate::ai::AiGoal;
 use crate::clamp::Clamp;
-use crate::crystal::CrystalKind;
 use crate::drill::Drill;
 use crate::fitting::Module;
 use crate::hold::Thing;
 use crate::salvage::{Derelict, HatchContents, Loot, Salvage, SpotState};
 use crate::ship_end::ShipEnd;
+use crate::substance::SubstanceKind;
 use crate::weapon::HitSurface;
 
 /// Something to earn credits with.
@@ -284,7 +284,7 @@ fn raids(situation: &Situation, world: &GoalWorld) -> impl Iterator<Item = Job> 
                 / config.cruise_speed;
             let shooting = shield.charge.max(0.0) / shield_rate + health.current / hull_rate;
             let mut spill = load;
-            let share = spill.take(situation.crystal_room);
+            let share = spill.take(situation.substance_room);
             (approach + shooting <= time_left).then(|| Job {
                 goal: AiGoal::Raid { transport: entity },
                 site: position.0,
@@ -303,7 +303,7 @@ pub(super) struct Spoils {
 }
 
 /// What destroying `rival` brings the pilot if it comes to `end`, by what anyone can see of the
-/// ship: how far its cargo pods are filled (taken for common crystals; a ship without pods
+/// ship: how far its cargo pods are filled (taken for Brack; a ship without pods
 /// doesn't show it), the gun on its turret and the canisters on its mounts, which come off
 /// either way. Its modules are of no use to a pilot, but each has a hatch of the derelict to
 /// open. A Guard shows only whether it has a data core aboard, by its light, and leaves no gun.
@@ -321,7 +321,7 @@ pub(super) fn spoils(
     } else {
         0.0
     };
-    let hold_units = hold.capacity_grams() / world.hold_config.crystal_grams.max(1);
+    let hold_units = hold.capacity_grams() / world.hold_config.substance_grams.max(1);
     let units = shown_fill * hold_units as f32;
     let (share_left, secs) = match end {
         ShipEnd::Explosion => (
@@ -330,10 +330,10 @@ pub(super) fn spoils(
         ),
         ShipEnd::Derelict => {
             let hatches = if is_guard {
-                // The crystals, the scrap and the data core.
+                // The substances, the scrap and the data core.
                 3
             } else {
-                // One for each module, one for the weapon and one for the crystals.
+                // One for each module, one for the weapon and one for the substances.
                 modules.len() as u32 + 2
             };
             let ticks = hatches * world.salvage_config.ship_ticks;
@@ -350,19 +350,19 @@ pub(super) fn spoils(
             secs,
         });
     }
-    let crystals = situation.sense.gain_from(Loot::Crystals {
-        kind: CrystalKind::Common,
+    let substances = situation.sense.gain_from(Loot::Substances {
+        kind: SubstanceKind::Brack,
         units: (units * share_left) as u32,
     });
     let weapon = situation.sense.gain_of(Thing::Weapon(weapons.fitted())) * share_left;
-    let mounted = mounts.crystals().credits() as f32;
+    let mounted = mounts.substances().credits() as f32;
     Some(Spoils {
-        credits: crystals + weapon + mounted,
+        credits: substances + weapon + mounted,
         secs,
     })
 }
 
-/// Crystals while there is room, and whatever the pilot wants and can make room for.
+/// Substances while there is room, and whatever the pilot wants and can make room for.
 fn collections(situation: &Situation, world: &GoalWorld) -> impl Iterator<Item = Job> {
     world
         .pickups
@@ -515,7 +515,7 @@ fn drilling(
                 return None;
             }
             let rate = deposit.yield_to(own_rate, total_rate).max(1e-6);
-            let units = (situation.crystal_room as f32).min((spare_secs - setup) * rate);
+            let units = (situation.substance_room as f32).min((spare_secs - setup) * rate);
             let job = Job {
                 goal: AiGoal::Mine { asteroid: rock },
                 site: position,

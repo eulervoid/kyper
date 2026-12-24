@@ -7,7 +7,7 @@
 //! Perceive = the sim's `Sight` (§7.3), what the ships see and what they glimpse in the band
 //! beyond their reach (which the client draws faintly), plus a margin, so things are sent a
 //! little before they come into sight: everything within the sensor radius plus [`INTEREST_MARGIN`], and
-//! anything still in sight [`LINGER_TICKS`] ago. Rocks, derelicts, crystals, transports and fog
+//! anything still in sight [`LINGER_TICKS`] ago. Rocks, derelicts, substances, transports and fog
 //! clouds are always visible and always sent, and so are ships in the arms of a transport.
 //!
 //! Lights shine past what hides their owner: something whose light falls where one of the

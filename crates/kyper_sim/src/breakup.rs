@@ -39,7 +39,7 @@ pub const BREAKUP_HEARING_RANGE: f32 = 50.0;
 pub enum Breakable {
     Grappler,
     Scavenger,
-    /// A canister depot's or synthesizer's drone.
+    /// A canister depot's, a synthesizer's or a ship's drone.
     Collector,
     Nest,
     Canister,

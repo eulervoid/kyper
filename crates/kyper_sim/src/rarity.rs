@@ -54,6 +54,7 @@ fn item_rarity(kind: ItemKind) -> Rarity {
         | ItemKind::Decoy => Rarity::Common,
         ItemKind::DroneProbe
         | ItemKind::Prospector
+        | ItemKind::CollectorDrone
         | ItemKind::EmpRocket
         | ItemKind::EmpMine
         | ItemKind::MiningRig

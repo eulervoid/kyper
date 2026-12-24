@@ -42,10 +42,10 @@ use crate::button_labels::ButtonCaps;
 use crate::camera::{PlayerView, ViewUi};
 use crate::icons::{EvacIcon, Icon, IconNode, SignalIcon};
 use crate::input::{ControlledShip, Interaction, InventoryWorld, can_let_go};
-use crate::item_menu::{ReadyItem, ready_item};
+use crate::item_menu::{LaunchedCollectors, ReadyItem, ready_item};
 use crate::prompt::{PromptText, prompt};
 use crate::render::{
-    CANISTER_DEPOT_COLOR, CHARGE_CANNON_COLOR, COMPRESSING_RIG_COLOR, DECOY_COLOR,
+    CANISTER_DEPOT_COLOR, CHARGE_CANNON_COLOR, COLLECTOR_DRONE_COLOR, COMPRESSING_RIG_COLOR, DECOY_COLOR,
     DROPPED_MINE_COLOR, EMP_COLOR, FLARE_COLOR, GRENADE_LAUNCHER_COLOR, ION_CANNON_COLOR,
     MINING_LASER_COLOR, MINING_RIG_COLOR, PROBE_COLOR, REPAIR_KIT_COLOR, ROCKET_COLOR,
     SENTRY_KIT_COLOR, SHIELD_CHARGE_COLOR, SMOKE_COLOR, SYNTHESIZER_COLOR, WARP_BEACON_COLOR,
@@ -288,6 +288,7 @@ pub(crate) fn item_name(kind: ItemKind) -> &'static str {
         ItemKind::BasicProbe => "PRB",
         ItemKind::DroneProbe => "DRN",
         ItemKind::Prospector => "PSP",
+        ItemKind::CollectorDrone => "COL",
         ItemKind::Rocket => "RKT",
         ItemKind::Mine => "MNE",
         ItemKind::EmpRocket => "ERK",
@@ -309,6 +310,7 @@ pub(crate) fn item_color(kind: ItemKind) -> Color {
         ItemKind::ShieldCharge => SHIELD_CHARGE_COLOR,
         ItemKind::RepairKit => REPAIR_KIT_COLOR,
         ItemKind::BasicProbe | ItemKind::DroneProbe | ItemKind::Prospector => PROBE_COLOR,
+        ItemKind::CollectorDrone => COLLECTOR_DRONE_COLOR,
         ItemKind::Rocket => ROCKET_COLOR,
         ItemKind::Mine => DROPPED_MINE_COLOR,
         ItemKind::EmpRocket | ItemKind::EmpMine => EMP_COLOR,
@@ -1134,18 +1136,20 @@ fn update_items(
     views: Query<&PlayerView>,
     ships: Query<(&Hold, &ItemUse)>,
     controllers: Query<(&ControlledShip, &ReadyItem)>,
+    collectors: LaunchedCollectors,
     mut icons: Query<(&mut IconNode, &mut ImageNode, &ViewUi), With<ItemIcon>>,
     mut counts: Query<(&mut Text, &mut TextColor, &ViewUi), With<ItemCount>>,
     mut fills: Query<(&mut Node, &mut BackgroundColor, &ViewUi), With<ItemUseFill>>,
 ) {
-    let ready = |camera: &ViewUi| -> Option<(ItemKind, u32)> {
+    let ready = |camera: &ViewUi| -> Option<(ItemKind, String)> {
         let ship = viewed_ship(&views, camera)?;
         let (hold, _) = ships.get(ship).ok()?;
         let (_, chosen) = controllers
             .iter()
             .find(|(controlled, _)| controlled.0 == ship)?;
-        let kind = ready_item(*chosen, hold)?;
-        Some((kind, hold.count(kind)))
+        let items = collectors.usable(ship, hold);
+        let kind = ready_item(*chosen, items)?;
+        Some((kind, items.count_label(kind)))
     };
     for (mut icon, mut image, camera) in &mut icons {
         let (shown, color) = match ready(camera) {
@@ -1159,7 +1163,7 @@ fn update_items(
     }
     for (mut text, mut color, camera) in &mut counts {
         let (content, ink) = match ready(camera) {
-            Some((kind, count)) => (count.to_string(), item_color(kind)),
+            Some((kind, count)) => (count, item_color(kind)),
             None => (String::new(), colors::HUD_TEXT),
         };
         if text.0 != content {

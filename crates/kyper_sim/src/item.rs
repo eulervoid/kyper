@@ -31,6 +31,9 @@ pub enum ItemKind {
     /// Flies from rock to rock and finds the substances in them, hidden ones too, then comes back
     /// to be picked up.
     Prospector,
+    /// Flies with the ship for a while and tows the loose things near it into its hold, then
+    /// switches off beside it to be picked up ([`crate::ship_collector`]).
+    CollectorDrone,
     /// Fired along the aim; speeds up and explodes where it hits.
     Rocket,
     /// Dropped behind the ship: a proximity mine, live once the ship is clear.
@@ -70,12 +73,13 @@ pub enum ItemKind {
 }
 
 impl ItemKind {
-    pub const ALL: [ItemKind; 18] = [
+    pub const ALL: [ItemKind; 19] = [
         ItemKind::ShieldCharge,
         ItemKind::RepairKit,
         ItemKind::BasicProbe,
         ItemKind::DroneProbe,
         ItemKind::Prospector,
+        ItemKind::CollectorDrone,
         ItemKind::Rocket,
         ItemKind::EmpRocket,
         ItemKind::Mine,
@@ -101,6 +105,7 @@ impl ItemKind {
             ItemKind::BasicProbe
             | ItemKind::DroneProbe
             | ItemKind::Prospector
+            | ItemKind::CollectorDrone
             | ItemKind::Rocket
             | ItemKind::EmpRocket
             | ItemKind::EmpMine
@@ -148,6 +153,7 @@ impl ItemConfig {
             ItemKind::BasicProbe
             | ItemKind::DroneProbe
             | ItemKind::Prospector
+            | ItemKind::CollectorDrone
             | ItemKind::Rocket
             | ItemKind::EmpRocket
             | ItemKind::EmpMine
@@ -282,6 +288,7 @@ pub(crate) fn use_items(
                             ItemKind::BasicProbe
                             | ItemKind::DroneProbe
                             | ItemKind::Prospector
+                            | ItemKind::CollectorDrone
                             | ItemKind::Rocket
                             | ItemKind::EmpRocket
                             | ItemKind::EmpMine

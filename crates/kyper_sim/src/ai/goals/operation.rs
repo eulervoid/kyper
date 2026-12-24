@@ -94,8 +94,8 @@ fn canister_ticks(world: &GoalWorld, rock: Entity, deposit: &SubstanceDeposit) -
 /// Whether `source` is a machine the pilot named `name` set up, or one of its collectors.
 pub(super) fn is_own(name: &Name, world: &GoalWorld, source: Entity) -> bool {
     let machine = match world.tugs.get(source).map(|(tug, _)| (tug.kind, tug.home)) {
-        Ok((TugKind::Collector { .. }, home)) => home,
-        Ok((TugKind::Scavenger, _)) | Err(_) => source,
+        Ok((TugKind::MachineCollector { .. }, home)) => home,
+        Ok((TugKind::Scavenger | TugKind::ShipCollector { .. }, _)) | Err(_) => source,
     };
     world
         .machines

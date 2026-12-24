@@ -236,6 +236,7 @@ fn update_interest(
     bodies: Query<(&Position, &Rotation)>,
     probes: Query<(Entity, &Probe), With<Replicate>>,
     decoys: Query<(Entity, &Decoy), With<Replicate>>,
+    tugs: Query<(Entity, &Tug), With<Replicate>>,
     shots: Query<(Entity, &Projectile), With<Replicate>>,
     hits: Query<(Entity, &ProjectileHit), With<Replicate>>,
     mut commands: Commands,
@@ -310,6 +311,11 @@ fn update_interest(
                 decoys
                     .iter()
                     .map(|(decoy, Decoy { owner, .. })| (decoy, *owner)),
+            )
+            .chain(
+                tugs.iter()
+                    .filter(|(_, tug)| tug.is_collector_of(tug.home))
+                    .map(|(drone, tug)| (drone, tug.home)),
             );
         for (entity, owner) in own {
             if ships.iter().any(|&(ship, ..)| ship == owner) {

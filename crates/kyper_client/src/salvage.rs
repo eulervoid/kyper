@@ -24,7 +24,7 @@ use crate::lighting::{
 use crate::models::{Model, Models};
 use crate::prompt::{PromptText, prompt};
 use crate::render::{
-    BEAM_Z, CANNON_COLOR, CHARGE_CANNON_COLOR, COMPRESSING_RIG_COLOR, DECOY_COLOR,
+    BEAM_Z, CANNON_COLOR, CHARGE_CANNON_COLOR, COLLECTOR_DRONE_COLOR, COMPRESSING_RIG_COLOR, DECOY_COLOR,
     DROPPED_MINE_COLOR, EMP_COLOR, FLARE_COLOR, GRENADE_LAUNCHER_COLOR, ION_CANNON_COLOR,
     LocalSight, MINING_LASER_COLOR, MINING_RIG_COLOR, MODULE_COLOR, PROBE_COLOR, REPAIR_KIT_COLOR,
     ROCKET_COLOR, SENTRY_KIT_COLOR, SHIELD_CHARGE_COLOR, SMOKE_COLOR, SUBSTANCE_COLOR,
@@ -88,6 +88,7 @@ struct SalvageAssets {
     smoke: Handle<SceneMaterial>,
     decoy: Handle<SceneMaterial>,
     mining_rig: Handle<SceneMaterial>,
+    collector_drone: Handle<SceneMaterial>,
     compressing_rig: Handle<SceneMaterial>,
     synthesizer: Handle<SceneMaterial>,
     sentry_kit: Handle<SceneMaterial>,
@@ -148,6 +149,7 @@ impl FromWorld for SalvageAssets {
             smoke: glowing(SMOKE_COLOR, 3.0),
             decoy: glowing(DECOY_COLOR, 3.0),
             mining_rig: glowing(MINING_RIG_COLOR, 3.0),
+            collector_drone: glowing(COLLECTOR_DRONE_COLOR, 3.0),
             compressing_rig: glowing(COMPRESSING_RIG_COLOR, 3.0),
             synthesizer: glowing(SYNTHESIZER_COLOR, 3.0),
             sentry_kit: glowing(SENTRY_KIT_COLOR, 3.0),
@@ -536,6 +538,7 @@ fn watch_salvage(
                     Pickup::Item(
                         ItemKind::BasicProbe | ItemKind::DroneProbe | ItemKind::Prospector,
                     ) => &assets.probe,
+                    Pickup::Item(ItemKind::CollectorDrone) => &assets.collector_drone,
                     Pickup::Item(ItemKind::Rocket) => &assets.rocket,
                     Pickup::Item(ItemKind::Mine) => &assets.mine,
                     Pickup::Item(ItemKind::EmpRocket | ItemKind::EmpMine) => &assets.emp,

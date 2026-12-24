@@ -341,6 +341,7 @@ pub(crate) fn launch_probes(
             }
             ItemKind::ShieldCharge
             | ItemKind::RepairKit
+            | ItemKind::CollectorDrone
             | ItemKind::Rocket
             | ItemKind::EmpRocket
             | ItemKind::EmpMine

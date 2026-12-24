@@ -113,17 +113,19 @@ fn hold_grudges(
         else {
             continue;
         };
-        let harmed = ships
+        // A ship's collector drone counts as the ship.
+        let target = tugs
             .get(hit.target)
-            .map(|(name, ..)| name)
             .ok()
-            .or_else(|| {
-                let machine = match tugs.get(hit.target).map(|tug| (tug.kind, tug.home)) {
-                    Ok((TugKind::Collector { .. }, home)) => home,
-                    Ok((TugKind::Scavenger, _)) | Err(_) => hit.target,
-                };
-                machines.get(machine).ok()?.owner.ship()
-            });
+            .filter(|tug| tug.is_collector_of(tug.home))
+            .map_or(hit.target, |tug| tug.home);
+        let harmed = ships.get(target).map(|(name, ..)| name).ok().or_else(|| {
+            let machine = match tugs.get(hit.target).map(|tug| (tug.kind, tug.home)) {
+                Ok((TugKind::MachineCollector { .. }, home)) => home,
+                Ok((TugKind::Scavenger | TugKind::ShipCollector { .. }, _)) | Err(_) => hit.target,
+            };
+            machines.get(machine).ok()?.owner.ship()
+        });
         if let Some(harmed) = harmed {
             grudges.hold(harmed, offender, *tick);
         }

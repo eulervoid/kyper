@@ -135,13 +135,13 @@ pub fn pickup_physics(config: &PickupConfig) -> impl Bundle + use<> {
 }
 
 /// A pickup at `position`, moving at `velocity`.
-pub(crate) fn spawn_pickup(
-    commands: &mut Commands,
+pub(crate) fn spawn_pickup<'a>(
+    commands: &'a mut Commands,
     config: &PickupConfig,
     pickup: Pickup,
     position: Vec2,
     velocity: Vec2,
-) {
+) -> EntityCommands<'a> {
     let name = match pickup {
         Pickup::Substances { .. } => "Substance",
         Pickup::Item(_) => "Item",
@@ -159,5 +159,5 @@ pub(crate) fn spawn_pickup(
         Rotation::IDENTITY,
         Transform::from_translation(position.extend(0.0)),
         LinearVelocity(velocity),
-    ));
+    ))
 }

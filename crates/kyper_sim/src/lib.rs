@@ -77,6 +77,7 @@ pub mod scavenger;
 pub mod seeker;
 pub mod sentry;
 pub mod ship;
+pub mod ship_collector;
 pub mod ship_color;
 pub mod ship_end;
 pub mod ship_stats;
@@ -179,6 +180,7 @@ pub mod prelude {
     pub use crate::ship::{
         Brake, Propulsion, Ship, ShipConfig, ShipControls, ShipInactive, Turret, spawn_ship,
     };
+    pub use crate::ship_collector::ShipCollectorConfig;
     pub use crate::ship_color::ShipColor;
     pub use crate::ship_end::{BroughtDown, ShipEnd, ShipEndConfig};
     pub use crate::ship_stats::{CanisterMount, ModuleConfig, PlacedModule, ShipOutput, ShipStats};
@@ -371,7 +373,7 @@ impl Plugin for SimPlugin {
                     seeker::plugin,
                     (sentry::plugin, grudge::plugin),
                     grappler::plugin,
-                    (tug::plugin, scavenger::plugin),
+                    (tug::plugin, scavenger::plugin, ship_collector::plugin),
                     explosion::plugin,
                 ),
                 (light::plugin, concealment::plugin, slice::plugin),

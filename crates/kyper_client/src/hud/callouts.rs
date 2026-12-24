@@ -5,7 +5,7 @@
 //! pickups get one, and canisters (their units); loose crystals don't, there are too many.
 //! The one the take button would take (PLAN §6.9) says so after its weight:
 //! `[LB] TAKE`, with the view's player's own button; [`super::take_marks`] marks it in the
-//! world.
+//! world. The one on the beam names the attach button, which takes it too: `[A] TAKE`.
 //!
 //! Only what the view draws gets one (PLAN §7.3): a pickup is drawn wherever its ship has
 //! a line of sight to it (it is fogged out of sight, like the rest of the plane), a
@@ -29,8 +29,10 @@ use crate::GameState;
 use crate::button_labels::ButtonLabels;
 use crate::camera::{PlayerView, ViewUi};
 use crate::icons::{Icon, IconNode, accent_color};
-use crate::input::{ControlledShip, InventoryWorld, TAKE_BUTTON, TAKE_KEY};
-use crate::inventory_overlay::OverlayNodes;
+use crate::input::{
+    ATTACH_BUTTON, ATTACH_KEY, ControlledShip, InventoryWorld, TAKE_BUTTON, TAKE_KEY,
+};
+use crate::inventory_overlay::{InventoryOverlay, OverlayNodes};
 use crate::render::{CRYSTAL_COLOR, LOOSE_MODULE_COLOR, LocalSight, crystal_color};
 use crate::roster::InputDevice;
 use crate::ui::{self, UiFont, colors};
@@ -129,7 +131,7 @@ struct Callout {
 #[derive(Component)]
 struct CalloutPart;
 /// What the callout on a pickup says, `None` for crystals (they get none). `take` is the
-/// take button's label, on the pickup the button would take.
+/// label of the button that would take it, if one would.
 fn describe_pickup(
     pickup: &Pickup,
     hold: &Hold,
@@ -245,34 +247,66 @@ struct Placed {
     rows: [Entity; 2],
 }
 
-/// What it takes to say which pickup a view's player can take, and with which button.
+/// A pickup that a press of a button takes, and the button's label.
+struct TakeOffer {
+    pickup: Entity,
+    button: &'static str,
+}
+
+/// What it takes to say which pickups a view's player can take, and with which button.
 #[derive(SystemParam)]
 struct TakePrompt<'w, 's> {
     hold_config: Res<'w, HoldConfig>,
     inventory: InventoryWorld<'w, 's>,
-    controllers: Query<'w, 's, (&'static InputDevice, &'static ControlledShip)>,
+    controllers: Query<
+        'w,
+        's,
+        (
+            &'static InputDevice,
+            &'static ControlledShip,
+            &'static InventoryOverlay,
+        ),
+    >,
     labels: ButtonLabels<'w, 's>,
 }
 
 impl TakePrompt<'_, '_> {
-    /// The pickup the take button of `ship`'s player would take, and the button's label.
-    /// Nothing for a ship no local player flies.
-    fn offer(
+    /// The pickups the buttons of `ship`'s player would take: the attach button's first, which
+    /// is the one to name if both take the same. None for a ship no local player flies.
+    fn offers(
         &self,
         ship: Entity,
         position: Vec2,
         beam: &TractorBeam,
         hold: &Hold,
         clamp: &Clamp,
-    ) -> Option<(Entity, &'static str)> {
-        let (device, _) = self
+    ) -> [Option<TakeOffer>; 2] {
+        let Some((&device, _, overlay)) = self
             .controllers
             .iter()
-            .find(|(_, controlled)| controlled.0 == ship)?;
-        let pickup = self
+            .find(|(_, controlled, _)| controlled.0 == ship)
+        else {
+            return [None, None];
+        };
+        // The open overlay has the attach button to itself.
+        let by_attach = (!overlay.is_open())
+            .then(|| {
+                self.inventory
+                    .attach_offer(device, position, beam, hold, clamp)
+            })
+            .flatten()
+            .map(|pickup| TakeOffer {
+                pickup,
+                button: self.labels.label(device, ATTACH_KEY, ATTACH_BUTTON),
+            });
+        let by_take = self
             .inventory
-            .take_offer(*device, position, beam, hold, clamp)?;
-        Some((pickup, self.labels.label(*device, TAKE_KEY, TAKE_BUTTON)))
+            .take_offer(device, position, beam, hold, clamp)
+            .map(|pickup| TakeOffer {
+                pickup,
+                button: self.labels.label(device, TAKE_KEY, TAKE_BUTTON),
+            });
+        [by_attach, by_take]
     }
 }
 
@@ -341,11 +375,13 @@ fn update_callouts(
             continue;
         };
 
-        let offer = take_prompt.offer(view.ship, ship, beam, hold, clamp);
+        let offers = take_prompt.offers(view.ship, ship, beam, hold, clamp);
         let describe = |entity: Entity| {
-            let take = offer
-                .filter(|(pickup, _)| *pickup == entity)
-                .map(|(_, button)| button);
+            let take = offers
+                .iter()
+                .flatten()
+                .find(|offer| offer.pickup == entity)
+                .map(|offer| offer.button);
             pickups
                 .get(entity)
                 .ok()
@@ -724,6 +760,7 @@ mod tests {
 
     use super::*;
     use crate::glimpse::DrawnClarity;
+    use crate::inventory_overlay::Listing;
     use crate::render::RevealAll;
 
     /// An app with one view, 100 m wide, on a ship at the origin; returns the ship.
@@ -797,6 +834,59 @@ mod tests {
         for _ in 0..10 {
             app.update();
         }
+    }
+
+    /// The line below the name on the callout on `target`.
+    fn detail(app: &mut App, target: Entity) -> String {
+        let detail = app
+            .world_mut()
+            .query::<&Callout>()
+            .iter(app.world())
+            .find(|callout| callout.target == target)
+            .unwrap()
+            .detail;
+        app.world().get::<Text>(detail).unwrap().0.clone()
+    }
+
+    /// On a gamepad the pickup on the beam names confirm, the nearest other one the left
+    /// bumper; while the overlay has confirm, the bumper is named for the one it takes.
+    #[test]
+    fn a_callout_names_the_button_that_takes_its_pickup() {
+        let (mut app, ship) = app_with_view();
+        let gamepad = app.world_mut().spawn_empty().id();
+        let controller = app
+            .world_mut()
+            .spawn((
+                InputDevice::Gamepad(gamepad),
+                ControlledShip(ship),
+                InventoryOverlay::Closed,
+            ))
+            .id();
+        let towed = spawn_pickup(&mut app, Pickup::Item(ItemKind::Smoke), 3.0);
+        hold_on_beam(&mut app, ship, towed, BeamPull::Rope { length: 5.0 });
+        settle(&mut app);
+        assert!(detail(&mut app, towed).ends_with("[A] TAKE"));
+
+        let near = spawn_pickup(&mut app, Pickup::Item(ItemKind::Flare), 2.0);
+        settle(&mut app);
+        assert!(detail(&mut app, towed).ends_with("[A] TAKE"));
+        assert!(detail(&mut app, near).ends_with("[LB] TAKE"));
+
+        app.world_mut()
+            .entity_mut(controller)
+            .insert(InventoryOverlay::open_on_derelict(&Listing::default()));
+        app.world_mut().despawn(near);
+        settle(&mut app);
+        assert!(detail(&mut app, towed).ends_with("[LB] TAKE"));
+
+        app.world_mut()
+            .entity_mut(controller)
+            .insert(InventoryOverlay::Closed);
+        app.world_mut()
+            .entity_mut(ship)
+            .insert(Hold::with_capacity(0));
+        settle(&mut app);
+        assert!(detail(&mut app, towed).ends_with("NO ROOM"));
     }
 
     /// How strongly the callout on `target` shows, if it has one.

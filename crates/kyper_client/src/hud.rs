@@ -1274,7 +1274,7 @@ struct HudState {
     signal: SignalIcon,
     clamp: ClampStage,
     /// Whether the attach button's next press takes a pickup instead.
-    key_takes: bool,
+    attach_takes: bool,
     evac_icon: EvacIcon,
     /// Empty while the beacon is ready: its keycap shows instead.
     evac: String,
@@ -1511,14 +1511,13 @@ fn update_hud(
             None => (EvacIcon::ring(0.0), String::new(), colors::HUD_TEXT),
         };
         let beacon_ready = own_transport.is_none() && charge.held_ticks == 0 && in_zone;
-        let key_takes = controllers
+        let attach_takes = controllers
             .iter()
             .find(|(_, controlled)| controlled.0 == local)
             .is_some_and(|(device, _)| {
-                *device == InputDevice::KeyboardMouse
-                    && inventory
-                        .take_offer(*device, position.0, beam, hold, clamp)
-                        .is_some()
+                inventory
+                    .attach_offer(*device, position.0, beam, hold, clamp)
+                    .is_some()
             });
         let crystals = hold.crystals().units();
         let room = hold.room_for_crystals(&hold_config);
@@ -1531,7 +1530,7 @@ fn update_hud(
             banked: format!("WORTH {} CR", haul.extracted.crystals.credits()),
             signal,
             clamp: clamp.stage(tick.0, &drill_config),
-            key_takes,
+            attach_takes,
             evac_icon,
             evac,
             evac_color: evac_highlight,
@@ -1628,7 +1627,7 @@ fn update_hud(
         let shown = match keycap {
             Keycap::UseItem => true,
             Keycap::Attach => {
-                matches!(hud.clamp, ClampStage::Open | ClampStage::Clamped) && !hud.key_takes
+                matches!(hud.clamp, ClampStage::Open | ClampStage::Clamped) && !hud.attach_takes
             }
             Keycap::Beacon => hud.beacon_ready,
         };

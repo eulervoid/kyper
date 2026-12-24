@@ -68,7 +68,7 @@ pub(crate) const GRID_Z: f32 = -0.3;
 const DUST_Z: f32 = -0.35;
 
 use crate::{
-    LocalShip, LocalShips,
+    LocalShip,
     camera::{MAX_VIEWS, PlayerView, farthest_seen},
     glimpse::{BeamClarity, DrawnClarity},
     guards::{GuardModelAssets, insert_guard_model},
@@ -187,6 +187,7 @@ pub fn plugin(app: &mut App) {
                 draw_aim_ticks,
                 draw_heading_ticks,
                 draw_charge_lines,
+                draw_warp_lanes,
                 draw_evac_pointers,
                 draw_track_pointers,
                 draw_guard_arrival_pointers,
@@ -1772,45 +1773,16 @@ pub(crate) fn evac_color(own: bool) -> Color {
     if own { EVAC_OWN } else { EVAC_ENEMY }
 }
 
-/// The outline of the lane of a transport warping in, which `crate::warp` fills up as the
-/// countdown runs, and the beacon pulse at its end; the load bar while it
-/// is loaded over a tether; and a hull bar.
+/// The load bar of a transport while it takes cargo or canisters.
 fn draw_transports(
     mut gizmos: Gizmos,
-    time: Res<Time>,
     tick: Res<SimTick>,
     config: Res<TransportConfig>,
-    local_ships: Res<LocalShips>,
     transports: Query<(&Transport, &Transform)>,
 ) {
     for (transport, transform) in &transports {
-        // Drawn once for all views: any local player's transport counts as ours.
-        let color = evac_color(local_ships.0.contains(&transport.caller));
         let center = transform.translation.truncate();
         match transport.state {
-            TransportState::WarpingIn { lane, .. } => {
-                let lane_isometry = Isometry3d::new(
-                    lane.centre().extend(BEAM_Z),
-                    Quat::from_rotation_z(lane.rotation().as_radians()),
-                );
-                gizmos.rect(
-                    lane_isometry,
-                    Vec2::new(config.lane_width, lane.length()),
-                    color.with_alpha(0.7),
-                );
-                let beacon = Isometry3d::from_translation(transport.beacon.extend(BEAM_Z));
-                gizmos.circle(beacon, 0.6, color);
-                for i in 0..3 {
-                    let phase = (time.elapsed_secs() * 0.6 + i as f32 / 3.0).fract();
-                    gizmos
-                        .circle(
-                            beacon,
-                            1.0 + phase * (config.half_size.y + 3.0),
-                            color.with_alpha(0.5 * (1.0 - phase)),
-                        )
-                        .resolution(64);
-                }
-            }
             // A load bar beside the hull, filling towards the level at which it is full, while
             // it takes cargo or canisters. Its shield shows only in how it takes hits
             // (`crate::shield`), so there is no hull bar.
@@ -1833,7 +1805,8 @@ fn draw_transports(
                     Color::srgba(0.4, 0.4, 0.4, 0.5),
                 );
             }
-            TransportState::Aborted { .. }
+            TransportState::WarpingIn { .. }
+            | TransportState::Aborted { .. }
             | TransportState::Waiting { .. }
             | TransportState::Docking { .. }
             | TransportState::Berthing { .. }
@@ -1863,6 +1836,7 @@ fn configure_plane_mark_gizmos(mut store: ResMut<GizmoConfigStore>) {
 
 /// A gizmo line's width counts the pixels of the view's image, so a hairline takes as many as
 /// a logical pixel has there: two on a Retina display, fewer at a lower `RenderScale`.
+/// Set only when it changes, like the screen marks' (`screen_marks::keep_hairline_width`).
 fn keep_hairlines_a_logical_pixel<const VIEW: usize>(
     mut store: ResMut<GizmoConfigStore>,
     views: Query<(&PlayerView, &Camera)>,
@@ -1872,8 +1846,10 @@ fn keep_hairlines_a_logical_pixel<const VIEW: usize>(
         .find(|(view, _)| view.index == VIEW)
         .and_then(|(_, camera)| camera.target_scaling_factor());
     if let Some(image_scale_factor) = image_scale_factor {
-        store.config_mut::<PlaneMarkGizmos<VIEW>>().0.line.width =
-            hairline_width(image_scale_factor);
+        let width = hairline_width(image_scale_factor);
+        if store.config::<PlaneMarkGizmos<VIEW>>().0.line.width != width {
+            store.config_mut::<PlaneMarkGizmos<VIEW>>().0.line.width = width;
+        }
     }
 }
 
@@ -2231,6 +2207,80 @@ fn draw_guard_arrival_pointers(
         for position in &arrivals {
             pointers.draw(&mut gizmos, position.0, color, PointerStyle::Bold);
         }
+    }
+}
+
+/// The dashes of a lane's sides, and the gaps between them (m).
+const LANE_DASH: f32 = 0.8;
+/// How far (m) a lane's ticks reach out from its sides, and its front.
+const LANE_TICK: f32 = 0.6;
+const LANE_FRONT_OVERHANG: f32 = 1.6;
+/// How far (m) apart the two lines of the front are.
+const LANE_FRONT_GAP: f32 = 0.4;
+/// The length (m) of the corners round the place where the transport will stand.
+const LANE_CORNER: f32 = 1.4;
+
+/// The lane of a transport warping in, drawn like a diagram in hairlines of the caller's evac
+/// colour: dashed sides from the edge, a tick for every second of the countdown, and the
+/// place where the hull will stand in corners round a cross. A front moves along it, the
+/// sides solid behind it, and reaches the end as the transport comes. Over everything, as a lane
+/// with rocks in it is the one to see.
+fn draw_warp_lanes(
+    mut gizmos: Gizmos<ScreenMarkGizmos>,
+    screens: ViewScreens,
+    tick: Res<SimTick>,
+    config: Res<TransportConfig>,
+    transports: Query<&Transport>,
+) {
+    let screens: Vec<_> = screens.iter().collect();
+    for (transport, screen) in transports
+        .iter()
+        .flat_map(|transport| screens.iter().map(move |screen| (transport, screen)))
+    {
+        let TransportState::WarpingIn { lane, warp_tick } = transport.state else {
+            continue;
+        };
+        let color = evac_color(transport.caller == screen.view.ship);
+        let along = lane.direction();
+        let across = along.perp();
+        // From and to so far (m) across the lane and along it.
+        let mut line = |from: [f32; 2], to: [f32; 2]| {
+            let [from, to] = [from, to].map(|[x, y]| lane.start + across * x + along * y);
+            screen.plane_line(&mut gizmos, from, to, color);
+        };
+        let length = lane.length();
+        let telegraph = config.telegraph_ticks.max(1) as f32;
+        let share_left = (warp_tick.saturating_sub(tick.0) as f32 / telegraph).min(1.0);
+        let front = length * (1.0 - share_left);
+        let side = config.lane_width * 0.5;
+        let seconds = telegraph / TICK_HZ as f32;
+
+        for x in [-side, side] {
+            line([x, 0.0], [x, front]);
+            for dash in 0..(length / (LANE_DASH * 2.0)).ceil() as u32 {
+                let start = dash as f32 * LANE_DASH * 2.0;
+                let end = (start + LANE_DASH).min(length);
+                if end > front {
+                    line([x, start.max(front)], [x, end]);
+                }
+            }
+            for second in 1..seconds.ceil() as u32 {
+                let y = length * second as f32 / seconds;
+                line([x, y], [x + x.signum() * LANE_TICK, y]);
+            }
+            for (y, inward) in [(length - config.half_size.y * 2.0, 1.0), (length, -1.0)] {
+                line([x, y], [x - x.signum() * LANE_CORNER, y]);
+                line([x, y], [x, y + inward * LANE_CORNER]);
+            }
+        }
+        // A double line, unlike any other in the drawing.
+        let overhang = side + LANE_FRONT_OVERHANG;
+        for y in [front, front - LANE_FRONT_GAP] {
+            line([-overhang, y], [overhang, y]);
+        }
+        let middle = length - config.half_size.y;
+        line([-0.5, middle], [0.5, middle]);
+        line([0.0, middle - 0.5], [0.0, middle + 0.5]);
     }
 }
 

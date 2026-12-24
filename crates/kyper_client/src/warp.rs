@@ -1,13 +1,16 @@
 //! The warp, the one way in and out of the arena: a transport coming to its beacon or leaving
 //! over the edge, and a Guard squad coming in. Presentation only.
 //!
-//! Space gathers along the line of the warp while it is coming ([`GatheringWarp`], which follows the
-//! transport's state), tears open in a flash with a shock ring that pushes the dust aside,
-//! and settles again ([`TornSpace`], shown once per warp). The hull stretches into place, or
-//! away. All of it is one material ([`WarpMaterial`]) with a different line, size and light.
+//! A ragged rift opens where the hull comes through ([`OpeningRift`], which follows the
+//! transport's state), the hull goes through it, and it closes again ([`PassedRift`], shown once
+//! per warp). It mostly bends what is behind it; its light comes second. A transport leaving
+//! has a jet of glowing particles shoot out of the rift behind it. All rifts are one material
+//! ([`WarpMaterial`]) with a different size and light. The lane's marks are
+//! `render::draw_warp_lanes`.
 
 use avian2d::prelude::{LinearVelocity, Position};
 use bevy::{camera::visibility::RenderLayers, prelude::*};
+use bevy_hanabi::{Gradient, prelude::*};
 use kyper_sim::{
     TICK_HZ,
     arena::{ArenaConfig, ArenaPart},
@@ -17,75 +20,103 @@ use kyper_sim::{
 use lightyear::prelude::ConfirmedHistory;
 
 use crate::{
-    GameState, LocalShips,
+    GameState,
     confirmed::confirmed_state,
     explosion::{ExpiresAfter, ExplosionAssets, FadingFlash, spawn_blast_dust},
     guards::GUARD_LIGHT,
     lighting::{LightPool, WarpMaterial, WarpParams},
     models::{Model, Models},
-    render::evac_color,
 };
 
 /// Below the marks drawn over the plane (`render::BEAM_Z`).
 const WARP_Z: f32 = 0.35;
-/// How long (s) torn space takes to settle. `tear_open` in `warp_material.wesl` has faded by
-/// then.
-const SETTLING_SECS: f32 = 2.4;
-/// How long (s) a hull takes to stretch into place, or away.
-const STRETCH_SECS: f32 = 0.32;
-/// How much longer a hull is where it is stretched most, and how much narrower.
-const STRETCHED: Vec2 = Vec2::new(0.35, 6.0);
-/// From how far (m) a hull comes, or how far it gets, while it stretches.
-const STRETCH_DISTANCE: f32 = 55.0;
-/// Space ahead of a leaving transport gathers for this long (s) before it reaches the edge.
-const DEPARTURE_BUILD_UP_SECS: f32 = 2.0;
-/// How far (m) past the edge a leaving transport tears space open.
-const DEPARTURE_TEAR: f32 = 45.0;
-/// How far (m) a transport's shock ring runs, and a Guard's.
-const TRANSPORT_RING_REACH: f32 = 26.0;
-const GUARD_RING_REACH: f32 = 9.0;
-/// Half a Guard ship's size (m) as its warp takes it, and how far behind it the tear starts.
+/// How long (s) after the hull went through a rift is gone, by `warp_material.wesl`.
+const CLOSING_SECS: f32 = 2.4;
+/// A rift that opened for a call that was blocked closes the way it opened, this much faster.
+const BLOCKED_CLOSING_SPEED: f32 = 4.0;
+/// How long (s) a hull takes to go through a rift.
+const PASSAGE_SECS: f32 = 0.45;
+/// How big a hull is deep in the rift, across and along, and how far (m) below the plane, where it
+/// fades into the dark.
+const DEEP_SCALE: Vec2 = Vec2::new(0.25, 0.5);
+const DEPTH: f32 = 7.0;
+/// Half a transport's rift by half its hull, and how far (m) from its middle it bends space.
+const TRANSPORT_RIFT: Vec2 = Vec2::new(1.7, 1.2);
+const TRANSPORT_REACH: f32 = 17.0;
+/// Half a Guard ship's size (m), its rift likewise, and how long (s) that takes to open.
 const GUARD_HULL: Vec2 = Vec2::new(0.9, 1.5);
-const GUARD_TEAR: f32 = 20.0;
+const GUARD_RIFT: Vec2 = Vec2::new(2.0, 1.7);
+const GUARD_REACH: f32 = 7.0;
+const GUARD_OPENING_SECS: f32 = 0.15;
 /// A transport's warp is violet blue, apart from the Guards' icy white.
 const TRANSPORT_LIGHT: LinearRgba = LinearRgba::rgb(0.38, 0.5, 1.7);
 
-/// [`SpaceGathers`] is told this long (s) before the warp, or as soon as space gathers.
-pub const LAST_STRETCH_SECS: f32 = 3.0;
+/// How long (s) before a transport goes through its rift starts to open.
+pub const OPENING_SECS: f32 = 3.0;
 
-const FLASH_SECS: f32 = 0.7;
-const FLASH_BRIGHTNESS: f32 = 6.0;
-/// The flash lights the world out to this many times the shock ring's reach.
-const FLASH_REACH: f32 = 1.6;
-/// Dust is thrown up along the tear this far apart (m), by blasts of this radius (m) for every
-/// metre the shock ring runs.
+/// A short flicker on the surroundings as a hull goes through, by the rift's reach.
+const FLASH_SECS: f32 = 0.6;
+const FLASH_BRIGHTNESS: f32 = 2.0;
+const FLASH_REACH: f32 = 1.4;
+/// Dust is thrown up along an arriving transport's lane this far apart (m).
 const DUST_SPACING: f32 = 14.0;
-const DUST_BLAST_SHARE: f32 = 0.13;
+/// The radius (m) of the blasts that throw it.
+const TRANSPORT_DUST_BLAST: f32 = 3.4;
+const GUARD_DUST_BLAST: f32 = 1.2;
+
+/// The jet starts this long (s) after the hull went in, as its stern is gone.
+const JET_DELAY_SECS: f32 = 0.25;
+const JET_PARTICLES: f32 = 1100.0;
+/// How long (s) it shoots.
+const JET_SECS: f32 = 0.7;
+const JET_LIFETIME_MIN: f32 = 1.5;
+const JET_LIFETIME_MAX: f32 = 5.0;
+/// Its particles' speeds (m/s). They get about `speed / JET_DRAG` far.
+const JET_SPEED_MIN: f32 = 14.0;
+const JET_SPEED_MAX: f32 = 75.0;
+const JET_DRAG: f32 = 1.5;
+/// How far a particle flies sideways for every metre ahead, at most.
+const JET_SPREAD: f32 = 0.3;
+/// Over the ships, like an explosion.
+const JET_Z: f32 = 0.6;
+/// The lights that fly along with the particles, by their speed (m/s) at first.
+const JET_LIGHT_SPEEDS: [f32; 3] = [12.0, 28.0, 48.0];
+const JET_LIGHT_SECS: f32 = 2.6;
+const JET_LIGHT_RADIUS: f32 = 16.0;
+const JET_LIGHT_BRIGHTNESS: f32 = 3.0;
 
 pub fn plugin(app: &mut App) {
-    app.add_message::<SpaceGathers>()
-        .add_message::<SpaceTorn>()
+    app.init_resource::<JetEffect>()
+        .add_message::<RiftOpens>()
+        .add_message::<RiftPassed>()
         .add_systems(
             Update,
             (
                 (bring_in_hulls, show_warp_outs, show_guard_arrivals),
-                (gather_warps, settle_torn_space, stretch_hulls),
+                (
+                    open_rifts,
+                    close_rifts,
+                    close_blocked_rifts,
+                    move_passing_hulls,
+                    shoot_jets,
+                    move_jet_lights,
+                ),
             )
                 .chain(),
         );
 }
 
-/// A transport warps in `secs_left` from now, at most [`LAST_STRETCH_SECS`], or leaves: space
-/// gathers for it. Once per warp.
+/// A rift starts to open for a transport that goes through `secs_left` from now, at most
+/// [`OPENING_SECS`]. Once per warp.
 #[derive(Message, Debug, Clone, Copy)]
-pub struct SpaceGathers {
+pub struct RiftOpens {
     pub at: Vec2,
     pub secs_left: f32,
 }
 
-/// Space tore open for a warp: shown from now on, once.
+/// Something goes through a rift: shown from now on, once.
 #[derive(Message, Debug, Clone, Copy)]
-pub struct SpaceTorn {
+pub struct RiftPassed {
     pub at: Vec2,
     pub traveller: WarpTraveller,
 }
@@ -106,53 +137,84 @@ impl WarpTraveller {
         }
     }
 
-    fn ring_reach(self) -> f32 {
+    /// How far (m) from its middle the rift bends space.
+    fn reach(self) -> f32 {
         match self {
-            Self::ArrivingTransport | Self::LeavingTransport => TRANSPORT_RING_REACH,
-            Self::Guard => GUARD_RING_REACH,
+            Self::ArrivingTransport | Self::LeavingTransport => TRANSPORT_REACH,
+            Self::Guard => GUARD_REACH,
+        }
+    }
+
+    /// How long (s) before the hull the rift starts to open.
+    fn opening_secs(self) -> f32 {
+        match self {
+            Self::ArrivingTransport | Self::LeavingTransport => OPENING_SECS,
+            Self::Guard => GUARD_OPENING_SECS,
+        }
+    }
+
+    /// How long (s) after the hull the rift still shows another place. One that comes out is
+    /// soon seen clearly; behind one that is gone it stays while the jet shoots.
+    fn hole_secs(self) -> f32 {
+        match self {
+            Self::ArrivingTransport => 0.45,
+            Self::LeavingTransport => 1.5,
+            Self::Guard => 0.35,
         }
     }
 }
 
-/// The line along which space is torn.
+/// A rift in space, and what goes through it.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Tear {
+struct Rift {
     traveller: WarpTraveller,
-    /// Where the hull comes out, or goes in.
+    /// Where the hull is as it comes out, or goes in.
     at: Vec2,
     /// The way the hull flies.
     direction: Dir2,
-    /// Half the hull's size (m).
-    hull: Vec2,
-    /// How far (m) behind and ahead of `at` it reaches.
-    behind: f32,
+    /// About half the size (m) of the rift.
+    half_size: Vec2,
+    /// How far (m) ahead of `at` its middle is.
     ahead: f32,
+    /// How far (m) behind `at` the hull's wake starts, if it leaves one.
+    wake: Option<f32>,
+    /// Makes it ragged in its own way, the same for all players.
+    seed: u32,
 }
 
-impl Tear {
-    /// A transport's way to `at`, from the edge.
-    fn arrival(at: Vec2, direction: Dir2, config: &TransportConfig, arena: &ArenaConfig) -> Self {
+impl Rift {
+    /// Where a transport comes out at `beacon`, from the edge.
+    fn arrival(
+        beacon: Vec2,
+        direction: Dir2,
+        config: &TransportConfig,
+        arena: &ArenaConfig,
+    ) -> Self {
         Self {
             traveller: WarpTraveller::ArrivingTransport,
-            at,
+            at: beacon,
             direction,
-            hull: config.half_size,
-            behind: arena
-                .distance_to_exit(at, -direction)
-                .max(config.half_size.y * 2.0),
-            ahead: config.half_size.y,
+            half_size: config.half_size * TRANSPORT_RIFT,
+            ahead: 0.0,
+            wake: Some(
+                arena
+                    .distance_to_exit(beacon, -direction)
+                    .max(config.half_size.y * 2.0),
+            ),
+            seed: place_seed(beacon),
         }
     }
 
-    /// A transport's way out over the edge at `at`.
-    fn departure(at: Vec2, direction: Dir2, config: &TransportConfig) -> Self {
+    /// Where a transport leaves over the edge at `at`: ahead of it, so its nose goes in first.
+    fn departure(at: Vec2, direction: Dir2, config: &TransportConfig, seed: u32) -> Self {
         Self {
             traveller: WarpTraveller::LeavingTransport,
             at,
             direction,
-            hull: config.half_size,
-            behind: config.half_size.y,
-            ahead: DEPARTURE_TEAR,
+            half_size: config.half_size * TRANSPORT_RIFT,
+            ahead: config.half_size.y,
+            wake: None,
+            seed,
         }
     }
 
@@ -161,10 +223,15 @@ impl Tear {
             traveller: WarpTraveller::Guard,
             at,
             direction,
-            hull: GUARD_HULL,
-            behind: GUARD_TEAR,
-            ahead: GUARD_HULL.y,
+            half_size: GUARD_HULL * GUARD_RIFT,
+            ahead: 0.0,
+            wake: None,
+            seed: place_seed(at),
         }
+    }
+
+    fn middle(&self) -> Vec2 {
+        self.at + self.direction * self.ahead
     }
 
     /// Local +y along the way the hull flies.
@@ -173,14 +240,14 @@ impl Tear {
             .with_rotation(Quat::from_rotation_z(Vec2::Y.angle_to(*self.direction)))
     }
 
-    /// A panel over all the warp reaches, its UVs the local position (m).
+    /// A panel over all the warp bends, its UVs the local position (m).
     fn panel(&self) -> Mesh {
-        let reach = self.traveller.ring_reach() * 1.2;
+        let reach = self.traveller.reach();
         let area = Rect::new(
             -reach,
-            -reach.max(self.behind + 1.0),
+            (self.ahead - reach).min(-self.wake.unwrap_or(0.0)),
             reach,
-            reach.max(self.ahead + 1.0),
+            self.ahead + reach,
         );
         let corners = crate::render::rect_corners(area);
         Rectangle::from_size(area.size())
@@ -197,39 +264,68 @@ impl Tear {
             .with_inserted_indices(bevy::mesh::Indices::U32(vec![0, 1, 2, 0, 2, 3]))
     }
 
-    fn params(&self, seed: u32) -> WarpParams {
+    fn params(&self, age: f32, seconds: f32) -> WarpParams {
         WarpParams {
             light: self.traveller.light().to_vec3(),
-            hull: self.hull,
-            tear: Vec2::new(-self.behind, self.ahead),
-            ring_reach: self.traveller.ring_reach(),
-            seed: (seed % 97) as f32,
-            ..default()
+            age,
+            rift: self.half_size,
+            rift_at: self.ahead,
+            wake_from: self.wake.map_or(self.ahead, |wake| -wake),
+            reach: self.traveller.reach(),
+            opening_secs: self.traveller.opening_secs(),
+            hole_secs: self.traveller.hole_secs(),
+            seconds,
+            seed: (self.seed % 251) as f32,
         }
     }
 }
 
-/// Space gathering for the warp of this transport.
-#[derive(Component)]
-#[require(DespawnOnExit<GameState> = DespawnOnExit(GameState::Match))]
-struct GatheringWarp {
-    transport: Entity,
-    /// [`SpaceGathers`] was written.
-    told: bool,
+/// A seed from a replicated place, which is the same for all players (an `Entity` isn't).
+fn place_seed(place: Vec2) -> u32 {
+    let mixed = place.x.to_bits() ^ place.y.to_bits().rotate_left(16);
+    let mixed = (mixed ^ (mixed >> 15)).wrapping_mul(0x2c1b_3c6d);
+    mixed ^ (mixed >> 13)
 }
 
-/// Torn space, settling.
+/// A rift opening for this transport.
 #[derive(Component)]
 #[require(DespawnOnExit<GameState> = DespawnOnExit(GameState::Match))]
-struct TornSpace {
+struct OpeningRift {
+    transport: Entity,
+    rift: Rift,
+}
+
+/// A rift a hull goes or went through.
+#[derive(Component)]
+#[require(DespawnOnExit<GameState> = DespawnOnExit(GameState::Match))]
+struct PassedRift {
+    rift: Rift,
+    /// Since the hull went through (s); negative while a Guard's still opens.
     age: f32,
 }
 
-/// A transport's hull while it stretches, drawn in place of the transport.
+/// A rift closing again as the call it opened for was blocked.
 #[derive(Component)]
 #[require(DespawnOnExit<GameState> = DespawnOnExit(GameState::Match))]
-struct StretchingHull {
-    tear: Tear,
+struct BlockedRift {
+    rift: Rift,
+    /// How long (s) before the hull a rift opened this far.
+    secs_left: f32,
+}
+
+/// The jet of the [`PassedRift`] it is on, still to come.
+#[derive(Component)]
+struct JetDue(Timer);
+
+/// A light flying along with a jet's particles, at this velocity (m/s).
+#[derive(Component)]
+struct JetLight(Vec2);
+
+/// A transport's hull while it goes through a rift, drawn in place of the transport.
+#[derive(Component)]
+#[require(DespawnOnExit<GameState> = DespawnOnExit(GameState::Match))]
+struct PassingHull {
+    rift: Rift,
     age: f32,
 }
 
@@ -239,8 +335,8 @@ struct StretchingHull {
 enum HullArrival {
     /// Not there yet: not drawn.
     Due,
-    /// A [`StretchingHull`] stands in for it.
-    Stretching(Timer),
+    /// A [`PassingHull`] stands in for it.
+    Passing(Timer),
     Arrived,
 }
 
@@ -248,7 +344,7 @@ enum HullArrival {
 #[derive(Component)]
 struct Shown;
 
-/// What tearing space open takes.
+/// What it takes to show something going through a rift.
 #[derive(bevy::ecs::system::SystemParam)]
 struct WarpEffects<'w, 's> {
     commands: Commands<'w, 's>,
@@ -256,62 +352,74 @@ struct WarpEffects<'w, 's> {
     materials: ResMut<'w, Assets<WarpMaterial>>,
     dust: Res<'w, ExplosionAssets>,
     models: Res<'w, Models>,
-    torn: MessageWriter<'w, SpaceTorn>,
+    passed: MessageWriter<'w, RiftPassed>,
+    time: Res<'w, Time>,
 }
 
 impl WarpEffects<'_, '_> {
-    fn tear_open(&mut self, tear: Tear, seed: u32) {
-        self.torn.write(SpaceTorn {
-            at: tear.at,
-            traveller: tear.traveller,
+    fn pass_through(&mut self, rift: Rift) {
+        let traveller = rift.traveller;
+        self.passed.write(RiftPassed {
+            at: rift.at,
+            traveller,
         });
-        self.commands.spawn((
-            Name::new("Torn space"),
-            TornSpace { age: 0.0 },
-            Mesh3d(self.meshes.add(tear.panel())),
-            MeshMaterial3d(self.materials.add(WarpMaterial {
-                params: tear.params(seed),
-            })),
-            tear.transform(),
+        let age = match traveller {
+            WarpTraveller::ArrivingTransport | WarpTraveller::LeavingTransport => 0.0,
+            // Its rift only opens now, as nobody knew of it before.
+            WarpTraveller::Guard => -GUARD_OPENING_SECS,
+        };
+        let params = rift.params(age, self.time.elapsed_secs_wrapped());
+        let mut passed = self.commands.spawn((
+            Name::new("Passed rift"),
+            PassedRift { rift, age },
+            Mesh3d(self.meshes.add(rift.panel())),
+            MeshMaterial3d(self.materials.add(WarpMaterial { params })),
+            rift.transform(),
         ));
-        let reach = tear.traveller.ring_reach();
+        let dust_blast = match traveller {
+            WarpTraveller::ArrivingTransport => Some(TRANSPORT_DUST_BLAST),
+            WarpTraveller::LeavingTransport => {
+                let timer = Timer::from_seconds(JET_DELAY_SECS, TimerMode::Once);
+                passed.insert(JetDue(timer));
+                None
+            }
+            WarpTraveller::Guard => Some(GUARD_DUST_BLAST),
+        };
         self.commands.spawn((
             Name::new("Warp flash"),
             LightPool {
-                radius: reach * FLASH_REACH,
+                radius: traveller.reach() * FLASH_REACH,
                 brightness: FLASH_BRIGHTNESS,
-                color: tear.traveller.light() * 1.2,
+                color: traveller.light(),
             },
             FadingFlash {
                 peak: FLASH_BRIGHTNESS,
                 age: 0.0,
                 duration: FLASH_SECS,
             },
-            tear.transform(),
+            Transform::from_translation(rift.middle().extend(WARP_Z)),
             ExpiresAfter(Timer::from_seconds(FLASH_SECS, TimerMode::Once)),
         ));
-        // Where the hull is, and along the tear within the arena.
-        let behind = match tear.traveller {
-            WarpTraveller::ArrivingTransport => tear.behind,
-            WarpTraveller::LeavingTransport | WarpTraveller::Guard => 0.0,
-        };
-        for index in 0..=(behind / DUST_SPACING) as u32 {
-            spawn_blast_dust(
-                &mut self.commands,
-                &self.dust,
-                tear.at - tear.direction * index as f32 * DUST_SPACING,
-                reach * DUST_BLAST_SHARE,
-                seed.rotate_left(index * 5),
-                RenderLayers::default(),
-            );
+        // Where the hull is, and along its wake.
+        if let Some(blast) = dust_blast {
+            for index in 0..=(rift.wake.unwrap_or(0.0) / DUST_SPACING) as u32 {
+                spawn_blast_dust(
+                    &mut self.commands,
+                    &self.dust,
+                    rift.at - rift.direction * index as f32 * DUST_SPACING,
+                    blast,
+                    rift.seed.rotate_left(index * 5),
+                    RenderLayers::default(),
+                );
+            }
         }
-        match tear.traveller {
+        match traveller {
             WarpTraveller::ArrivingTransport | WarpTraveller::LeavingTransport => {
-                let hull = StretchingHull { tear, age: 0.0 };
+                let hull = PassingHull { rift, age: 0.0 };
                 let transform = hull.transform();
                 let mut hull = self
                     .commands
-                    .spawn((Name::new("Stretching hull"), hull, transform));
+                    .spawn((Name::new("Passing hull"), hull, transform));
                 self.models
                     .insert_visuals(Model::Transport, &mut hull, None);
             }
@@ -321,7 +429,7 @@ impl WarpEffects<'_, '_> {
     }
 }
 
-/// Draws a transport once it has warped in, and tears space open when it does. One already
+/// Draws a transport once it has warped in, through its rift. One already
 /// there when the client first hears of it is just there.
 fn bring_in_hulls(
     time: Res<Time>,
@@ -353,19 +461,19 @@ fn bring_in_hulls(
                 match &mut *arrival {
                     HullArrival::Due if is_there => {
                         let direction = Dir2::new(transform.local_y().truncate());
-                        let tear = Tear::arrival(
-                            transform.translation.truncate(),
+                        let rift = Rift::arrival(
+                            transport.beacon,
                             direction.unwrap_or(Dir2::Y),
                             &config,
                             &arena,
                         );
-                        effects.tear_open(tear, entity.to_bits() as u32);
-                        *arrival = HullArrival::Stretching(Timer::from_seconds(
-                            STRETCH_SECS,
+                        effects.pass_through(rift);
+                        *arrival = HullArrival::Passing(Timer::from_seconds(
+                            PASSAGE_SECS,
                             TimerMode::Once,
                         ));
                     }
-                    HullArrival::Stretching(timer) => {
+                    HullArrival::Passing(timer) => {
                         if timer.tick(time.delta()).is_finished() {
                             *arrival = HullArrival::Arrived;
                         }
@@ -385,13 +493,24 @@ fn bring_in_hulls(
 
 fn show_warp_outs(
     warps: Query<(Entity, &WarpOut, &Position), Without<Shown>>,
+    opening: Query<&OpeningRift>,
     config: Res<TransportConfig>,
     mut effects: WarpEffects,
 ) {
     for (entity, warp, position) in &warps {
         effects.commands.entity(entity).insert(Shown);
-        let tear = Tear::departure(position.0, warp.direction, &config);
-        effects.tear_open(tear, entity.to_bits() as u32);
+        // It stays the rift that opened for it.
+        let seed = opening
+            .iter()
+            .map(|opening| opening.rift)
+            .filter(|rift| rift.at.distance(position.0) < TRANSPORT_REACH)
+            .min_by(|a, b| {
+                let distance = |rift: &Rift| rift.at.distance_squared(position.0);
+                distance(a).total_cmp(&distance(b))
+            })
+            .map_or_else(|| place_seed(position.0), |rift| rift.seed);
+        let rift = Rift::departure(position.0, warp.direction, &config, seed);
+        effects.pass_through(rift);
     }
 }
 
@@ -401,38 +520,30 @@ fn show_guard_arrivals(
 ) {
     for (entity, arrival) in &arrivals {
         effects.commands.entity(entity).insert(Shown);
-        for (index, &ship) in arrival.ships.iter().enumerate() {
-            let seed = entity.to_bits() as u32 + index as u32 * 31;
-            effects.tear_open(Tear::guard(ship, arrival.inward), seed);
+        for &ship in &arrival.ships {
+            effects.pass_through(Rift::guard(ship, arrival.inward));
         }
     }
 }
 
-/// Space gathering for a transport's next warp.
-struct Gathering {
-    tear: Tear,
-    /// How far it has come (0..1).
-    charge: f32,
-    secs_left: f32,
-}
-
-fn gathering(
+/// The rift a transport goes through within [`OPENING_SECS`], if any, and how many seconds are
+/// left.
+fn next_rift(
     transport: &Transport,
     position: Vec2,
     velocity: Vec2,
     tick: SimTick,
     config: &TransportConfig,
     arena: &ArenaConfig,
-) -> Option<Gathering> {
-    match transport.state {
+) -> Option<(Rift, f32)> {
+    let (rift, secs_left) = match transport.state {
         TransportState::WarpingIn { lane, warp_tick } => {
             let direction = Dir2::new(lane.direction()).ok()?;
             let ticks_left = warp_tick.saturating_sub(tick.0) as f32;
-            Some(Gathering {
-                tear: Tear::arrival(transport.beacon, direction, config, arena),
-                charge: 1.0 - ticks_left / config.telegraph_ticks.max(1) as f32,
-                secs_left: ticks_left / TICK_HZ as f32,
-            })
+            (
+                Rift::arrival(transport.beacon, direction, config, arena),
+                ticks_left / TICK_HZ as f32,
+            )
         }
         TransportState::Departing { .. }
         | TransportState::Hauling { .. }
@@ -443,163 +554,309 @@ fn gathering(
             } else {
                 0.0
             };
-            let secs_left = distance / speed;
-            (secs_left < DEPARTURE_BUILD_UP_SECS).then(|| Gathering {
-                tear: Tear::departure(position + direction * distance, direction, config),
-                charge: 1.0 - secs_left / DEPARTURE_BUILD_UP_SECS,
-                secs_left,
-            })
+            let at = position + direction * distance;
+            let seed = place_seed(transport.beacon);
+            (
+                Rift::departure(at, direction, config, seed),
+                distance / speed,
+            )
         }
         TransportState::Aborted { .. }
         | TransportState::Waiting { .. }
         | TransportState::Docking { .. }
         | TransportState::Berthing { .. }
-        | TransportState::Loading { .. } => None,
-    }
+        | TransportState::Loading { .. } => return None,
+    };
+    (secs_left < OPENING_SECS).then_some((rift, secs_left))
 }
 
-fn gather_warps(
+fn open_rifts(
     time: Res<Time>,
     tick: Res<SimTick>,
     config: Res<TransportConfig>,
     arena: Res<ArenaConfig>,
-    local_ships: Res<LocalShips>,
-    transports: Query<(Entity, &Transport, &Position, &LinearVelocity)>,
-    mut gathering_warps: Query<(
+    transports: Query<(
         Entity,
-        &mut GatheringWarp,
+        &Transport,
+        &Position,
+        &LinearVelocity,
+        Option<&HullArrival>,
+    )>,
+    mut opening_rifts: Query<(
+        Entity,
+        &mut OpeningRift,
         &mut Transform,
         &MeshMaterial3d<WarpMaterial>,
     )>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<WarpMaterial>>,
-    mut gathers: MessageWriter<SpaceGathers>,
+    mut opens: MessageWriter<RiftOpens>,
     mut commands: Commands,
 ) {
-    let warps = |transport: &Transport, position: &Position, velocity: &LinearVelocity| {
-        gathering(transport, position.0, velocity.0, *tick, &config, &arena)
-    };
-    for (entity, warp, _, _) in &gathering_warps {
-        let still_gathers =
-            transports
-                .get(warp.transport)
-                .is_ok_and(|(_, transport, position, velocity)| {
-                    warps(transport, position, velocity).is_some()
+    let seconds = time.elapsed_secs_wrapped();
+    for (entity, opening, _, _) in &opening_rifts {
+        let Ok((_, transport, position, velocity, arrival)) = transports.get(opening.transport)
+        else {
+            commands.entity(entity).despawn();
+            continue;
+        };
+        if let TransportState::Aborted { .. } = transport.state {
+            commands
+                .entity(entity)
+                .remove::<OpeningRift>()
+                .insert(BlockedRift {
+                    rift: opening.rift,
+                    secs_left: 0.0,
                 });
-        if !still_gathers {
+            continue;
+        }
+        // Predicted to be there, but not confirmed yet: the rift waits for it.
+        let is_awaited =
+            transport.state.is_materialised() && matches!(arrival, Some(HullArrival::Due));
+        let still_opens =
+            next_rift(transport, position.0, velocity.0, *tick, &config, &arena).is_some();
+        if !still_opens && !is_awaited {
             commands.entity(entity).despawn();
         }
     }
-    for (entity, transport, position, velocity) in &transports {
-        let Some(Gathering {
-            tear,
-            charge,
-            secs_left,
-        }) = warps(transport, position, velocity)
+    for (entity, transport, position, velocity, _) in &transports {
+        let Some((rift, secs_left)) =
+            next_rift(transport, position.0, velocity.0, *tick, &config, &arena)
         else {
             continue;
         };
-        let lane_color = match tear.traveller {
-            WarpTraveller::ArrivingTransport => {
-                evac_color(local_ships.0.contains(&transport.caller))
-                    .to_linear()
-                    .to_vec3()
-            }
-            WarpTraveller::LeavingTransport | WarpTraveller::Guard => Vec3::ZERO,
-        };
-        let params = WarpParams {
-            charge,
-            lane_color,
-            age: -1.0,
-            seconds: time.elapsed_secs_wrapped(),
-            ..tear.params(entity.to_bits() as u32)
-        };
-        let shown = gathering_warps
+        let params = rift.params(-secs_left, seconds);
+        let shown = opening_rifts
             .iter_mut()
-            .find(|(_, warp, _, _)| warp.transport == entity);
-        if let Some((_, mut warp, mut transform, material)) = shown {
-            if !warp.told && secs_left <= LAST_STRETCH_SECS {
-                warp.told = true;
-                gathers.write(SpaceGathers {
-                    at: tear.at,
-                    secs_left,
-                });
-            }
-            *transform = tear.transform();
+            .find(|(_, opening, _, _)| opening.transport == entity);
+        if let Some((_, mut opening, mut transform, material)) = shown {
+            opening.rift = rift;
+            *transform = rift.transform();
             if let Some(mut material) = materials.get_mut(&material.0) {
                 material.params = params;
             }
         } else {
+            opens.write(RiftOpens {
+                at: rift.at,
+                secs_left,
+            });
             commands.spawn((
-                Name::new("Gathering warp"),
-                GatheringWarp {
+                Name::new("Opening rift"),
+                OpeningRift {
                     transport: entity,
-                    told: false,
+                    rift,
                 },
-                Mesh3d(meshes.add(tear.panel())),
+                Mesh3d(meshes.add(rift.panel())),
                 MeshMaterial3d(materials.add(WarpMaterial { params })),
-                tear.transform(),
+                rift.transform(),
             ));
         }
     }
 }
 
-fn settle_torn_space(
+fn close_rifts(
     time: Res<Time>,
-    mut torn: Query<(Entity, &mut TornSpace, &MeshMaterial3d<WarpMaterial>)>,
+    mut rifts: Query<(Entity, &mut PassedRift, &MeshMaterial3d<WarpMaterial>)>,
     mut materials: ResMut<Assets<WarpMaterial>>,
     mut commands: Commands,
 ) {
-    for (entity, mut torn, material) in &mut torn {
+    for (entity, mut passed, material) in &mut rifts {
         if let Some(mut material) = materials.get_mut(&material.0) {
-            material.params.age = torn.age;
+            material.params = passed.rift.params(passed.age, time.elapsed_secs_wrapped());
         }
-        if torn.age > SETTLING_SECS {
+        if passed.age > CLOSING_SECS {
             commands.entity(entity).despawn();
         }
-        torn.age += time.delta_secs();
+        passed.age += time.delta_secs();
     }
 }
 
-impl StretchingHull {
-    /// Its nose rushes in and slows down as the hull takes its shape, or the other way round.
+fn close_blocked_rifts(
+    time: Res<Time>,
+    mut rifts: Query<(Entity, &mut BlockedRift, &MeshMaterial3d<WarpMaterial>)>,
+    mut materials: ResMut<Assets<WarpMaterial>>,
+    mut commands: Commands,
+) {
+    for (entity, mut blocked, material) in &mut rifts {
+        blocked.secs_left += time.delta_secs() * BLOCKED_CLOSING_SPEED;
+        if blocked.secs_left >= OPENING_SECS {
+            commands.entity(entity).despawn();
+            continue;
+        }
+        if let Some(mut material) = materials.get_mut(&material.0) {
+            material.params = blocked
+                .rift
+                .params(-blocked.secs_left, time.elapsed_secs_wrapped());
+        }
+    }
+}
+
+impl PassingHull {
+    /// It rushes up out of the depth of the rift and slows down, or dives into it faster and
+    /// faster.
     fn transform(&self) -> Transform {
-        let progress = (self.age / STRETCH_SECS).min(1.0);
-        let (stretched, nose) = match self.tear.traveller {
-            WarpTraveller::ArrivingTransport | WarpTraveller::Guard => {
-                let stretched = (1.0 - progress).powi(3);
-                (
-                    stretched,
-                    -stretched * STRETCH_DISTANCE.min(self.tear.behind),
-                )
-            }
-            WarpTraveller::LeavingTransport => {
-                let stretched = progress.powi(2);
-                (stretched, stretched * STRETCH_DISTANCE)
-            }
+        let progress = (self.age / PASSAGE_SECS).min(1.0);
+        let (deep, deep_place) = match self.rift.traveller {
+            WarpTraveller::ArrivingTransport | WarpTraveller::Guard => (
+                (1.0 - progress).powi(3),
+                self.rift.middle() - self.rift.direction * self.rift.half_size.y * 0.5,
+            ),
+            WarpTraveller::LeavingTransport => (progress.powi(2), self.rift.middle()),
         };
-        let scale = Vec2::ONE.lerp(STRETCHED, stretched);
-        let half_length = self.tear.hull.y;
-        let along = nose + half_length - half_length * scale.y;
-        let place = self.tear.at + self.tear.direction * along;
-        self.tear
+        let scale = Vec2::ONE.lerp(DEEP_SCALE, deep);
+        self.rift
             .transform()
-            .with_translation(place.extend(0.0))
+            .with_translation(self.rift.at.lerp(deep_place, deep).extend(-DEPTH * deep))
             .with_scale(scale.extend(1.0))
     }
 }
 
-fn stretch_hulls(
+fn move_passing_hulls(
     time: Res<Time>,
-    mut hulls: Query<(Entity, &mut StretchingHull, &mut Transform)>,
+    mut hulls: Query<(Entity, &mut PassingHull, &mut Transform)>,
     mut commands: Commands,
 ) {
     for (entity, mut hull, mut transform) in &mut hulls {
         *transform = hull.transform();
-        if hull.age >= STRETCH_SECS {
+        if hull.age >= PASSAGE_SECS {
             commands.entity(entity).despawn();
         }
         hull.age += time.delta_secs();
+    }
+}
+
+#[derive(Resource)]
+struct JetEffect(Handle<EffectAsset>);
+
+impl FromWorld for JetEffect {
+    fn from_world(world: &mut World) -> Self {
+        Self(
+            world
+                .resource_mut::<Assets<EffectAsset>>()
+                .add(jet_effect()),
+        )
+    }
+}
+
+/// Glowing streaks shot along the effect's -y, against the way the transport left. They
+/// shorten as they slow down, and burn out.
+fn jet_effect() -> EffectAsset {
+    let writer = ExprWriter::new();
+    let random = || writer.rand(ScalarType::Float);
+    let centred = || random() - writer.lit(0.5);
+
+    let init_position = SetAttributeModifier::new(
+        Attribute::POSITION,
+        (centred() * writer.lit(3.0))
+            .vec3(centred() * writer.lit(5.0), writer.lit(0.0))
+            .expr(),
+    );
+    // Few are fast, so it is dense at the rift and frays far out. The sum of two randoms
+    // keeps most of them near the middle.
+    let speed =
+        writer.lit(JET_SPEED_MIN) + random() * random() * writer.lit(JET_SPEED_MAX - JET_SPEED_MIN);
+    let sideways = (centred() + centred()) * writer.lit(JET_SPREAD);
+    let upwards = centred() * writer.lit(JET_SPREAD * 0.3);
+    let init_velocity = SetAttributeModifier::new(
+        Attribute::VELOCITY,
+        (sideways.vec3(writer.lit(-1.0), upwards) * speed).expr(),
+    );
+    let init_age = SetAttributeModifier::new(Attribute::AGE, writer.lit(0.0).expr());
+    let init_lifetime = SetAttributeModifier::new(
+        Attribute::LIFETIME,
+        (writer.lit(JET_LIFETIME_MIN)
+            + random() * random() * writer.lit(JET_LIFETIME_MAX - JET_LIFETIME_MIN))
+        .expr(),
+    );
+    // F32_0: its width.
+    let init_width = SetAttributeModifier::new(
+        Attribute::F32_0,
+        (writer.lit(0.06) + random() * random() * writer.lit(0.12)).expr(),
+    );
+    let update_drag = LinearDragModifier::new(writer.lit(JET_DRAG).expr());
+    let width = writer.attr(Attribute::F32_0);
+    let length = writer.attr(Attribute::VELOCITY).length() * writer.lit(0.035) + width.clone();
+    let update_size = SetAttributeModifier::new(Attribute::SIZE2, length.vec2(width).expr());
+
+    let burning_out = Gradient::new()
+        .with_key(0.0, Vec4::new(2.0, 2.4, 7.0, 1.0))
+        .with_key(0.12, Vec4::new(1.3, 1.6, 6.5, 1.0))
+        .with_key(0.45, Vec4::new(1.4, 1.2, 6.0, 1.0))
+        .with_key(0.8, Vec4::new(1.1, 0.45, 2.8, 1.0))
+        .with_key(1.0, Vec4::new(0.0, 0.0, 0.0, 0.0));
+
+    EffectAsset::new(
+        2048,
+        SpawnerSettings::once(JET_PARTICLES.into()).with_spawn_duration(JET_SECS.into()),
+        writer.finish(),
+    )
+    .with_name("warp jet")
+    .with_alpha_mode(bevy_hanabi::AlphaMode::Add)
+    .init(init_position)
+    .init(init_velocity)
+    .init(init_age)
+    .init(init_lifetime)
+    .init(init_width)
+    .update(update_drag)
+    .update(update_size)
+    .render(ColorOverLifetimeModifier::new(burning_out))
+    .render(OrientModifier::new(OrientMode::AlongVelocity))
+}
+
+/// Only for show: the sim knows nothing of a jet.
+fn shoot_jets(
+    time: Res<Time>,
+    effect: Res<JetEffect>,
+    mut rifts: Query<(Entity, &PassedRift, &mut JetDue)>,
+    mut commands: Commands,
+) {
+    for (entity, PassedRift { rift, .. }, mut due) in &mut rifts {
+        if !due.0.tick(time.delta()).is_finished() {
+            continue;
+        }
+        commands.entity(entity).remove::<JetDue>();
+        let transform = rift
+            .transform()
+            .with_translation(rift.middle().extend(JET_Z));
+        commands.spawn((
+            Name::new("Warp jet"),
+            ParticleEffect {
+                handle: effect.0.clone(),
+                prng_seed: Some(rift.seed),
+            },
+            transform,
+            ExpiresAfter(Timer::from_seconds(
+                JET_SECS + JET_LIFETIME_MAX,
+                TimerMode::Once,
+            )),
+        ));
+        for speed in JET_LIGHT_SPEEDS {
+            commands.spawn((
+                Name::new("Warp jet light"),
+                JetLight(-rift.direction * speed),
+                LightPool {
+                    radius: JET_LIGHT_RADIUS,
+                    brightness: JET_LIGHT_BRIGHTNESS,
+                    color: rift.traveller.light(),
+                },
+                FadingFlash {
+                    peak: JET_LIGHT_BRIGHTNESS,
+                    age: 0.0,
+                    duration: JET_LIGHT_SECS,
+                },
+                transform,
+                ExpiresAfter(Timer::from_seconds(JET_LIGHT_SECS, TimerMode::Once)),
+            ));
+        }
+    }
+}
+
+/// They slow down like the particles.
+fn move_jet_lights(time: Res<Time>, mut lights: Query<(&mut JetLight, &mut Transform)>) {
+    let delta = time.delta_secs();
+    for (mut light, mut transform) in &mut lights {
+        transform.translation += (light.0 * delta).extend(0.0);
+        light.0 *= (-JET_DRAG * delta).exp();
     }
 }
 
@@ -618,13 +875,13 @@ mod tests {
     }
 
     #[test]
-    fn space_gathers_before_a_transport_leaves_over_the_edge() {
+    fn a_rift_opens_before_a_transport_leaves_over_the_edge() {
         let config = TransportConfig::default();
         let arena = ArenaConfig::default();
         let edge = arena.distance_to_exit(Vec2::ZERO, Dir2::Y);
         let velocity = Vec2::Y * 5.0;
-        let gathers = |state, y| {
-            let gathering = gathering(
+        let opens = |state, y| {
+            let next = next_rift(
                 &transport(state),
                 Vec2::Y * y,
                 velocity,
@@ -632,34 +889,34 @@ mod tests {
                 &config,
                 &arena,
             );
-            gathering.map(|gathering| (gathering.charge, gathering.tear.at.y))
+            next.map(|(rift, secs_left)| (secs_left, rift.at.y))
         };
         let leaving = TransportState::LeavingEmpty {
             course: Course::Heading(Dir2::Y),
         };
-        assert!(gathers(leaving, edge - 5.0 * DEPARTURE_BUILD_UP_SECS - 1.0).is_none());
-        let (charge, at) = gathers(leaving, edge - 5.0).unwrap();
-        assert!((charge - 0.5).abs() < 0.01, "charge {charge}");
+        assert!(opens(leaving, edge - 5.0 * OPENING_SECS - 1.0).is_none());
+        let (secs_left, at) = opens(leaving, edge - 5.0).unwrap();
+        assert!((secs_left - 1.0).abs() < 0.01, "{secs_left} s left");
         assert!(
             (at - edge).abs() < 0.01,
-            "tears at {at}, the edge is at {edge}"
+            "opens at {at}, the edge is at {edge}"
         );
         // Past the edge it is about to go, wherever it is.
-        assert_eq!(gathers(leaving, edge + 0.5), Some((1.0, edge + 0.5)));
+        assert_eq!(opens(leaving, edge + 0.5), Some((0.0, edge + 0.5)));
         let waiting = TransportState::Waiting { departs_tick: 100 };
-        assert!(gathers(waiting, edge - 5.0).is_none());
+        assert!(opens(waiting, edge - 5.0).is_none());
     }
 
     /// An arriving hull ends up as the transport it stands in for, and a leaving one starts
     /// as it, so neither jumps.
     #[test]
-    fn a_stretching_hull_meets_the_transport() {
+    fn a_passing_hull_meets_the_transport() {
         let config = TransportConfig::default();
         let at = Vec2::new(12.0, -7.0);
-        let arrival = Tear::arrival(at, Dir2::X, &config, &ArenaConfig::default());
-        let departure = Tear::departure(at, Dir2::X, &config);
-        for (tear, age) in [(arrival, STRETCH_SECS), (departure, 0.0)] {
-            let transform = StretchingHull { tear, age }.transform();
+        let arrival = Rift::arrival(at, Dir2::X, &config, &ArenaConfig::default());
+        let departure = Rift::departure(at, Dir2::X, &config, 0);
+        for (rift, age) in [(arrival, PASSAGE_SECS), (departure, 0.0)] {
+            let transform = PassingHull { rift, age }.transform();
             assert!(transform.translation.truncate().distance(at) < 1e-3);
             assert!(transform.scale.distance(Vec3::ONE) < 1e-3);
         }

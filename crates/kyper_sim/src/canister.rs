@@ -7,8 +7,8 @@
 //! beam holds a canister, or it is on a mount, the ship moves crystals of a kind from its
 //! hold into it and back ([`InventoryAction::FillCanister`],
 //! [`InventoryAction::EmptyCanister`]). A transport collects canisters that come close
-//! ([`crate::transport`]), whoever filled them, and a depot's drones moor those of their owner's
-//! machines at it ([`crate::depot`]); shooting one open spills its contents.
+//! ([`crate::transport`]), whoever filled them, and the drones of depots and synthesizers moor
+//! those of their owner's machines there ([`crate::mooring`]); shooting one open spills its contents.
 
 use avian2d::prelude::*;
 use bevy::{ecs::entity::MapEntities, prelude::*};
@@ -36,6 +36,7 @@ use crate::rng::SimRng;
 use crate::salvage::Derelict;
 use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipInactive};
+use crate::synthesizer::{Synthesizer, SynthesizerConfig};
 use crate::weld::Weld;
 use crate::{SimSet, SimTick, is_authoritative};
 
@@ -83,7 +84,7 @@ pub struct Canister {
     pub custody: Custody,
 }
 
-/// Whose a canister is, and whether a depot has it ([`crate::depot`]). Owners are the `Name`s of
+/// Whose a canister is, and whether a machine has it moored ([`crate::mooring`]). Owners are the `Name`s of
 /// ships, as a [`Machine`](crate::machine::Machine)'s.
 #[derive(Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Custody {
@@ -92,18 +93,18 @@ pub enum Custody {
     Unowned,
     /// A machine of `owner`'s pushed it out, and it is adrift.
     PushedOut { owner: Name },
-    /// The depot draws it into its berth, and lets it go if it isn't there by `until_tick`.
+    /// The depot or synthesizer `machine` draws it into its berth, and lets it go if it isn't there by `until_tick`.
     DrawnIn {
         owner: Name,
-        depot: Entity,
+        machine: Entity,
         berth: u8,
         until_tick: u64,
     },
-    /// In its berth at the depot, which stands on `weld.asteroid`. The rock carries it along
-    /// (`depot::carry_moored_canisters`), without a joint.
+    /// In its berth at `machine`. `weld.base`, the rock that stands on or the machine itself,
+    /// carries it along (`mooring::carry_moored_canisters`), without a joint.
     Moored {
         owner: Name,
-        depot: Entity,
+        machine: Entity,
         berth: u8,
         weld: Weld,
     },
@@ -120,17 +121,17 @@ impl Custody {
         }
     }
 
-    /// The depot that has it, and its berth there.
+    /// The machine that has it, and its berth there.
     pub fn berth(&self) -> Option<(Entity, u8)> {
         match *self {
             Custody::Unowned | Custody::PushedOut { .. } => None,
-            Custody::DrawnIn { depot, berth, .. } | Custody::Moored { depot, berth, .. } => {
-                Some((depot, berth))
+            Custody::DrawnIn { machine, berth, .. } | Custody::Moored { machine, berth, .. } => {
+                Some((machine, berth))
             }
         }
     }
 
-    /// The same without its depot.
+    /// The same without the machine that has it.
     pub(crate) fn cast_off(&self) -> Custody {
         self.owner()
             .map_or(Custody::Unowned, |owner| Custody::PushedOut {
@@ -143,9 +144,9 @@ impl MapEntities for Canister {
     fn map_entities<M: EntityMapper>(&mut self, mapper: &mut M) {
         match &mut self.custody {
             Custody::Unowned | Custody::PushedOut { .. } => {}
-            Custody::DrawnIn { depot, .. } => *depot = mapper.get_mapped(*depot),
-            Custody::Moored { depot, weld, .. } => {
-                *depot = mapper.get_mapped(*depot);
+            Custody::DrawnIn { machine, .. } => *machine = mapper.get_mapped(*machine),
+            Custody::Moored { machine, weld, .. } => {
+                *machine = mapper.get_mapped(*machine);
                 weld.map_entities(mapper);
             }
         }
@@ -153,7 +154,7 @@ impl MapEntities for Canister {
 }
 
 impl Canister {
-    /// Where on its depot's rock it is moored.
+    /// What carries it along while it is moored, and where on that it is.
     pub fn weld(&self) -> Option<&Weld> {
         match &self.custody {
             Custody::Moored { weld, .. } => Some(weld),
@@ -179,7 +180,8 @@ impl Canister {
     }
 }
 
-/// Which way crystals move between a ship's hold and the canister its beam holds.
+/// Which way crystals move between a ship's hold and the canister its beam holds, or the store of
+/// the synthesizer it does ([`crate::synthesizer`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CanisterTransfer {
     /// From the hold into the canister.
@@ -210,7 +212,8 @@ pub fn canister_action(
 
 /// The canister a ship moves crystals to or from (see [`transfer_canisters`]), which way and
 /// of which kind, while the action is held and the ship carries the canister: its beam
-/// holds it, or it is on a mount. Holding the beam alone moves nothing, so towing a
+/// holds it, or it is on a mount. A synthesizer on the beam counts as one, for what is in its
+/// store. Holding the beam alone moves nothing, so towing a
 /// canister off never empties the hold by accident.
 pub fn canister_transfer(
     input: &ShipInput,
@@ -338,7 +341,8 @@ pub(crate) fn scatter_canisters(
 /// none of the kind left or the canister is full; emptying, until the canister has none of
 /// the kind left or the hold is full. A filled canister makes the ship lighter (`weigh_holds`) and keeps the crystals safe if it dies,
 /// unless someone takes the canister; emptying takes back a buffer, or loots a rival's
-/// canister without shooting it open.
+/// canister without shooting it open. A synthesizer's store takes ingredients only, as many of
+/// each kind as it has room for.
 pub(crate) fn transfer_canisters(
     tick: Res<SimTick>,
     config: Res<CanisterConfig>,
@@ -347,7 +351,9 @@ pub(crate) fn transfer_canisters(
         (&ShipInput, &TractorBeam, &mut Hold, &mut CanisterMounts),
         (With<Ship>, Without<ShipInactive>),
     >,
+    synthesizer_config: Res<SynthesizerConfig>,
     mut canisters: Query<&mut Canister>,
+    mut synthesizers: Query<&mut Synthesizer>,
 ) {
     if !tick.0.is_multiple_of(config.fill_ticks.max(1) as u64) {
         return;
@@ -356,12 +362,20 @@ pub(crate) fn transfer_canisters(
         let Some((carried, transfer, kind)) = canister_transfer(input, beam, &mounts) else {
             continue;
         };
+        let store = match carried {
+            CarriedCanister::Towed(entity) => synthesizers.get_mut(entity).ok(),
+            CarriedCanister::Mounted(_) => None,
+        };
+        let room_in_store = store
+            .as_ref()
+            .map(|store| store.room_for(kind, &synthesizer_config));
         // Marked changed only when a unit moves.
         let crystals = match carried {
             CarriedCanister::Towed(entity) => canisters
                 .get_mut(entity)
                 .ok()
-                .map(|canister| canister.map_unchanged(|canister| &mut canister.crystals)),
+                .map(|canister| canister.map_unchanged(|canister| &mut canister.crystals))
+                .or(store.map(|store| store.map_unchanged(|store| &mut store.store))),
             CarriedCanister::Mounted(mount) => mounts
                 .reborrow()
                 .filter_map_unchanged(|mounts| mounts.get_mut(mount))
@@ -370,8 +384,9 @@ pub(crate) fn transfer_canisters(
         let Some(mut crystals) = crystals else {
             continue;
         };
+        let has_room = room_in_store.map_or(crystals.units() < config.capacity, |room| room > 0);
         match transfer {
-            CanisterTransfer::Fill if crystals.units() < config.capacity => {
+            CanisterTransfer::Fill if has_room => {
                 let unit = hold.take_crystals_of(kind, 1);
                 if !unit.is_empty() {
                     crystals.add(unit);

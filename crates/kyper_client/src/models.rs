@@ -67,6 +67,9 @@ pub enum Model {
     RigBeacon,
     /// The canister depot's pylon.
     Depot,
+    Synthesizer,
+    /// Turns over the synthesizer's core, at `SYNTHESIZER_CORE_AT`.
+    SynthesizerRotor,
     /// A drilling ship's clamp arm, in two parts that each lie along +Y from their joint:
     /// the upper arm from the shoulder to the elbow (`CLAMP_UPPER_ARM_LENGTH`), the
     /// forearm from the elbow to where its claw grips (`CLAMP_FOREARM_LENGTH`).
@@ -119,6 +122,9 @@ pub const RIG_BIT_SEAT: f32 = -0.9;
 pub const RIG_BIT_LENGTH: f32 = 0.9;
 /// Where `tools/cad/kyper_cad/rig.py` has the beacon turn (`BEACON_SEAT`), in metres.
 pub const RIG_BEACON_SEAT: Vec3 = Vec3::new(0.0, -0.48, 1.15);
+/// The middle of a synthesizer's core (`tools/cad/kyper_cad/synthesizer.py`, `CORE_Y`), at the
+/// height its rotor turns (`ROTOR_Z`), in metres.
+pub const SYNTHESIZER_CORE_AT: Vec3 = Vec3::new(0.0, 1.05, 0.47);
 /// The same of the compressing rig (`tools/cad/kyper_cad/compressing_rig.py`), and the middle of
 /// the bed its jaws press on (`PRESS_Y`).
 pub const COMPRESSING_RIG_BIT_SEAT: f32 = -1.1;
@@ -138,7 +144,7 @@ pub const DOCKING_UPPER_ARM_LENGTH: f32 = 2.0;
 pub const DOCKING_FOREARM_LENGTH: f32 = 1.9;
 
 impl Model {
-    const ALL: [Model; 46] = [
+    const ALL: [Model; 48] = [
         Model::MiningLaserTurret,
         Model::CannonTurret,
         Model::ChargeCannonTurret,
@@ -157,6 +163,8 @@ impl Model {
         Model::RigBit,
         Model::RigBeacon,
         Model::Depot,
+        Model::Synthesizer,
+        Model::SynthesizerRotor,
         Model::ClampUpperArm,
         Model::ClampForearm,
         Model::DockingUpperArm,
@@ -207,6 +215,8 @@ impl Model {
             Model::RigBit => "rig_bit.glb",
             Model::RigBeacon => "rig_beacon.glb",
             Model::Depot => "depot.glb",
+            Model::Synthesizer => "synthesizer.glb",
+            Model::SynthesizerRotor => "synthesizer_rotor.glb",
             Model::ClampUpperArm => "clamp_upper_arm.glb",
             Model::ClampForearm => "clamp_forearm.glb",
             Model::DockingUpperArm => "docking_upper_arm.glb",
@@ -258,6 +268,8 @@ impl Model {
             | Model::RigBit
             | Model::RigBeacon
             | Model::Depot
+            | Model::Synthesizer
+            | Model::SynthesizerRotor
             | Model::ClampUpperArm
             | Model::ClampForearm
             | Model::DockingUpperArm
@@ -303,12 +315,13 @@ impl Model {
         match (self, lamp) {
             // A rig's lamps glare, so a drilling rig is seen from afar.
             (
-                Model::RigBase | Model::CompressingRigBase | Model::Depot,
-                Lamp::Lens | Lamp::Hopper,
+                Model::RigBase | Model::CompressingRigBase | Model::Depot | Model::Synthesizer,
+                Lamp::Lens | Lamp::Hopper | Lamp::Core,
             ) => Blink::Bright(8.0),
-            (_, Lamp::Glow | Lamp::Lens | Lamp::Window | Lamp::Hopper | Lamp::Press) => {
-                Blink::Steady
-            }
+            (
+                _,
+                Lamp::Glow | Lamp::Lens | Lamp::Window | Lamp::Hopper | Lamp::Press | Lamp::Core,
+            ) => Blink::Steady,
             (_, Lamp::Beacon) => Blink::Bright(12.0),
             (_, Lamp::Chase(index)) => {
                 let step = RIG_CHASE_SECS / RIG_CHASE_LAMPS as f32;
@@ -350,6 +363,8 @@ impl Model {
                 | Model::RigBit
                 | Model::RigBeacon
                 | Model::Depot
+                | Model::Synthesizer
+                | Model::SynthesizerRotor
                 | Model::ClampUpperArm
                 | Model::ClampForearm
                 | Model::DockingUpperArm
@@ -496,6 +511,7 @@ impl Surface {
             Some("lamp.beacon") => Surface::Lamp(Lamp::Beacon),
             Some("lamp.hopper") => Surface::Lamp(Lamp::Hopper),
             Some("lamp.press") => Surface::Lamp(Lamp::Press),
+            Some("lamp.core") => Surface::Lamp(Lamp::Core),
             Some(name) => {
                 let numbered = |prefix: &str| {
                     name.strip_prefix(prefix)
@@ -536,6 +552,8 @@ enum Lamp {
     Hopper,
     /// The bed of a compressing rig's press, in condensed crystal's colour.
     Press,
+    /// The glass of a synthesizer's core, in fused crystal's colour.
+    Core,
     /// A rig's or canister depot's running lamps, the `n`th of each row; they light in turn.
     Chase(usize),
 }
@@ -591,6 +609,11 @@ impl ModelLamp {
     /// Whether this is a rig's hopper rim.
     pub fn is_hopper(&self) -> bool {
         self.0 == Lamp::Hopper
+    }
+
+    /// Whether this is the glass of a synthesizer's core.
+    pub fn is_core(&self) -> bool {
+        self.0 == Lamp::Core
     }
 
     /// Whether this is one of the running lamps that light in turn.
@@ -917,6 +940,10 @@ impl FromWorld for Models {
                             let color = crystal_color(CrystalKind::Condensed).to_linear();
                             vec![(color, model.blink(lamp))]
                         }
+                        (Model::Synthesizer, Lamp::Core) => {
+                            let color = crystal_color(CrystalKind::Fused).to_linear();
+                            vec![(color, model.blink(lamp))]
+                        }
                         // The searchlight's lens glows in its light's colour, as bright as
                         // the glTF's lenses.
                         (Model::SentryHead, Lamp::Lens) => vec![(
@@ -938,9 +965,15 @@ impl FromWorld for Models {
                 .collect();
             let cargo_fills = fill_meshes
                 .into_iter()
-                .map(|(color, shape, mesh)| CargoFillAssets {
+                .enumerate()
+                .map(|(index, (color, shape, mesh))| CargoFillAssets {
                     mesh,
-                    material: glowing(color * CARGO_FILL_BRIGHTNESS),
+                    material: glowing(
+                        match model {
+                            Model::Synthesizer => tank_color(index),
+                            _ => color,
+                        } * CARGO_FILL_BRIGHTNESS,
+                    ),
                     shape,
                 })
                 .collect();
@@ -954,6 +987,14 @@ impl FromWorld for Models {
             })
         }))
     }
+}
+
+/// What the windows of a synthesizer's tanks show, in the order of their strips.
+const TANKS: [CrystalKind; 2] = [CrystalKind::Common, CrystalKind::Rare];
+
+fn tank_color(index: usize) -> LinearRgba {
+    let kind = TANKS.get(index).copied().unwrap_or_default();
+    crystal_color(kind).to_linear()
 }
 
 /// Switches blinking lamps on and off. Their materials only change on a switch, which
@@ -986,10 +1027,12 @@ fn fill_strips(
     canisters: Query<&Canister>,
     mounted_canisters: Query<&MountedCanisterModel>,
     rigs: Query<(&Rig, &Machine)>,
+    synthesizers: Query<&Synthesizer>,
     hold_config: Res<HoldConfig>,
     transport_config: Res<TransportConfig>,
     canister_config: Res<CanisterConfig>,
     rig_config: Res<RigConfig>,
+    synthesizer_config: Res<SynthesizerConfig>,
 ) {
     for (fill, parent, mut transform, mut visibility) in &mut fills {
         // Of the whole the pods share, in order.
@@ -1017,6 +1060,11 @@ fn fill_strips(
                 continue;
             };
             pod_share(rig_config.store_fill(kind, &rig.store))
+        } else if let Ok(synthesizer) = synthesizers.get(parent.parent())
+            && let Some(&kind) = TANKS.get(fill.index)
+        {
+            let capacity = synthesizer_config.capacity(kind).max(1);
+            synthesizer.store.units_of(kind) as f32 / capacity as f32
         } else {
             continue;
         };
@@ -1417,6 +1465,8 @@ mod tests {
         }
         let half_size = DepotConfig::default().body.half_size;
         assert_inside(Model::Depot, -half_size, half_size);
+        let half_size = SynthesizerConfig::default().body.half_size;
+        assert_inside(Model::Synthesizer, -half_size, half_size);
         // The hazards fill their bodies; what sticks out (aerials, claws, prongs) is small.
         for (model, radius) in [
             (Model::Mine, MineConfig::default().radius),
@@ -1570,6 +1620,11 @@ mod tests {
         }
         assert!(lamps(Model::CompressingRigBase).contains(&Lamp::Press));
         assert_eq!(lamps(Model::RigBeacon), vec![Lamp::Beacon]);
+        // The synthesizer: its core, and a window along each tank.
+        assert!(lamps(Model::Synthesizer).contains(&Lamp::Core));
+        let fills = load(Model::Synthesizer).cargo_fills;
+        assert_eq!(fills.len(), TANKS.len());
+        assert!(fills.iter().all(|fill| fill.shape.axis == Vec3::Y));
         // The canister: signal lamps and one window, filling from its foot.
         assert_eq!(lamps(Model::Canister), vec![Lamp::Signal]);
         let fills = load(Model::Canister).cargo_fills;

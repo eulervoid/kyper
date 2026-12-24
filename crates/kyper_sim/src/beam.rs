@@ -582,7 +582,7 @@ pub(crate) fn mark_thrown(
     let until_tick = tick.0 + config.throw_credit_ticks as u64;
     let pushed = clamps
         .iter()
-        .filter_map(|(ship, clamp)| Some((ship, clamp.weld()?.asteroid)));
+        .filter_map(|(ship, clamp)| Some((ship, clamp.weld()?.base)));
     let towed = holders.iter().filter_map(|(holder, beam)| match *beam {
         TractorBeam::Attached { target, .. } => Some((holder, target)),
         TractorBeam::Idle | TractorBeam::Searching { .. } | TractorBeam::Broken => None,

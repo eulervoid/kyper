@@ -38,7 +38,9 @@ fn worth(thing: Thing) -> Option<u32> {
         Thing::Crystal(kind) => Some(kind.credits()),
         Thing::Material(kind) => Some(kind.credits()),
         Thing::Valuable(kind) => Some(kind.credits()),
-        Thing::Item(ItemKind::CompressingRig) | Thing::Module(_) | Thing::DamagedPart(_) => None,
+        Thing::Item(ItemKind::CompressingRig | ItemKind::Synthesizer)
+        | Thing::Module(_)
+        | Thing::DamagedPart(_) => None,
     }
 }
 
@@ -286,11 +288,13 @@ mod tests {
             sense.room_for(Thing::Weapon(WeaponKind::ChargeCannon)),
             Room::None
         );
-        let compressing_rig = ItemKind::CompressingRig;
-        assert_eq!(sense.room_for(Thing::Item(compressing_rig)), Room::None);
+        let unused = [ItemKind::CompressingRig, ItemKind::Synthesizer];
+        for kind in unused {
+            assert_eq!(sense.room_for(Thing::Item(kind)), Room::None, "{kind:?}");
+        }
         for kind in ItemKind::ALL
             .into_iter()
-            .filter(|kind| *kind != compressing_rig)
+            .filter(|kind| !unused.contains(kind))
         {
             assert_eq!(sense.room_for(Thing::Item(kind)), Room::Fits, "{kind:?}");
         }

@@ -31,6 +31,8 @@ use kyper_sim::{
 pub const CRYSTAL_COLOR: Color = crate::ui::colors::COMMON;
 pub const MINING_RIG_COLOR: Color = CRYSTAL_COLOR;
 pub const CANISTER_DEPOT_COLOR: Color = CRYSTAL_COLOR;
+/// The colour of the fused crystals it makes.
+pub const SYNTHESIZER_COLOR: Color = crate::ui::colors::EXOTIC;
 /// The colour of the condensed crystals it makes.
 pub const COMPRESSING_RIG_COLOR: Color = crate::ui::colors::RARE;
 
@@ -102,6 +104,7 @@ use crate::{
 
 use crate::asteroid_mesh;
 use crate::crystals::RockGlows;
+use crate::inventory_overlay::BeamedStores;
 use crate::prospecting::KnownDeposits;
 use crate::screen_marks::{ScreenMarkGizmos, ViewScreen, ViewScreens};
 
@@ -1075,6 +1078,7 @@ fn item_model(kind: ItemKind) -> (Model, f32) {
         ItemKind::MiningRig => (Model::RigBase, 2.4),
         ItemKind::CompressingRig => (Model::CompressingRigBase, 2.8),
         ItemKind::CanisterDepot => (Model::Depot, 5.2),
+        ItemKind::Synthesizer => (Model::Synthesizer, 6.0),
         ItemKind::WarpBeacon => (Model::WarpBeacon, 0.58),
     }
 }
@@ -2567,8 +2571,7 @@ fn draw_beams<const VIEW: usize>(
     hold_config: Res<HoldConfig>,
     inputs: Query<&ShipInput>,
     transports: Query<&Transport>,
-    canisters: Query<&Canister>,
-    canister_config: Res<CanisterConfig>,
+    stores: BeamedStores,
     tick: Res<SimTick>,
     locks: Query<(&ControlledShip, &BeamLock)>,
 ) {
@@ -2629,22 +2632,22 @@ fn draw_beams<const VIEW: usize>(
                 let loading = transports.get(target).is_ok_and(|transport| {
                     transport.caller == holder && transport.state.takes_cargo(tick.0)
                 }) && hold.is_some_and(|(hold, _)| !hold.crystals().is_empty());
-                // Crystals going between the hold and a canister (`transfer_canisters`).
+                // Crystals going between the hold and a canister or a synthesizer's store
+                // (`transfer_canisters`).
                 let transfer = inputs
                     .get(holder)
                     .ok()
                     .and_then(canister_action)
                     .filter(|(carried, ..)| *carried == CarriedCanister::Towed(target));
-                let (filling, emptying) = match (transfer, canisters.get(target), hold) {
-                    (Some((_, transfer, kind)), Ok(canister), Some((hold, _))) => match transfer {
+                let (filling, emptying) = match (transfer, stores.get(target), hold) {
+                    (Some((_, transfer, kind)), Some(store), Some((hold, _))) => match transfer {
                         CanisterTransfer::Fill => (
-                            hold.crystals().units_of(kind) > 0
-                                && canister.has_room(&canister_config),
+                            hold.crystals().units_of(kind) > 0 && store.takes(kind),
                             false,
                         ),
                         CanisterTransfer::Empty => (
                             false,
-                            canister.crystals.units_of(kind) > 0
+                            store.crystals.units_of(kind) > 0
                                 && hold.room_for_crystals(&hold_config) > 0,
                         ),
                     },

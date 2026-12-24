@@ -58,7 +58,7 @@ fn item_rarity(kind: ItemKind) -> Rarity {
         | ItemKind::EmpMine
         | ItemKind::MiningRig
         | ItemKind::CanisterDepot => Rarity::Rare,
-        ItemKind::CompressingRig => Rarity::Exotic,
+        ItemKind::CompressingRig | ItemKind::Synthesizer => Rarity::Exotic,
         ItemKind::WarpBeacon => Rarity::Legendary,
     }
 }

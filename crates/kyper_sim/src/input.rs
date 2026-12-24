@@ -158,7 +158,8 @@ pub enum InventoryAction {
     DropCanister { mount: usize },
 }
 
-/// A canister a ship fills or empties: the one its beam holds, or one on its hull.
+/// A canister a ship fills or empties: the one its beam holds, or one on its hull. A synthesizer
+/// on the beam counts as one, for its store.
 #[derive(Reflect, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CarriedCanister {
     Towed(Entity),

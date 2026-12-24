@@ -3,7 +3,8 @@
 # dependencies = ["numpy"]
 # ///
 """Synthesizes the one-shots in assets/sounds/kyper: the warp's, the docking arms',
-the ion cannon's, the scanner bow's, the discoveries' and the compressing rig's.
+the ion cannon's, the scanner bow's, the discoveries', the compressing rig's and
+the synthesizer's.
 
 Run with `uv run tools/sound/one_shots.py` from the repository's root; needs ffmpeg.
 """
@@ -231,6 +232,19 @@ def press_slam() -> np.ndarray:
     return echoes(0.35 * strain + 1.0 * thud + 0.9 * knock + clang + 0.35 * vent, 0.6, 0.12, 0.2)
 
 
+def crystal_fused() -> np.ndarray:
+    """A synthesizer's core finishing a crystal: a rising charge that snaps shut, and a glassy ring."""
+    time = seconds(1.6)
+    snap = 0.35
+    after = np.maximum(time - snap, 0)
+    struck = time >= snap
+    charge = sweep(110 + 330 * (np.clip(time / snap, 0, 1) ** 2)) * np.clip(time / snap, 0, 1) ** 2 * ~struck
+    thud = sweep(50 + 60 * np.exp(-after / 0.05)) * np.exp(-after / 0.2) * struck
+    crack = noise(1.6, 1500, 8000) * np.exp(-after / 0.02) * struck
+    glass = [(snap, 0.5, bell(pitch, 1.2, 0.5)) for pitch in (D5, A5, E5 * 2)]
+    return echoes(mix(1.6, [(0.0, 0.5, charge), (0.0, 0.9, thud), (0.0, 0.4, crack), *glass]), 0.8, 0.2, 0.25)
+
+
 def save(name: str, sound: np.ndarray) -> None:
     # Fade the last bit out, and peak at -3 dB like the recordings.
     fade = np.clip(np.arange(len(sound))[::-1] / (0.02 * RATE), 0, 1)
@@ -259,5 +273,6 @@ for make in (
     scan_finished,
     cargo_scanned,
     press_slam,
+    crystal_fused,
 ):
     save(make.__name__, make())

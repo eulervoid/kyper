@@ -112,6 +112,9 @@ const NO_CRYSTALS: &str = "NO CRYSTALS IN THIS ROCK: FIND ONE THAT GLOWS";
 const WRONG_CRYSTALS: &str =
     "THE COMPRESSING RIG PRESSES COMMON CRYSTALS ONLY: FIND A ROCK THAT GLOWS TEAL";
 
+/// Why a synthesizer can't be packed up.
+const NOT_EMPTY: &str = "TAKE THE CRYSTALS OUT OF THE SYNTHESIZER TO PACK IT UP";
+
 /// A press of the attach button that starts nothing says why in the HUD, by the sim's own
 /// rules ([`dock_spot`], [`machine_to_pack`], [`clamp_spot`]). A press that lets go says nothing.
 fn explain_refused_attaching(
@@ -122,7 +125,7 @@ fn explain_refused_attaching(
     rocks: ClampRocks,
     transports: Query<&Transport>,
     hold_config: Res<HoldConfig>,
-    machines: Query<&Machine>,
+    machines: Query<(&Machine, Option<&Synthesizer>)>,
     ships: Query<(&TractorBeam, &Clamp, &ShipStats, &ShipOutput, &Hold), Without<ShipInactive>>,
 ) {
     for press in presses.read() {
@@ -144,6 +147,14 @@ fn explain_refused_attaching(
                 notices.write(HudNotice {
                     ship: press.ship,
                     text: no_room_text(kind),
+                    color: colors::REFUSAL,
+                });
+                continue;
+            }
+            Err(PackRefusal::SynthesizerNotEmpty) => {
+                notices.write(HudNotice {
+                    ship: press.ship,
+                    text: NOT_EMPTY.to_string(),
                     color: colors::REFUSAL,
                 });
                 continue;
@@ -503,11 +514,11 @@ fn run_rig_lights(
         };
         let layout = RigLayout::of(kind);
         let (drilling, deposit) = match machine.state {
-            MachineState::Working { weld, .. } => (
+            MachineState::OnRock { weld, .. } => (
                 true,
-                deposits.get(weld.asteroid).ok().map(|deposit| deposit.kind),
+                deposits.get(weld.base).ok().map(|deposit| deposit.kind),
             ),
-            MachineState::Loose => (false, None),
+            MachineState::Floating | MachineState::Loose => (false, None),
         };
         // What its hopper holds, and the look of the rim round it if that depends on the rock.
         let (crystals, hopper) = match kind {
@@ -953,7 +964,7 @@ fn run_ship_drills(
         // The arms: out from under the hull, wide open, then closing on the rock's face.
         let rock = clamp
             .weld()
-            .and_then(|weld| Some((rocks.get(weld.asteroid).ok()?, weld)));
+            .and_then(|weld| Some((rocks.get(weld.base).ok()?, weld)));
         for (child_of, part, mut transform, mut visibility) in &mut parts.p2() {
             if child_of.parent() != ship {
                 continue;
@@ -1008,7 +1019,7 @@ mod tests {
             Vec2::new(-4.0, 8.0),
         ];
         let weld = Weld {
-            asteroid: Entity::PLACEHOLDER,
+            base: Entity::PLACEHOLDER,
             anchor: Vec2::ZERO,
             angle: 0.0,
         };

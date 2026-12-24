@@ -17,13 +17,14 @@ use crate::machine::Machine;
 use crate::sentry::Sentry;
 use crate::slice::CrossSection;
 
-/// The asteroid a body is welded onto, and the weld frame in the asteroid's space.
+/// What a body is fixed onto, and how it lies there. It is welded onto a rock with a joint; a
+/// moored canister ([`crate::mooring`]) is carried along by a rock or a floating machine.
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Weld {
-    pub asteroid: Entity,
-    /// The body's position in the asteroid's space.
+    pub base: Entity,
+    /// The body's position in the base's space.
     pub anchor: Vec2,
-    /// The body's rotation (rad) relative to the asteroid.
+    /// The body's rotation (rad) relative to the base.
     pub angle: f32,
 }
 
@@ -34,11 +35,11 @@ impl Weld {
     /// knocks it loose while one beside it does not.
     const MAX_GAP: f32 = 0.15;
 
-    /// A weld onto `asteroid` that holds the body in its current pose.
-    pub fn new(asteroid: Entity, rock: Isometry2d, body: Isometry2d) -> Self {
-        let frame = rock.inverse() * body;
+    /// A weld onto `base`, which is at `base_pose`, that holds the body in its current pose.
+    pub fn new(base: Entity, base_pose: Isometry2d, body: Isometry2d) -> Self {
+        let frame = base_pose.inverse() * body;
         Self {
-            asteroid,
+            base,
             anchor: frame.translation,
             angle: frame.rotation.as_radians(),
         }
@@ -54,9 +55,9 @@ impl Weld {
             })
     }
 
-    /// Where the body is while its asteroid is at `rock`.
-    pub fn pose_on(&self, rock: Isometry2d) -> Isometry2d {
-        rock * self.frame()
+    /// Where the body is while its base is at `base_pose`.
+    pub fn pose_on(&self, base_pose: Isometry2d) -> Isometry2d {
+        base_pose * self.frame()
     }
 
     fn frame(&self) -> Isometry2d {
@@ -66,7 +67,7 @@ impl Weld {
 
 impl MapEntities for Weld {
     fn map_entities<M: EntityMapper>(&mut self, mapper: &mut M) {
-        self.asteroid = mapper.get_mapped(self.asteroid);
+        self.base = mapper.get_mapped(self.base);
     }
 }
 
@@ -114,11 +115,11 @@ fn sync_weld_joints<T: Welded>(
 ) {
     for (body, welded, joint) in &bodies {
         match (welded.weld(), joint) {
-            (Some(weld), None) if rigid_bodies.contains(weld.asteroid) => {
+            (Some(weld), None) if rigid_bodies.contains(weld.base) => {
                 commands.spawn((
                     Name::new("Weld"),
                     WeldJointOf(body),
-                    FixedJoint::new(weld.asteroid, body).with_local_frame1(weld.frame()),
+                    FixedJoint::new(weld.base, body).with_local_frame1(weld.frame()),
                     JointForces::new(),
                     JointCollisionDisabled,
                 ));
@@ -161,7 +162,7 @@ pub(crate) fn weld_holds(
         0
     };
     let held = rocks
-        .get(weld.asteroid)
+        .get(weld.base)
         .is_ok_and(|rock| weld.is_held_by(rock, half_height));
     *strain_ticks < strength.break_ticks && held
 }

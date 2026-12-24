@@ -78,7 +78,7 @@ fn update_prompts(
     views: Query<&PlayerView>,
     controllers: Query<(&InputDevice, &ControlledShip)>,
     ships: Query<(&Name, &TractorBeam, &Clamp, &Hold, &Packing), Without<ShipInactive>>,
-    machines: Query<&Machine>,
+    machines: Query<(&Machine, Option<&Synthesizer>)>,
     mut prompts: Query<(&mut PromptText, &ViewUi), With<PackingPrompt>>,
 ) {
     let content = |ship: Entity| {
@@ -86,7 +86,8 @@ fn update_prompts(
         let to_pack = machine_to_pack(beam, hold, &hold_config, |entity| machines.get(entity).ok());
         let (entity, machine) = match to_pack {
             Ok(to_pack) => to_pack,
-            Err(PackRefusal::NoMachineOnBeam) => return None,
+            // The canister's prompt says what to do with a synthesizer that isn't (`canister`).
+            Err(PackRefusal::NoMachineOnBeam | PackRefusal::SynthesizerNotEmpty) => return None,
             Err(PackRefusal::NoRoom(kind)) => return Some(no_room_text(kind).into()),
         };
         let is_theft = machine.owner != *name;

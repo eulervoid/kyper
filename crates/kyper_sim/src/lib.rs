@@ -58,6 +58,7 @@ pub mod match_loop;
 pub mod material;
 pub mod megastructure;
 pub mod mine;
+pub mod mooring;
 pub mod noise;
 pub(crate) mod obstacle;
 pub mod part_damage;
@@ -82,6 +83,7 @@ pub mod ship_stats;
 pub mod slice;
 pub mod smoke;
 pub mod survey;
+pub mod synthesizer;
 pub mod tally;
 pub mod transport;
 pub mod tug;
@@ -143,8 +145,9 @@ pub mod prelude {
         Gear, Haul, LastSegment, Loadout, LoadoutFitting, OwnPart, OwnParts, OwnSegment, TakenIn,
     };
     pub use crate::machine::{
-        Machine, MachineAlarm, MachineBodies, MachineBody, MachineConfig, MachineKind, MachineSpot,
-        MachineState, MachineTrouble, PackRefusal, Packing, machine_to_pack,
+        Machine, MachineAlarm, MachineBodies, MachineBody, MachineConfig, MachineKind, MachineSite,
+        MachineSpot, MachineState, MachineTrouble, PackRefusal, Packing, machine_to_pack,
+        makes_itself_known,
     };
     pub use crate::match_loop::{
         DeathRule, MAX_SHIPS, MatchResults, MatchSettings, MatchState, PLAYER_SPAWNS, PlaceWorld,
@@ -155,6 +158,7 @@ pub mod prelude {
         MegastructureConfig, MegastructureLayout, MegastructureSegment, Slab, SlabKind,
     };
     pub use crate::mine::{Mine, MineConfig, MineKind};
+    pub use crate::mooring::{BERTHS, Intake, Moorings, MooringsByKind};
     pub use crate::noise::{Noise, NoiseKind, Noises};
     pub use crate::part_damage::{ConditionPercent, DamagedPart, FittedConditions, PartConditions};
     pub use crate::pickup::{Pickup, PickupConfig, PickupState};
@@ -181,6 +185,10 @@ pub mod prelude {
     pub use crate::slice::{CrossSection, ShadowCaster, StarFootprint};
     pub use crate::smoke::{Smoke, SmokeConfig};
     pub use crate::survey::{Find, Survey};
+    pub use crate::synthesizer::{
+        IdleCore, SynthesisCore, SynthesisRecipe, Synthesizer, SynthesizerConfig,
+        SynthesizerGround, SynthesizerRefusal,
+    };
     pub use crate::tally::{Killer, Tally};
     pub use crate::transport::{
         BeaconCharge, CONTAINERS, Container, Course, Lane, Transport, TransportConfig,
@@ -345,7 +353,13 @@ impl Plugin for SimPlugin {
                     canister::plugin,
                     canister_mount::plugin,
                     (clamp::plugin, drill::plugin),
-                    (machine::plugin, rig::plugin, depot::plugin),
+                    (
+                        machine::plugin,
+                        rig::plugin,
+                        mooring::plugin,
+                        depot::plugin,
+                        synthesizer::plugin,
+                    ),
                 ),
                 (transport::plugin, docking::plugin, extraction_zone::plugin),
                 // Hazards.

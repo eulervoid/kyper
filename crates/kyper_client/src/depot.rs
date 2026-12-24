@@ -61,8 +61,8 @@ fn run_depot_lamps(
     for (entity, machine, children) in &machines {
         match machine.kind {
             MachineKind::CanisterDepot => {}
-            // `mining` runs a rig's.
-            MachineKind::Rig(_) => continue,
+            // `mining` runs a rig's, `synthesizer` a synthesizer's.
+            MachineKind::Rig(_) | MachineKind::Synthesizer => continue,
         }
         for &child in children {
             let Ok((lamp, mut visibility)) = lamps.get_mut(child) else {
@@ -112,7 +112,7 @@ fn run_collector_lights(
     }
 }
 
-fn shown_if(on: bool) -> Visibility {
+pub(crate) fn shown_if(on: bool) -> Visibility {
     if on {
         Visibility::Inherited
     } else {

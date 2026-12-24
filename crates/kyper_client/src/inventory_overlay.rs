@@ -7,12 +7,12 @@
 //! - **Two columns:** HOLD, what the ship carries by kind (crystals, items, weapons,
 //!   modules), under the hold's weight bar; and NEARBY, the pickups within reach, what the
 //!   derelict the beam holds has inside (placeholders until the beam has searched them, one
-//!   after the other), and the crystals of the canister it holds.
+//!   after the other), and the crystals of the canister or synthesizer it holds.
 //! - **Swapping is one step:** focusing a nearby thing that doesn't fit marks the hold rows
 //!   whose throwing out would make room; a press on one throws it out of the back and takes
 //!   the new one (two actions on consecutive ticks, `crate::input`).
 //! - **Crystals** go out 10 a press, all of the kind while held; confirm held moves them into
-//!   or out of a towed canister, or one on a mount.
+//!   or out of a towed canister, one on a mount, or a synthesizer on the beam.
 //! - **Canisters on the hull** are HOLD rows: confirm held empties one, the throw button
 //!   releases it out of the back.
 //!
@@ -161,12 +161,69 @@ impl Row {
     }
 }
 
-/// The canister the beam holds, for the NEARBY column's heading.
+/// The canister the beam holds, or a synthesizer it does, whose store is filled and emptied like
+/// one: for the NEARBY column's heading, and what confirm on a hold crystal row fills.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TowedCanister {
+pub struct BeamedStore {
     pub entity: Entity,
-    pub units: u32,
-    pub capacity: u32,
+    pub kind: BeamedStoreKind,
+    pub crystals: Crystals,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BeamedStoreKind {
+    /// Takes any kind of crystal, up to `capacity` units in all.
+    Canister { capacity: u32 },
+    /// Takes what it has room for of each kind.
+    Synthesizer { room: Crystals },
+}
+
+impl BeamedStore {
+    pub fn takes(&self, kind: CrystalKind) -> bool {
+        match self.kind {
+            BeamedStoreKind::Canister { capacity } => self.crystals.units() < capacity,
+            BeamedStoreKind::Synthesizer { room } => room.units_of(kind) > 0,
+        }
+    }
+
+    /// Whether it takes any of `crystals`.
+    pub fn takes_any_of(&self, crystals: &Crystals) -> bool {
+        crystals.kinds().any(|(kind, _)| self.takes(kind))
+    }
+}
+
+/// Looks up the [`BeamedStore`] a beam holds.
+#[derive(SystemParam)]
+pub struct BeamedStores<'w, 's> {
+    canister_config: Res<'w, CanisterConfig>,
+    synthesizer_config: Res<'w, SynthesizerConfig>,
+    canisters: Query<'w, 's, &'static Canister>,
+    synthesizers: Query<'w, 's, &'static Synthesizer>,
+}
+
+impl BeamedStores<'_, '_> {
+    pub fn get(&self, entity: Entity) -> Option<BeamedStore> {
+        if let Ok(canister) = self.canisters.get(entity) {
+            return Some(BeamedStore {
+                entity,
+                kind: BeamedStoreKind::Canister {
+                    capacity: self.canister_config.capacity,
+                },
+                crystals: canister.crystals,
+            });
+        }
+        let synthesizer = self.synthesizers.get(entity).ok()?;
+        let mut room = Crystals::NONE;
+        for kind in CrystalKind::BY_WORTH {
+            let units = synthesizer.room_for(kind, &self.synthesizer_config);
+            room.add(Crystals::of(kind, units));
+        }
+        Some(BeamedStore {
+            entity,
+            kind: BeamedStoreKind::Synthesizer { room },
+            crystals: synthesizer.store,
+        })
+    }
 }
 
 /// What both columns list for a ship, and what the hold has room for.
@@ -180,10 +237,10 @@ pub struct Listing {
     pub batch_units: u32,
     /// What the derelict the beam holds is, if there is or may be something left in it.
     pub derelict: Option<&'static str>,
-    pub canister: Option<TowedCanister>,
-    /// The canister confirm on a hold crystal row fills: the towed one, or else the first on
-    /// a mount, while it has room.
-    pub fill_target: Option<CarriedCanister>,
+    pub store: Option<BeamedStore>,
+    /// The first canister on a mount with room: what confirm on a hold crystal row fills if the
+    /// beam holds nothing that takes them ([`Listing::fill_target`]).
+    pub mount_with_room: Option<usize>,
 }
 
 /// What [`Listing::new`] lists in the NEARBY column besides the pickups.
@@ -191,7 +248,7 @@ pub struct Beamed<'a> {
     pub derelict: Option<(Entity, &'a Derelict, &'a HatchContents)>,
     /// What the ship's beam is searching.
     pub salvage: Salvage,
-    pub canister: Option<(Entity, &'a Canister)>,
+    pub store: Option<BeamedStore>,
 }
 
 impl Listing {
@@ -291,32 +348,22 @@ impl Listing {
                 nearby.extend(rows);
             }
         }
-        let canister = beamed.canister.map(|(entity, canister)| {
-            for (kind, units) in canister.crystals.kinds() {
+        if let Some(store) = &beamed.store {
+            for (kind, units) in store.crystals.kinds() {
                 nearby.push(thing_row(
                     RowKey::Nearby(NearbyRow::Canister {
-                        canister: entity,
+                        canister: store.entity,
                         kind,
                     }),
                     Thing::Crystal(kind),
                     units,
                 ));
             }
-            TowedCanister {
-                entity,
-                units: canister.crystals.units(),
-                capacity: canister_capacity,
-            }
-        });
-        let fill_target = canister
-            .filter(|towed| towed.units < towed.capacity)
-            .map(|towed| CarriedCanister::Towed(towed.entity))
-            .or_else(|| {
-                mounts
-                    .mounted()
-                    .find(|(_, mounted)| mounted.crystals.units() < canister_capacity)
-                    .map(|(mount, _)| CarriedCanister::Mounted(mount))
-            });
+        }
+        let mount_with_room = mounts
+            .mounted()
+            .find(|(_, mounted)| mounted.crystals.units() < canister_capacity)
+            .map(|(mount, _)| mount);
 
         Self {
             hold: hold_rows,
@@ -325,9 +372,18 @@ impl Listing {
             capacity_grams: hold.capacity_grams(),
             batch_units,
             derelict: derelict_name,
-            canister,
-            fill_target,
+            store: beamed.store,
+            mount_with_room,
         }
+    }
+
+    /// What confirm on the hold's crystals of `kind` fills: the canister or synthesizer on the
+    /// beam, or else a canister on a mount, while it takes them.
+    pub fn fill_target(&self, kind: CrystalKind) -> Option<CarriedCanister> {
+        self.store
+            .filter(|store| store.takes(kind))
+            .map(|store| CarriedCanister::Towed(store.entity))
+            .or(self.mount_with_room.map(CarriedCanister::Mounted))
     }
 
     pub fn rows(&self, column: Column) -> &[Row] {
@@ -662,7 +718,7 @@ impl InventoryOverlay {
                     thing: Thing::Crystal(kind),
                     ..
                 },
-            ) => match listing.fill_target {
+            ) => match listing.fill_target(kind) {
                 Some(canister) => {
                     OverlayCommand::Hold(InventoryAction::FillCanister { canister, kind })
                 }
@@ -818,7 +874,9 @@ impl OpenOverlay {
                 | Thing::DamagedPart(_)
                 | Thing::Valuable(_)
                 | Thing::Material(_) => None,
-                Thing::Crystal(_) => listing.fill_target.map(|_| ConfirmAction::IntoCanister),
+                Thing::Crystal(kind) => listing
+                    .fill_target(kind)
+                    .map(|_| ConfirmAction::IntoCanister),
             },
         }
     }
@@ -1415,7 +1473,7 @@ fn panel_look(
             RowKey::Nearby(NearbyRow::Hatch { .. }) => {
                 listing.derelict.unwrap_or("DERELICT").to_string()
             }
-            RowKey::Nearby(NearbyRow::Canister { .. }) => canister_heading(listing),
+            RowKey::Nearby(NearbyRow::Canister { .. }) => store_heading(listing),
         };
         if group.as_ref() != Some(&heading) {
             nearby_lines.push(Line::Heading(heading.clone()));
@@ -1424,13 +1482,13 @@ fn panel_look(
         nearby_lines.push(Line::Row(row_look(row, listing, open, livery)));
     }
     // A towed empty canister still shows, to fill.
-    if listing.canister.is_some()
+    if listing.store.is_some()
         && !listing
             .nearby
             .iter()
             .any(|row| matches!(row.key, RowKey::Nearby(NearbyRow::Canister { .. })))
     {
-        nearby_lines.push(Line::Heading(canister_heading(listing)));
+        nearby_lines.push(Line::Heading(store_heading(listing)));
         nearby_lines.push(Line::Note("EMPTY"));
     }
     if nearby_lines.is_empty() {
@@ -1454,9 +1512,14 @@ fn panel_look(
     }
 }
 
-fn canister_heading(listing: &Listing) -> String {
-    match listing.canister {
-        Some(canister) => format!("CANISTER {:02}/{:02}", canister.units, canister.capacity),
+fn store_heading(listing: &Listing) -> String {
+    match listing.store {
+        Some(BeamedStore { kind, crystals, .. }) => match kind {
+            BeamedStoreKind::Canister { capacity } => {
+                format!("CANISTER {:02}/{capacity:02}", crystals.units())
+            }
+            BeamedStoreKind::Synthesizer { .. } => "SYNTHESIZER".to_string(),
+        },
         None => "CANISTER".to_string(),
     }
 }
@@ -2068,7 +2131,7 @@ mod tests {
             Beamed {
                 derelict: None,
                 salvage: Salvage::Idle,
-                canister: None,
+                store: None,
             },
         )
     }
@@ -2299,7 +2362,7 @@ mod tests {
             Beamed {
                 derelict: None,
                 salvage: Salvage::Idle,
-                canister: None,
+                store: None,
             },
         );
         assert_eq!(
@@ -2312,7 +2375,7 @@ mod tests {
                 }
             ))
         );
-        assert_eq!(listing.fill_target, Some(CarriedCanister::Mounted(1)));
+        assert_eq!(listing.mount_with_room, Some(1));
 
         let mut overlay = InventoryOverlay::open(&listing);
         let confirm = OverlayControls {
@@ -2382,7 +2445,7 @@ mod tests {
                         spot,
                         done_tick: 10,
                     },
-                    canister: None,
+                    store: None,
                 },
             )
         };
@@ -2465,7 +2528,7 @@ mod tests {
                 Beamed {
                     derelict: Some((derelict, &body, &contents)),
                     salvage: Salvage::Idle,
-                    canister: None,
+                    store: None,
                 },
             );
             assert_eq!(listing.derelict, Some("SATELLITE"));

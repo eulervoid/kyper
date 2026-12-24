@@ -142,7 +142,7 @@ impl Clamp {
             Clamp::Open
             | Clamp::Gripping { .. }
             | Clamp::Clamped { .. }
-            | Clamp::Releasing { .. } => self.weld().map(|weld| weld.asteroid),
+            | Clamp::Releasing { .. } => self.weld().map(|weld| weld.base),
         }
     }
 
@@ -524,7 +524,7 @@ pub(crate) fn run_clamps(
                 if !holds(&weld, &mut 0) {
                     Clamp::Open
                 } else if tick.0 >= until_tick {
-                    let deposit = known_deposit(weld.asteroid);
+                    let deposit = known_deposit(weld.base);
                     Clamp::Clamped {
                         weld,
                         strain_ticks: 0,
@@ -568,7 +568,7 @@ pub(crate) fn run_clamps(
                             drill: Drill::Idle,
                         },
                         Drill::Drilling { .. }
-                            if !can_drill(known_deposit(weld.asteroid), hold, &hold_config) =>
+                            if !can_drill(known_deposit(weld.base), hold, &hold_config) =>
                         {
                             Clamp::Clamped {
                                 weld,

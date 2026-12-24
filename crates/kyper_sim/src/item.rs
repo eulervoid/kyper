@@ -57,13 +57,17 @@ pub enum ItemKind {
     /// Set on the rock the turret points at: its drones bring the canisters the owner's
     /// machines push out nearby and moor them at it ([`crate::depot`]).
     CanisterDepot,
+    /// Set on the rock the turret points at, or in free space: a station whose drones bring it the
+    /// canisters the owner's machines push out nearby, and which makes fused crystal of what is in
+    /// them ([`crate::synthesizer`]).
+    Synthesizer,
     /// Gathers space round the ship for a few seconds, then takes it out of the arena on the
     /// spot with all it carries ([`crate::warp_beacon`]). Found only.
     WarpBeacon,
 }
 
 impl ItemKind {
-    pub const ALL: [ItemKind; 16] = [
+    pub const ALL: [ItemKind; 17] = [
         ItemKind::ShieldCharge,
         ItemKind::RepairKit,
         ItemKind::BasicProbe,
@@ -79,6 +83,7 @@ impl ItemKind {
         ItemKind::MiningRig,
         ItemKind::CompressingRig,
         ItemKind::CanisterDepot,
+        ItemKind::Synthesizer,
         ItemKind::WarpBeacon,
     ];
 
@@ -101,7 +106,8 @@ impl ItemKind {
             | ItemKind::Decoy
             | ItemKind::MiningRig
             | ItemKind::CompressingRig
-            | ItemKind::CanisterDepot => false,
+            | ItemKind::CanisterDepot
+            | ItemKind::Synthesizer => false,
         }
     }
 }
@@ -146,7 +152,8 @@ impl ItemConfig {
             | ItemKind::Decoy
             | ItemKind::MiningRig
             | ItemKind::CompressingRig
-            | ItemKind::CanisterDepot => 0,
+            | ItemKind::CanisterDepot
+            | ItemKind::Synthesizer => 0,
         }
     }
 }
@@ -278,7 +285,8 @@ pub(crate) fn use_items(
                             | ItemKind::Decoy
                             | ItemKind::MiningRig
                             | ItemKind::CompressingRig
-                            | ItemKind::CanisterDepot => {}
+                            | ItemKind::CanisterDepot
+                            | ItemKind::Synthesizer => {}
                         }
                     }
                     continue;

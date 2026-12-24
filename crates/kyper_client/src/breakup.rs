@@ -22,7 +22,7 @@ use crate::hit::{HitAssets, spawn_spark_ring};
 use crate::lighting::{LightPool, MediaGrid};
 use crate::render::{
     COLLECTOR_LENS_LIGHT, CRYSTAL_COLOR, DECOY_COLOR, GRAPPLER_LENS_LIGHT, LocalSight, PROBE_COLOR,
-    SCAVENGER_LENS_LIGHT,
+    SCAVENGER_LENS_LIGHT, SYNTHESIZER_COLOR,
 };
 
 /// Just over the plane the thing was in, so pieces that survive don't cut through the cloud.
@@ -122,6 +122,7 @@ fn breakup_look(of: Breakable) -> BreakupLook {
             wreckage(1.7, 1.7, Some(crate::mining::BEACON_LIGHT.color))
         }
         Breakable::CanisterDepot => wreckage(1.4, 1.6, Some(COLLECTOR_LENS_LIGHT.color)),
+        Breakable::Synthesizer => wreckage(2.4, 2.4, lamp(SYNTHESIZER_COLOR)),
         Breakable::ShipPart => wreckage(1.0, 1.2, None),
         // Long dead: nothing in it sparks any more.
         Breakable::DerelictShip => BreakupLook {

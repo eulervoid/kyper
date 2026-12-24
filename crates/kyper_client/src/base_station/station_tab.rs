@@ -131,7 +131,7 @@ impl StationRow {
             StationRow::Fabricator(kind) => {
                 match FabricatorLevel::after(station.fabricator(kind)) {
                     Some(level) => paid(
-                        fabricator_cost(level),
+                        fabricator_cost(kind, level),
                         ProfileRequest::RaiseFabricator { kind, level },
                     ),
                     None => Vec::new(),
@@ -966,7 +966,7 @@ fn row_cost(row: StationRow, profile: &Profile, draft: &LoadoutDraft) -> Option<
             let level = FabricatorLevel::after(station.fabricator(kind))?;
             Some(RowCost {
                 caption: format!("{} COSTS", level_name(level)),
-                parts: cost_parts(&fabricator_cost(level), profile, draft),
+                parts: cost_parts(&fabricator_cost(kind, level), profile, draft),
                 refusal: None,
             })
         }

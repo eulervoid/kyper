@@ -1473,7 +1473,7 @@ Phase 2, with today's items and weapons; modules joined in phase 3 (§11.4).
   - Bracene sells for 16 instead of 10; the mining rig costs 250 instead of 300 and the synthesizer 600 instead of 750, their recipes a fifth less;
   - there are 4 wrecks instead of 5, their hatches hold a third fewer weapons and fewer relics, and one in ten is empty: weapons come mostly from rivals;
   - Search squads carry a few more data cores, and a hunter's charge cannon and ram bow are cheaper to make, so a lost one is sooner replaced.
-- **A new player's way:** a first hold of Brack (150 CR) pays for a mining laser or two small parts. The first fabricator takes about three good matches (2.7 on paper) of half drilling, half a wreck and a satellite; the scrap for it takes longest. It can't be bought, so a miner has to look into a wreck now and then. A lost ship costs a rig's owner about half of what a match at the drill pays, a hunter nine tenths, a small operation two matches and a big one three and a half; blueprints and fabricators stay, and the free ship is always there. With the equipment fabricator first, a miner can make rigs from then on (the trader has none); a lost machine whose fabricator isn't built yet can't be had again until it is.
+- **A new player's way:** a first hold of Brack (150 CR) pays for a mining laser or two small parts. The first fabricator takes about three good matches (2.5 to 2.7 on paper, whichever of the three it is) of half drilling, half a wreck and a satellite, with one drone core a match from a machine shot down on the way (a guess, `Player::drone_cores`). Scrap, electronics and drone cores can't be bought, so a miner has to look into a wreck or fight a machine now and then. A lost ship costs a rig's owner about half of what a match at the drill pays, a hunter nine tenths, a small operation two matches and a big one three and a half; blueprints and fabricators stay, and the free ship is always there. With the equipment fabricator first, a miner can make rigs from then on (the trader has none); a lost machine whose fabricator isn't built yet can't be had again until it is.
 
 ### 12.2 Rarity
 - Everything a ship can carry (`Thing`) has a `Rarity`: `Common`, `Rare`, `Exotic`, `Legendary`. It follows from the kind of thing; there are no random stats, so the stash goes on counting by kind. *As built* (`Thing::rarity`, `kyper_sim/src/rarity.rs`), by price and by how seldom a hatch holds one: up to 150 CR is common, 200–300 rare (the salvage bow 250), 500–750 exotic (the ion cannon and the scanner bow 500 each), the fusion core (1125) and the warp beacon (1200) legendary; the drone probe and the EMP rocket and mine are rare for less, as they are seldom found. A damaged part has the class of a whole one, and a canister on screen that of its best substances.
@@ -1489,20 +1489,26 @@ Phase 2, with today's items and weapons; modules joined in phase 3 (§11.4).
 ### 12.4 The station
 - **The base station is a real space station** with a 3D model, seen behind the panels of the base station screen, slowly turning in the starlight (*built:* the Outpost below, §7.4). It belongs to the profile and is **never at risk**: it is what lasts.
 - **Blueprints** say *what* a player can make. A new profile knows the common things. The others are learnt for good: by bringing one out for the first time, or from a **data core**, which is decoded at the station into a blueprint of its rarity that the player doesn't know yet (with none left, it can only be sold).
-- **Fabricators** say how *complex* it may be. There are three, for **ship parts**, **weapons** and **equipment** (items and machines), each with levels 1 to 3: common and rare things, exotic ones, legendary ones. Building one and raising its level costs credits and materials.
+- **Fabricators** say how *complex* it may be. There are three, for **ship parts**, **weapons** and **equipment** (items and machines), each with levels 1 to 3: common and rare things, exotic ones, legendary ones. Building one and raising its level costs credits, a material and a substance, and each takes a pair of its own: ship parts **scrap and Brack**, weapons **drone cores and Halcene**, equipment **electronics and a little Morvane**. So what a player goes after decides which one comes first.
 - **Making** takes credits, substances and materials, and is done at once: no timers to wait for.
 - **Materials** (`Thing::Material`): **scrap** and **electronics** from derelicts and wrecks, **drone cores** from destroyed hazards and Guard scouts (these three *built*, §11.3), **Bracene** from a synthesizer (§6.4) for the best things. More kinds tied to places (§11.3) later.
 - **TRADE** buys everything, but sells only common things and what has no recipe. So credits alone no longer buy a vectored engine.
 - **The rules** *as built* (`kyper_profile/src/station.rs`; the screen is the STATION tab, §11.8):
   - **Blueprints** (`Station::knows`): the profile keeps only what was learnt, so it knows a common thing added later by itself. The **mining rig** is known from the start too, though it is rare, as mining is what everybody starts with; it still takes a fabricator. Whatever is brought out teaches, also what was taken in, and a damaged part like a whole one. A data core teaches a random one of its class; with none left it stays.
   - **Recipes** (`source`): each thing is made (`Source::Made`), bought (substances) or neither (`Source::FoundOnly`: warp beacon, relics, data cores, materials, and compact substances, which machines make in a match). TRADE follows from that (`is_for_sale`). What goes into a thing sells for at least what the thing does, so making things to sell earns nothing, and for less than its price. What the loadout takes is never used up.
-  - **Fabricators** are built and raised one level at a time (`fabricator_cost`), at the same cost for each kind. Set against what a match pays on average, 300 to 450 CR (§12.1, on paper): the first is there after about three good ones, for its scrap, all nine levels after some 25. So far the only exotic items to make are the compressing rig and the synthesizer, and there are no legendary items or weapons, so those levels make nothing new yet.
+  - **Fabricators** are built and raised one level at a time (`fabricator_cost`), each kind from its own pair, at about the same worth. Set against what a match pays on average, 300 to 450 CR (§12.1, on paper): the first is there after about three good ones, whichever it is, all nine levels after some 25. Equipment takes only a little Morvane, so more credits from level 2 on. So far the only exotic items to make are the compressing rig and the synthesizer, and there are no legendary items or weapons, so those levels make nothing new yet.
 
-    | | credits | scrap | electronics | drone cores | worth |
-    |---|---:|---:|---:|---:|---:|
-    | build (level 1) | 450 | 15 | 6 | | 615 CR |
-    | level 2 | 500 | 20 | 12 | 3 | 930 CR |
-    | level 3 | 800 | 30 | 20 | 5 | 1500 CR |
+    | | level | credits | material | substance | worth |
+    |---|---|---:|---:|---:|---:|
+    | **ship parts** | 1 (build) | 450 | 15 scrap | 90 Brack | 615 CR |
+    | | 2 | 500 | 30 scrap | 280 Brack | 930 CR |
+    | | 3 | 800 | 50 scrap | 450 Brack | 1500 CR |
+    | **weapons** | 1 (build) | 450 | 2 drone cores | 15 Halcene | 610 CR |
+    | | 2 | 500 | 5 drone cores | 45 Halcene | 930 CR |
+    | | 3 | 800 | 8 drone cores | 75 Halcene | 1500 CR |
+    | **equipment** | 1 (build) | 450 | 6 electronics | 5 Morvane | 600 CR |
+    | | 2 | 600 | 14 electronics | 10 Morvane | 930 CR |
+    | | 3 | 900 | 24 electronics | 20 Morvane | 1500 CR |
 - **The first steps:** own modules can take the place of single parts of the free ship, so the first engine a player gets makes a difference in the next match. *Built* (§11.4, §11.8).
 - **How it grows (later, not part of the first version):** the model shows what the player has built, and gets nicer over time.
   1. *Outpost:* a small core with one dock, bare trusses, a few lamps, patched plates.
@@ -1569,7 +1575,7 @@ Players set up machines in the belt, get more out than a ship could drill, and h
 | it pays no more than one rig | `SubstanceKind::credits` of `Fused`, the machines' recipes (`station.rs`) |
 | nobody hunts | `StartingGearOdds`, `ShipEndConfig::survival_chance`, `GuardStageConfig::data_core` |
 | everybody only salvages | `SalvageConfig`: `wreck_count`, `nothing` |
-| scrap holds up the first fabricator by more than a match | `wreck_materials`, `fabricator_cost` |
+| a material holds up the first fabricator by more than a match | `wreck_materials`, `satellite_materials`, `fabricator_cost` |
 | a lost ship ends the evening | the recipes, before the odds |
 
 ### 12.10 Open

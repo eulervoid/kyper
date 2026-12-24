@@ -5,7 +5,8 @@
 //! `cargo test --workspace what_a_match_pays -- --nocapture` prints the table.
 
 use kyper_profile::{
-    Cost, FabricatorLevel, Source, fabricator_cost, is_for_sale, price, sell_price, source,
+    Cost, FabricatorKind, FabricatorLevel, Source, fabricator_cost, is_for_sale, price, sell_price,
+    source,
 };
 use kyper_sim::ai::{StartingGearOdds, Temperament};
 use kyper_sim::canister::CanisterConfig;
@@ -43,6 +44,8 @@ struct Player {
     fetched_from_berths: f64,
     /// Share of the wrecks and satellites it gets to before the others do.
     derelicts: f64,
+    /// Drone cores taken from the seekers, sentries, grapplers and nests it shoots down on the way.
+    drone_cores: f64,
     /// Rivals destroyed, and Guard squads of the Search stage.
     kills: f64,
     guard_squads: f64,
@@ -65,6 +68,7 @@ const PLAYER: Player = Player {
     fetched_by_hand: 0.7,
     fetched_from_berths: 0.85,
     derelicts: 0.3,
+    drone_cores: 1.0,
     kills: 1.5,
     guard_squads: 0.5,
     left_derelict: 0.75,
@@ -466,9 +470,9 @@ fn a_new_player_gets_somewhere() {
     assert!(is_for_sale(laser) && brack.substances >= price(laser) as f64);
 
     // Three good ones, spent half at the drill and half on a wreck and a satellite, pay for
-    // the first fabricator, two don't.
+    // any of the fabricators as the first one, fewer than two don't.
     let salvage = SalvageConfig::default();
-    let units = |kind: MaterialKind| {
+    let salvaged = |kind: MaterialKind| {
         let of = |table: &MaterialTable| -> f64 {
             let odds = table.odds().into_iter().filter(|(other, _)| *other == kind);
             odds.map(|(_, odds)| {
@@ -478,14 +482,23 @@ fn a_new_player_gets_somewhere() {
         };
         HATCHES_PER_WRECK * of(&salvage.wreck_materials) + of(&salvage.satellite_materials)
     };
-    let cost = fabricator_cost(FabricatorLevel::One);
-    let matches = [MaterialKind::Scrap, MaterialKind::Electronics]
-        .into_iter()
-        .map(|kind| f64::from(cost.materials.units_of(kind)) / units(kind))
-        .chain([cost.credits as f64 / (drilling.substances / 2.0)])
-        .fold(0.0, f64::max);
-    println!("the first fabricator takes {matches:.1} good matches");
-    assert!((2.0..=3.2).contains(&matches), "{matches}");
+    let units = |kind: MaterialKind| match kind {
+        MaterialKind::Scrap | MaterialKind::Electronics => salvaged(kind),
+        MaterialKind::DroneCore => PLAYER.drone_cores,
+    };
+    for kind in FabricatorKind::ALL {
+        let cost = fabricator_cost(kind, FabricatorLevel::One);
+        // Drilling brings the credits and the substance, each kind about as much worth a second.
+        let drilled = cost.credits as f64 + f64::from(cost.substances.credits());
+        let matches = cost
+            .materials
+            .kinds()
+            .map(|(material, needed)| f64::from(needed) / units(material))
+            .chain([drilled / (drilling.substances / 2.0)])
+            .fold(0.0, f64::max);
+        println!("{kind:?} as the first fabricator takes {matches:.1} good matches");
+        assert!((2.0..=3.2).contains(&matches), "{kind:?}: {matches}");
+    }
 
     // Losing the ship with all that was aboard costs less than a match brings in, but for an
     // operation, which costs a few.

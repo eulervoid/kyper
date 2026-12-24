@@ -1,29 +1,37 @@
 //! Drilling (`docs/PLAN.md` §6.2): a ship clamped onto a rock ([`crate::clamp`]) mines it with
 //! its own drill.
 //!
-//! Once the arms grip a rock with crystals left and the hold has room, the bit runs out and
-//! bites in, then drills a unit of crystal into the hold every `unit_ticks`, until the hold is
-//! full or the rock runs dry. Then the bit pulls back and the ship stays clamped on.
+//! Once the arms grip a rock with crystals and the hold has room, the bit runs out and bites
+//! in, then drills units into the hold until it is full. Then the bit pulls back and the ship
+//! stays clamped on.
+//!
+//! How fast it drills goes by the kind of crystal ([`DrillConfig::rate`]); a mining rig
+//! ([`crate::rig`]) is slower by a factor. Together they get no more out of a rock than it
+//! yields ([`CrystalDeposit::richness`]): past that, each gets its share ([`drill_deposits`]).
+//!
 //! Drilling is loud ([`crate::noise`]) and exposes the ship, so it is the moment rivals and
 //! hazards come for it.
 
-use bevy::prelude::*;
+use bevy::{ecs::entity::EntityHashMap, prelude::*};
 use serde::{Deserialize, Serialize};
 
-use crate::crystal::CrystalDeposit;
+use crate::clamp::Clamp;
+use crate::crystal::{CrystalDeposit, CrystalKind, Crystals};
 use crate::hold::{Hold, HoldConfig};
+use crate::rig::{MiningRig, RigConfig};
+use crate::ship::{Ship, ShipInactive};
 use crate::tally::Tally;
+use crate::{SimSet, SimTick, TICK_HZ, is_authoritative};
 
 #[derive(Resource, Reflect, Debug, Clone)]
 #[reflect(Resource)]
 pub struct DrillConfig {
     /// How long (ticks) the bit takes to run out and bite in, before the first unit.
     pub spin_up_ticks: u32,
-    /// A unit goes into the hold every this many ticks, the first this long after the
-    /// spin-up.
-    pub unit_ticks: u32,
-    /// Share of the reserve it uses up that ends up in the hold.
-    pub efficiency: f32,
+    /// Units a second a ship drills out of a rock with crystals of each kind that yields enough.
+    pub common_rate: f32,
+    pub rare_rate: f32,
+    pub exotic_rate: f32,
     /// How long (ticks) the bit takes to pull back.
     pub retract_ticks: u32,
 }
@@ -32,10 +40,38 @@ impl Default for DrillConfig {
     fn default() -> Self {
         Self {
             spin_up_ticks: 64,
-            unit_ticks: 24,
-            efficiency: 0.5,
+            common_rate: 1.25,
+            rare_rate: 0.4,
+            exotic_rate: 0.17,
             retract_ticks: 24,
         }
+    }
+}
+
+impl DrillConfig {
+    /// Units a second a ship drills of `kind`.
+    pub fn rate(&self, kind: CrystalKind) -> f32 {
+        match kind {
+            CrystalKind::Common => self.common_rate,
+            CrystalKind::Rare => self.rare_rate,
+            CrystalKind::Exotic => self.exotic_rate,
+        }
+    }
+}
+
+/// How much of the next unit (0..1) a ship or a mining rig has drilled. Only the authority
+/// drills, so only it keeps this.
+#[derive(Component, Reflect, Debug, Default, Clone, Copy, PartialEq)]
+#[reflect(Component)]
+pub struct UnitProgress(f32);
+
+impl UnitProgress {
+    /// Drills `units` more; returns the whole ones that are out.
+    fn advance(&mut self, units: f32) -> u32 {
+        self.0 += units;
+        let whole = self.0.floor();
+        self.0 -= whole;
+        whole as u32
     }
 }
 
@@ -56,7 +92,7 @@ pub enum Drill {
 /// What a clamped ship does once its bit is back in the nose.
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AfterRetracting {
-    /// The rock ran dry or the hold is full: the pilot decides when to let go.
+    /// The hold is full: the pilot decides when to let go.
     StayClamped,
     /// The pilot pressed the button.
     LetGo,
@@ -73,38 +109,90 @@ impl Drill {
             Drill::Idle | Drill::Retracting { .. } => false,
         }
     }
-
-    /// Whether a drill running since `since_tick` has drilled out another unit at `tick`.
-    pub(crate) fn unit_is_due(since_tick: u64, tick: u64, config: &DrillConfig) -> bool {
-        let drilled_ticks = tick.saturating_sub(since_tick + config.spin_up_ticks as u64);
-        drilled_ticks > 0 && drilled_ticks.is_multiple_of(config.unit_ticks.max(1) as u64)
-    }
 }
 
 pub(crate) fn plugin(app: &mut App) {
     app.register_type::<DrillConfig>()
-        .init_resource::<DrillConfig>();
+        .register_type::<UnitProgress>()
+        .init_resource::<DrillConfig>()
+        .add_systems(
+            FixedUpdate,
+            // Before the clamps run on, so a drill stops in the tick that fills the hold.
+            drill_deposits
+                .in_set(SimSet::Control)
+                .after(crate::clamp::press_clamps)
+                .before(crate::clamp::run_clamps)
+                .run_if(is_authoritative),
+        );
 }
 
-/// Whether a drill has anything to do: crystals left in the rock, and room for them.
+/// Whether a drill has anything to do: crystals in the rock, and room for them.
 pub(crate) fn can_drill(
     deposit: Option<&CrystalDeposit>,
     hold: &Hold,
     hold_config: &HoldConfig,
 ) -> bool {
-    deposit.is_some_and(|deposit| deposit.reserve > 0) && hold.room_for_crystals(hold_config) > 0
+    deposit.is_some() && hold.room_for_crystals(hold_config) > 0
 }
 
-/// Mines a unit of `deposit` into the hold at `efficiency`, if there is one and room for it.
-pub(crate) fn drill_unit(
-    deposit: &mut CrystalDeposit,
-    hold: &mut Hold,
-    tally: &mut Tally,
-    hold_config: &HoldConfig,
-    efficiency: f32,
+/// Ships and rigs that drill a rock share what it yields and put the units they finish into
+/// their hold or store.
+fn drill_deposits(
+    tick: Res<SimTick>,
+    config: Res<DrillConfig>,
+    rig_config: Res<RigConfig>,
+    hold_config: Res<HoldConfig>,
+    deposits: Query<&CrystalDeposit>,
+    mut ships: Query<
+        (&Clamp, &mut Hold, &mut Tally, &mut UnitProgress),
+        (With<Ship>, Without<ShipInactive>),
+    >,
+    mut rigs: Query<(&mut MiningRig, &mut UnitProgress), Without<Ship>>,
 ) {
-    if can_drill(Some(deposit), hold, hold_config) {
-        let unit = deposit.mine_unit(efficiency);
-        tally.drilled.add(hold.add_crystals(unit, hold_config));
+    let ship_drills = |clamp: &Clamp| {
+        clamp
+            .rock()
+            .filter(|_| clamp.drill().bites(tick.0, &config))
+    };
+    let mut total_rates: EntityHashMap<f32> = EntityHashMap::default();
+    let ships_rocks = ships
+        .iter()
+        .filter_map(|(clamp, ..)| Some((ship_drills(clamp)?, 1.0)));
+    let rigs_rocks = rigs
+        .iter()
+        .filter_map(|(rig, _)| Some((rig.rock()?, rig_config.speed)));
+    for (rock, speed) in ships_rocks.chain(rigs_rocks) {
+        if let Ok(deposit) = deposits.get(rock) {
+            *total_rates.entry(rock).or_default() += speed * config.rate(deposit.kind);
+        }
+    }
+
+    // The kind and the units that go to a drill of `speed` on `rock` this tick.
+    let drilled = |rock: Entity, speed: f32| {
+        let deposit = deposits.get(rock).ok()?;
+        let rate = speed * config.rate(deposit.kind);
+        let units = deposit.yield_to(rate, *total_rates.get(&rock)?) / TICK_HZ as f32;
+        Some((deposit.kind, units))
+    };
+    for (clamp, mut hold, mut tally, mut progress) in &mut ships {
+        let Some((kind, units)) = ship_drills(clamp).and_then(|rock| drilled(rock, 1.0)) else {
+            progress.set_if_neq(UnitProgress::default());
+            continue;
+        };
+        let whole = progress.advance(units);
+        if whole > 0 {
+            let crystals = Crystals::of(kind, whole);
+            tally.drilled.add(hold.add_crystals(crystals, &hold_config));
+        }
+    }
+    for (mut rig, mut progress) in &mut rigs {
+        let Some((kind, units)) = rig.rock().and_then(|rock| drilled(rock, rig_config.speed))
+        else {
+            continue;
+        };
+        let whole = progress.advance(units);
+        if whole > 0 {
+            rig.store.add(Crystals::of(kind, whole));
+        }
     }
 }

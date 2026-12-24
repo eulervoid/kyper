@@ -30,7 +30,7 @@ use crate::asteroid::Asteroid;
 use crate::canister::{Canister, CanisterConfig};
 use crate::canister_mount::CanisterMounts;
 use crate::clamp::Clamp;
-use crate::crystal::{CrystalConfig, CrystalDeposit};
+use crate::crystal::CrystalDeposit;
 use crate::decoy::Decoy;
 use crate::drill::DrillConfig;
 use crate::extraction_zone::ExtractionZone;
@@ -79,7 +79,6 @@ pub(crate) struct GoalWorld<'w, 's> {
     hiding: HidingPlaces<'w, 's>,
     routes: RouteMap<'w>,
     inventory_config: Res<'w, InventoryConfig>,
-    crystal_config: Res<'w, CrystalConfig>,
     drill_config: Res<'w, DrillConfig>,
     salvage_config: Res<'w, SalvageConfig>,
     modules: Res<'w, ModuleConfig>,

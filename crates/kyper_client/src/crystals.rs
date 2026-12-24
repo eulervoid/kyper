@@ -1,12 +1,14 @@
 //! Crystals, in rocks and loose, glowing and lighting their surroundings in their kind's
 //! colour (`render::crystal_color`). In a rock they show all over its surface, in cracks and
-//! flecks the rock shader draws ([`RockMaterials`]), and go dark once it is mined dry. Loose
+//! flecks the rock shader draws ([`RockMaterials`]), the more and the brighter the richer it is
+//! ([`RockGlow`]). Loose
 //! crystal pickups are small faceted gems, irregular polygons, extruded and bevelled, which
 //! streak as they speed up (when a ship draws them in).
 
 use avian2d::prelude::LinearVelocity;
 use bevy::{
     asset::RenderAssetUsages,
+    ecs::system::SystemParam,
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
 };
@@ -33,8 +35,10 @@ const STREAK_SECS: f32 = 0.08;
 /// ...and as wide as the gem.
 const STREAK_WIDTH: f32 = 2.0 * PICKUP_GEM_RADIUS;
 /// The light of the crystals in a rock shines from its middle, this far (m) past its surface.
-/// One per rock: every light costs per pixel.
+/// One per rock: every light costs per pixel. A motherlode's reaches much farther, so it is
+/// told from afar.
 const ROCK_LIGHT_REACH: f32 = 5.0;
+const MOTHERLODE_LIGHT_REACH: f32 = 24.0;
 const PICKUP_LIGHT: LightPool = LightPool {
     radius: 1.5,
     brightness: 0.15,
@@ -249,17 +253,85 @@ fn stretch_streaks(
 #[derive(Resource)]
 pub struct RockMaterials {
     bare: Handle<SceneMaterial>,
-    /// By kind ([`kind_index`]).
-    glowing: [Handle<SceneMaterial>; 3],
-    dry: Handle<SceneMaterial>,
+    /// By kind ([`kind_index`]) and glow.
+    glowing: [[Handle<SceneMaterial>; RockGlow::ALL.len()]; 3],
 }
 
-impl RockMaterials {
-    pub fn of(&self, deposit: Option<&CrystalDeposit>) -> &Handle<SceneMaterial> {
+/// How richly a rock glows, by how rich it is. In steps, so rocks share their materials.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RockGlow {
+    /// A fragment that keeps no rig busy.
+    Faint,
+    Poor,
+    Fair,
+    Rich,
+    Motherlode,
+}
+
+impl RockGlow {
+    const ALL: [RockGlow; 5] = [
+        RockGlow::Faint,
+        RockGlow::Poor,
+        RockGlow::Fair,
+        RockGlow::Rich,
+        RockGlow::Motherlode,
+    ];
+
+    /// What a rock that keeps `drills_fed` ships' drills busy looks like.
+    fn of(drills_fed: f32, crystal_config: &CrystalConfig) -> Self {
+        if drills_fed >= crystal_config.motherlode_from {
+            RockGlow::Motherlode
+        } else if drills_fed >= 1.0 {
+            RockGlow::Rich
+        } else if drills_fed >= 0.75 {
+            RockGlow::Fair
+        } else if drills_fed >= 0.4 {
+            RockGlow::Poor
+        } else {
+            RockGlow::Faint
+        }
+    }
+
+    /// How much of the crystals `CrystalLooks` describes shows, and how brightly: 1 for a
+    /// fair rock.
+    fn strength(self) -> f32 {
+        match self {
+            RockGlow::Faint => 0.5,
+            RockGlow::Poor => 0.7,
+            RockGlow::Fair => 1.0,
+            RockGlow::Rich => 1.3,
+            RockGlow::Motherlode => 2.0,
+        }
+    }
+
+    fn light_reach(self) -> f32 {
+        match self {
+            RockGlow::Faint | RockGlow::Poor | RockGlow::Fair | RockGlow::Rich => ROCK_LIGHT_REACH,
+            RockGlow::Motherlode => MOTHERLODE_LIGHT_REACH,
+        }
+    }
+}
+
+/// How richly each rock glows.
+#[derive(SystemParam)]
+pub struct RockGlows<'w> {
+    materials: Res<'w, RockMaterials>,
+    crystal_config: Res<'w, CrystalConfig>,
+    drill_config: Res<'w, DrillConfig>,
+}
+
+impl RockGlows<'_> {
+    fn glow(&self, deposit: &CrystalDeposit) -> RockGlow {
+        RockGlow::of(deposit.drills_fed(&self.drill_config), &self.crystal_config)
+    }
+
+    /// The material of a rock with `deposit`, if it holds any crystals.
+    pub fn material(&self, deposit: Option<&CrystalDeposit>) -> &Handle<SceneMaterial> {
         match deposit {
-            None => &self.bare,
-            Some(deposit) if deposit.reserve == 0 => &self.dry,
-            Some(deposit) => &self.glowing[kind_index(deposit.kind)],
+            None => &self.materials.bare,
+            Some(deposit) => {
+                &self.materials.glowing[kind_index(deposit.kind)][self.glow(deposit) as usize]
+            }
         }
     }
 }
@@ -281,7 +353,14 @@ impl FromWorld for RockMaterials {
                 crystals,
             ))
         };
-        let mut glowing = |kind| rock(RockCrystals::Glowing(crystal_color(kind).to_linear()));
+        let mut glowing = |kind| {
+            RockGlow::ALL.map(|glow| {
+                rock(RockCrystals::Glowing {
+                    color: crystal_color(kind).to_linear(),
+                    strength: glow.strength(),
+                })
+            })
+        };
         Self {
             glowing: [
                 glowing(CrystalKind::Common),
@@ -289,7 +368,6 @@ impl FromWorld for RockMaterials {
                 glowing(CrystalKind::Exotic),
             ],
             bare: rock(RockCrystals::None),
-            dry: rock(RockCrystals::Dry),
         }
     }
 }
@@ -298,12 +376,12 @@ impl FromWorld for RockMaterials {
 #[derive(Component)]
 struct RockLight;
 
-/// Keeps a rock's look and light on its deposit: they go dark once it is mined dry. The light
+/// Keeps a rock's look and light on its deposit: a rock shot at grows poorer. The light
 /// follows the looks (F2) too.
 #[allow(clippy::type_complexity)]
 fn sync_deposits(
     assets: Option<Res<CrystalAssets>>,
-    rock_materials: Res<RockMaterials>,
+    glows: RockGlows,
     looks: Res<CrystalLooks>,
     mut deposits: Query<(
         Entity,
@@ -320,13 +398,18 @@ fn sync_deposits(
         if !(looks.is_changed() || deposit.is_changed() || shape.is_changed()) {
             continue;
         }
-        let wanted = rock_materials.of(Some(&deposit));
+        let wanted = glows.material(Some(&deposit));
         if let Some(mut material) = material
             && material.0 != *wanted
         {
             material.0 = wanted.clone();
         }
-        let light = rock_light(&deposit, &shape, assets.look(deposit.kind), looks.light);
+        let light = rock_light(
+            glows.glow(&deposit),
+            &shape,
+            assets.look(deposit.kind),
+            looks.light,
+        );
         let light_child = children
             .into_iter()
             .flatten()
@@ -346,18 +429,17 @@ fn sync_deposits(
     }
 }
 
-/// The light of a rock with `deposit`, from its middle to past its surface; out once it is
-/// mined dry.
+/// The light of a rock that glows like `glow`, from its middle to past its surface.
 fn rock_light(
-    deposit: &CrystalDeposit,
+    glow: RockGlow,
     shape: &AsteroidShape,
     look: &KindLook,
     brightness: f32,
 ) -> LightPool {
     let rock_radius = (shape.area() / std::f32::consts::PI).sqrt();
     LightPool {
-        radius: rock_radius + ROCK_LIGHT_REACH,
-        brightness: if deposit.reserve > 0 { brightness } else { 0.0 },
+        radius: rock_radius + glow.light_reach(),
+        brightness: brightness * glow.strength(),
         color: look.light,
     }
 }

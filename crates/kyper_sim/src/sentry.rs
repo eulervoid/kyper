@@ -263,10 +263,10 @@ pub(crate) fn place_sentries(
     // The most valuable deposits first; equal ones by position, as a query's order differs
     // between runs (see `SimRng`).
     let mut rich: Vec<_> = asteroids.iter().collect();
-    let worth = |deposit: &CrystalDeposit| deposit.reserve * deposit.kind.credits();
+    let worth = |deposit: &CrystalDeposit| deposit.richness * deposit.kind.credits() as f32;
     rich.sort_by(|(_, a, .., a_deposit), (_, b, .., b_deposit)| {
         worth(b_deposit)
-            .cmp(&worth(a_deposit))
+            .total_cmp(&worth(a_deposit))
             .then(a.x.total_cmp(&b.x))
             .then(a.y.total_cmp(&b.y))
     });

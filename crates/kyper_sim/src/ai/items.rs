@@ -12,8 +12,8 @@ use super::goals::tops_up;
 use super::hiding::{HidingPlaces, Suspicion};
 use super::{AiConfig, AiGoal, AiPilot, OwnRig};
 use crate::concealment::{Optics, Surroundings};
-use crate::crystal::CrystalConfig;
 use crate::decoy::{Decoy, DecoyConfig};
+use crate::drill::DrillConfig;
 use crate::extraction_zone::ExtractionZone;
 use crate::flare::{Flare, FlareConfig};
 use crate::health::{Health, Shield};
@@ -50,7 +50,7 @@ pub(crate) struct ItemWorld<'w, 's> {
     flare_config: Res<'w, FlareConfig>,
     probe_config: Res<'w, ProbeConfig>,
     rig_config: Res<'w, RigConfig>,
-    crystal_config: Res<'w, CrystalConfig>,
+    drill_config: Res<'w, DrillConfig>,
     surroundings: Surroundings<'w, 's>,
     hiding: HidingPlaces<'w, 's>,
     spatial: SpatialQuery<'w, 's>,
@@ -621,8 +621,8 @@ impl Carrier<'_> {
         let drilling_ticks = ticks_to_first_visit(
             &world.config,
             &world.rig_config,
-            &world.crystal_config,
-            deposit?.kind,
+            &world.drill_config,
+            deposit?,
         );
         Some(OwnRig {
             rock,

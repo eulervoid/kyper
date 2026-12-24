@@ -2,8 +2,8 @@
 # requires-python = ">=3.11"
 # dependencies = ["numpy"]
 # ///
-"""Synthesizes the one-shots in assets/sounds/kyper: the warp's, the docking arms' and
-the discoveries'.
+"""Synthesizes the one-shots in assets/sounds/kyper: the warp's, the docking arms',
+the ion cannon's, the scanner bow's and the discoveries'.
 
 Run with `uv run tools/sound/one_shots.py` from the repository's root; needs ffmpeg.
 """
@@ -105,6 +105,45 @@ def gas_hiss() -> np.ndarray:
     return body * np.clip(time / 0.012, 0, 1) * np.exp(-time / 0.24)
 
 
+def ion_shot() -> np.ndarray:
+    """A coil letting go: a hollow tone that drops fast, ringing, with a crackle on top."""
+    time = seconds(0.55)
+    pitch = 170 + 1250 * np.exp(-time / 0.05)
+    # Modulated by a tone of its own pitch's ratio: metallic, unlike the bolts' plain sweep.
+    ring = np.sin(2 * np.pi * np.cumsum(pitch) / RATE + 2.6 * np.exp(-time / 0.14) * sweep(pitch * 1.41))
+    thump = sweep(48 + 90 * np.exp(-time / 0.03)) * np.exp(-time / 0.09)
+    crackle = noise(0.55, 2500, 9000) * np.exp(-time / 0.035)
+    return echoes(ring * np.exp(-time / 0.13) * 0.7 + thump * 0.8 + crackle * 0.35, 0.25, 0.08, 0.2)
+
+
+def engines_slowed() -> np.ndarray:
+    """Engines losing their power: a motor that winds down to a flutter, arcs over it."""
+    time = seconds(1.1)
+    speed = np.exp(-time / 0.42)
+    motor = sum(sweep((45 + 260 * speed) * harmonic) / harmonic for harmonic in (1, 2, 3, 5))
+    flutter = 0.65 + 0.35 * sweep(9 + 22 * speed)
+    arcs = noise(1.1, 1800, 7000) * (sweep(17 + 40 * speed) > 0.72) * np.exp(-time / 0.3)
+    return (motor * 0.4 * flutter + arcs * 0.5) * np.exp(-time / 0.5) * np.clip(time / 0.006, 0, 1)
+
+
+def blips(pitches: list[float]) -> np.ndarray:
+    """Short, dry beeps of an instrument, one after the other."""
+    time = seconds(0.09)
+    envelope = np.clip(time / 0.004, 0, 1) * np.clip((0.09 - time) / 0.03, 0, 1)
+    beeps = [(sweep(np.full_like(time, pitch)) + 0.25 * sweep(np.full_like(time, pitch * 3))) * envelope for pitch in pitches]
+    return echoes(mix(0.12 * len(pitches), [(index * 0.11, 1.0, beep) for index, beep in enumerate(beeps)]), 0.15, 0.05, 0.12)
+
+
+def scan_finished() -> np.ndarray:
+    """Two blips up."""
+    return blips([988, 1480])
+
+
+def cargo_scanned() -> np.ndarray:
+    """A warning: down, twice."""
+    return blips([1245, 880, 1245, 880])
+
+
 def bell(pitch: float, length: float, decay: float) -> np.ndarray:
     """A struck glass bar: a pure tone whose higher, inharmonic partials die out first."""
     time = seconds(length)
@@ -197,5 +236,10 @@ for make in (
     discovery_rare,
     discovery_exotic,
     discovery_legendary,
+    # New ones at the end: they share `random`, so the ones above stay as they are.
+    ion_shot,
+    engines_slowed,
+    scan_finished,
+    cargo_scanned,
 ):
     save(make.__name__, make())

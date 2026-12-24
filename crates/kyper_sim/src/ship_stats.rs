@@ -142,6 +142,8 @@ pub fn nozzle_swing(off_axis: f32, thrust: f32) -> f32 {
 pub struct ModuleConfig {
     pub basic_bow: ModuleSpec,
     pub ram_bow: ModuleSpec,
+    pub scanner_bow: ModuleSpec,
+    pub salvage_bow: ModuleSpec,
     pub basic_core: ModuleSpec,
     pub large_core: ModuleSpec,
     pub fusion_core: ModuleSpec,
@@ -181,6 +183,18 @@ impl Default for ModuleConfig {
                 nose: 0.7,
                 reverse_thrust: 2500.0,
                 ..ModuleSpec::structure(Vec2::new(1.2, 0.9), 230.0, Durability::Main { ship: 14.0 })
+            },
+            // A dish and its instruments: a little heavier than the basic bow, no stronger.
+            scanner_bow: ModuleSpec {
+                nose: 0.5,
+                reverse_thrust: 2500.0,
+                ..ModuleSpec::structure(Vec2::new(1.1, 0.9), 130.0, Durability::Main { ship: 8.0 })
+            },
+            // Cutters and their hydraulics: heavy, but not as heavy as armour.
+            salvage_bow: ModuleSpec {
+                nose: 0.75,
+                reverse_thrust: 2500.0,
+                ..ModuleSpec::structure(Vec2::new(1.1, 0.9), 160.0, Durability::Main { ship: 8.0 })
             },
             basic_core: ModuleSpec {
                 gyro_torque: 25_000.0,
@@ -306,6 +320,8 @@ impl ModuleConfig {
         match module {
             Module::Bow(Bow::Basic) => &self.basic_bow,
             Module::Bow(Bow::Ram) => &self.ram_bow,
+            Module::Bow(Bow::Scanner) => &self.scanner_bow,
+            Module::Bow(Bow::Salvage) => &self.salvage_bow,
             Module::Core(Core::Basic) => &self.basic_core,
             Module::Core(Core::Large) => &self.large_core,
             Module::Core(Core::Fusion) => &self.fusion_core,
@@ -467,6 +483,21 @@ impl ShipOutput {
         }
         self.turn_torque += other.turn_torque * share;
         self.hold_capacity_grams += (other.hold_capacity_grams as f32 * share).round() as u32;
+    }
+
+    /// The same with its engines and jets pushing with `share` of their thrust. It turns as
+    /// before: that is mostly the gyros' work.
+    pub fn with_thrust_scaled(self, share: f32) -> Self {
+        let scaled = |thrust: DirectionalThrust| DirectionalThrust {
+            force: thrust.force * share,
+            torque: thrust.torque * share,
+        };
+        Self {
+            forward: scaled(self.forward),
+            reverse: scaled(self.reverse),
+            strafe: scaled(self.strafe),
+            ..self
+        }
     }
 
     /// Whether a ship that gives `whole` undamaged still pushes sideways well enough to steer

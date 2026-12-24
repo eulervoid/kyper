@@ -24,6 +24,7 @@ use crate::fitting::Module;
 use crate::geometry::convex_distance;
 use crate::health::{Damage, Health, HitArea};
 use crate::hold::{Hold, HoldConfig};
+use crate::ionization::{Ionization, IonizationConfig};
 use crate::loadout::Gear;
 use crate::pickup::{Pickup, PickupConfig, spawn_pickup};
 use crate::rng::SimRng;
@@ -194,7 +195,7 @@ impl ShipHit {
         let to_ship = rotation.inverse();
         Self {
             ship: hit.target,
-            amount: hit.amount,
+            amount: hit.past_shield(),
             point: to_ship * (hit.point - position.0),
             direction: to_ship * hit.direction,
             area: match hit.area {
@@ -371,16 +372,19 @@ pub(crate) fn plugin(app: &mut App) {
         );
 }
 
-/// A ship gives what its parts can in the condition they are in, and its hold takes as much.
+/// A ship gives what its parts can in the condition they are in, its engines less while an ion
+/// shot slows them, and its hold takes as much.
 /// Set every tick, so a rollback that restores the conditions restores the output with them.
 pub(crate) fn follow_part_conditions(
     config: Res<ModuleConfig>,
     hold_config: Res<HoldConfig>,
+    ionization_config: Res<IonizationConfig>,
     mut ships: Query<
         (
             Entity,
             &ShipStats,
             &PartConditions,
+            &Ionization,
             &mut ShipOutput,
             &mut Hold,
         ),
@@ -388,8 +392,13 @@ pub(crate) fn follow_part_conditions(
     >,
     mut spilled: MessageWriter<HoldSpilled>,
 ) {
-    for (ship, stats, conditions, mut output, mut hold) in &mut ships {
-        output.set_if_neq(stats.output(conditions, &config));
+    for (ship, stats, conditions, ionization, mut output, mut hold) in &mut ships {
+        let thrust_share = ionization.thrust_share(&ionization_config);
+        output.set_if_neq(
+            stats
+                .output(conditions, &config)
+                .with_thrust_scaled(thrust_share),
+        );
         let capacity = output.hold_capacity_grams;
         let shrank = capacity < hold.capacity_grams();
         if capacity != hold.capacity_grams() {

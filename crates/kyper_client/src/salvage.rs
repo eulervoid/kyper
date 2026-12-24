@@ -25,9 +25,9 @@ use crate::models::{Model, Models};
 use crate::prompt::{PromptText, prompt};
 use crate::render::{
     BEAM_Z, CANNON_COLOR, CHARGE_CANNON_COLOR, CRYSTAL_COLOR, DECOY_COLOR, DROPPED_MINE_COLOR,
-    EMP_COLOR, FLARE_COLOR, GRENADE_LAUNCHER_COLOR, LocalSight, MINING_LASER_COLOR,
-    MINING_RIG_COLOR, MODULE_COLOR, PROBE_COLOR, REPAIR_KIT_COLOR, ROCKET_COLOR,
-    SHIELD_CHARGE_COLOR, SMOKE_COLOR, WARP_BEACON_COLOR, glow_disc,
+    EMP_COLOR, FLARE_COLOR, GRENADE_LAUNCHER_COLOR, ION_CANNON_COLOR, LocalSight,
+    MINING_LASER_COLOR, MINING_RIG_COLOR, MODULE_COLOR, PROBE_COLOR, REPAIR_KIT_COLOR,
+    ROCKET_COLOR, SHIELD_CHARGE_COLOR, SMOKE_COLOR, WARP_BEACON_COLOR, glow_disc,
 };
 use crate::roster::InputDevice;
 use crate::ship_model::{ShipFinish, ShipModelAssets, insert_ship_model};
@@ -92,6 +92,7 @@ struct SalvageAssets {
     cannon: Handle<SceneMaterial>,
     charge_cannon: Handle<SceneMaterial>,
     grenade_launcher: Handle<SceneMaterial>,
+    ion_cannon: Handle<SceneMaterial>,
     module: Handle<SceneMaterial>,
     valuables: [(Valuable, Handle<SceneMaterial>); Valuable::ALL.len()],
     materials: [(MaterialKind, Handle<SceneMaterial>); MaterialKind::BY_WORTH.len()],
@@ -148,6 +149,7 @@ impl FromWorld for SalvageAssets {
             cannon: glowing(CANNON_COLOR, 3.0),
             charge_cannon: glowing(CHARGE_CANNON_COLOR, 3.0),
             grenade_launcher: glowing(GRENADE_LAUNCHER_COLOR, 3.0),
+            ion_cannon: glowing(ION_CANNON_COLOR, 3.0),
             module: glowing(MODULE_COLOR, 3.0),
             valuables: Valuable::ALL.map(|kind| {
                 let class = Thing::Valuable(kind).rarity();
@@ -257,6 +259,7 @@ fn blink_search_lamps(
 /// How far (`0..=1`) a ship is with the hatch it searches; `None` if it searches none.
 pub(crate) fn search_progress(
     salvage: &Salvage,
+    fitting: &Fitting,
     tick: SimTick,
     config: &SalvageConfig,
     derelicts: &Query<&Derelict>,
@@ -268,7 +271,9 @@ pub(crate) fn search_progress(
         return None;
     };
     let derelict = derelicts.get(body).ok()?;
-    let total = config.salvage_ticks(&derelict.kind).max(1) as f32;
+    let total = config
+        .salvage_ticks(&derelict.kind, fitting.spine().bow)
+        .max(1) as f32;
     Some((1.0 - done_tick.saturating_sub(tick.0) as f32 / total).clamp(0.0, 1.0))
 }
 
@@ -277,16 +282,16 @@ pub(crate) fn search_progress(
 fn draw_search_rings(
     tick: Res<SimTick>,
     config: Res<SalvageConfig>,
-    ships: Query<&Salvage, With<LocalShip>>,
+    ships: Query<(&Salvage, &Fitting), With<LocalShip>>,
     derelicts: Query<&Derelict>,
     lamps: Query<(&ChildOf, &GlobalTransform), With<SearchLamp>>,
     mut gizmos: Gizmos,
 ) {
-    for salvage in &ships {
+    for (salvage, fitting) in &ships {
         let Some((body, _)) = salvage.hatch() else {
             continue;
         };
-        let Some(progress) = search_progress(salvage, *tick, &config, &derelicts) else {
+        let Some(progress) = search_progress(salvage, fitting, *tick, &config, &derelicts) else {
             continue;
         };
         let Some(center) = lamps
@@ -536,6 +541,7 @@ fn watch_salvage(
                     Pickup::Weapon(WeaponKind::Cannon) => &assets.cannon,
                     Pickup::Weapon(WeaponKind::ChargeCannon) => &assets.charge_cannon,
                     Pickup::Weapon(WeaponKind::GrenadeLauncher) => &assets.grenade_launcher,
+                    Pickup::Weapon(WeaponKind::IonCannon) => &assets.ion_cannon,
                     Pickup::Module(_) | Pickup::DamagedPart(_) => &assets.module,
                     Pickup::Valuable(kind) => {
                         match assets.valuables.iter().find(|(own, _)| *own == kind) {

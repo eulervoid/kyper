@@ -8,6 +8,7 @@ use super::{GoalWorld, Situation, outmatched};
 use crate::ai::combat::medium_distance;
 use crate::ai::{AiGoal, AmbushApproach};
 use crate::drill::Drill;
+use crate::weapon::HitSurface;
 
 /// Stalk the most promising rival in sight, until the pilot is close enough to strike
 /// ([`super::engage`] takes over), thinks it is noticed, or has waited long enough.
@@ -88,7 +89,11 @@ pub(super) fn ambush(situation: &Situation, world: &GoalWorld, spare_secs: f32) 
 /// How close (m) it gets before it opens fire: where most shots land, but outside of where a
 /// ship in the dark is seen.
 fn strike_range(situation: &Situation, world: &GoalWorld) -> f32 {
-    medium_distance(situation.weapon, &world.weapon_configs, &world.config)
+    medium_distance(
+        situation.arsenal.against(HitSurface::Shield),
+        &world.weapon_configs,
+        &world.config,
+    )
 }
 
 /// Whether beating the ship at `position` promises more than its gear, by what anyone sees: it

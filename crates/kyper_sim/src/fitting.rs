@@ -56,10 +56,15 @@ pub enum Bow {
     Basic,
     /// Reinforced for ramming: heavier, takes less from what it hits and deals more.
     Ram,
+    /// Finds out what the ship the turret is on carries ([`crate::scan`]).
+    Scanner,
+    /// Opens the hatches of derelicts twice as fast
+    /// ([`SalvageConfig::salvage_ticks`](crate::salvage::SalvageConfig::salvage_ticks)).
+    Salvage,
 }
 
 impl Bow {
-    pub const ALL: [Bow; 2] = [Bow::Basic, Bow::Ram];
+    pub const ALL: [Bow; 4] = [Bow::Basic, Bow::Ram, Bow::Scanner, Bow::Salvage];
 }
 
 /// Manoeuvring jets, a pair on the flanks of the bow or the stern: they push the ship
@@ -165,9 +170,11 @@ pub enum Module {
 }
 
 impl Module {
-    pub const ALL: [Module; 15] = [
+    pub const ALL: [Module; 17] = [
         Module::Bow(Bow::Basic),
         Module::Bow(Bow::Ram),
+        Module::Bow(Bow::Scanner),
+        Module::Bow(Bow::Salvage),
         Module::Core(Core::Basic),
         Module::Core(Core::Large),
         Module::Core(Core::Fusion),

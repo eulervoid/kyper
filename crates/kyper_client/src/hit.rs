@@ -44,6 +44,8 @@ const MOTION_PROPERTY: &str = "motion";
 const SPARK_RING_BURSTS: u32 = 3;
 /// How much more a fully charged shot throws than a bolt.
 const FULL_CHARGE_STRENGTH: f32 = 2.5;
+/// The same of an ion shot.
+const ION_STRENGTH: f32 = 1.8;
 /// A nearly empty shield throws this many more spark bursts than a full one, this much
 /// further: a weak shield splashes.
 const WEAK_SHIELD_EXTRA_SPARKS: f32 = 3.0;
@@ -199,7 +201,7 @@ impl UnseenBoltDamage {
             HitSurface::Hull | HitSurface::Rock => DamageLayer::Body,
         };
         match shot.kind {
-            ProjectileKind::Bolt | ProjectileKind::Charged { .. } => {
+            ProjectileKind::Bolt | ProjectileKind::Charged { .. } | ProjectileKind::Ion => {
                 self.0.insert((shot.target, layer), now);
             }
             ProjectileKind::Shell | ProjectileKind::Rocket | ProjectileKind::EmpRocket => {}
@@ -350,6 +352,7 @@ fn show_landed_shots(
         let strength = match hit.kind {
             ProjectileKind::Bolt => 1.0,
             ProjectileKind::Charged { charge } => 1.0 + (FULL_CHARGE_STRENGTH - 1.0) * charge,
+            ProjectileKind::Ion => ION_STRENGTH,
             // Its explosion is the big show.
             ProjectileKind::Shell | ProjectileKind::Rocket | ProjectileKind::EmpRocket => 1.0,
         };

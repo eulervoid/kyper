@@ -14,7 +14,7 @@ use avian2d::prelude::*;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::health::{Damage, Health, HitArea};
+use crate::health::{Damage, DamageKind, Health, HitArea};
 use crate::light::{Exposure, Observable, blocked_by_cross_section};
 use crate::match_loop::MatchState;
 use crate::pickup::Pickup;
@@ -188,6 +188,7 @@ pub(crate) fn apply_blasts(
                 damage.write(Damage {
                     target,
                     amount: blast.damage * falloff,
+                    kind: DamageKind::Force,
                     point: nearest,
                     direction,
                     area: HitArea::Blast {

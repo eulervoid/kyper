@@ -10,7 +10,7 @@ use kyper_sim::guards::{GuardArrival, GuardProbe, GuardShip};
 use kyper_sim::rig::MiningRig;
 use kyper_sim::salvage::HatchContents;
 
-use crate::contacts::ServerContacts;
+use crate::contacts::{KnowledgeOwner, ServerContacts};
 use crate::finds::ServerFinds;
 use kyper_sim::transport::{Course, Transport, TransportState, WarpOut};
 use kyper_sim::{
@@ -348,6 +348,8 @@ impl Plugin for ProtocolPlugin {
         app.component::<HullTurn>().replicate().predict();
         // Set by the server's EMPs; counted down on every side.
         app.component::<ShipControls>().replicate().predict();
+        // A predicted ion shot slows its target on every side at once.
+        app.component::<Ionization>().replicate().predict();
         app.component::<PreviousShipInput>().replicate().predict();
         app.component::<TractorBeam>()
             .replicate()
@@ -372,6 +374,12 @@ impl Plugin for ProtocolPlugin {
         app.component::<ServerContacts>().replicate();
         // What its prospectors found, likewise (`finds`).
         app.component::<ServerFinds>().replicate();
+        // What a scan found out and that a ship was scanned, to that ship's player only. An AI
+        // ship has none, so its scans stay on the server.
+        app.component::<CargoScan>()
+            .replicate_filtered::<With<KnowledgeOwner>>();
+        app.component::<LastScanned>()
+            .replicate_filtered::<With<KnowledgeOwner>>();
         // A rock's crystals, which change only as it is shot at. A `HiddenVein` is never sent.
         app.component::<CrystalDeposit>().replicate().predict();
         app.component::<Hold>().replicate().predict();
@@ -819,7 +827,7 @@ mod tests {
     #[test]
     fn only_a_perceived_drone_destroyed_breaks_up_on_the_client() {
         use kyper_sim::grappler::grappler_bundle;
-        use kyper_sim::health::{Damage, HitArea};
+        use kyper_sim::health::{Damage, DamageKind, HitArea};
 
         fn breakups(client: &mut World) -> Vec<(Breakable, Vec2)> {
             client
@@ -836,6 +844,7 @@ mod tests {
                 direction: Vec2::X,
                 area: HitArea::Point,
                 source: None,
+                kind: DamageKind::Force,
             });
         }
 
@@ -1303,6 +1312,7 @@ mod tests {
             direction: Vec2::X,
             area: kyper_sim::health::HitArea::Point,
             source: None,
+            kind: kyper_sim::health::DamageKind::Force,
         });
         update_until(&mut server, &mut client, "the alarm", |_, client| {
             !client.resource::<Heard>().0.is_empty()

@@ -175,8 +175,7 @@ fn on_new_link(trigger: On<Add<LinkOf>>, mut commands: Commands) {
 
 /// What makes `ship` the ship of the connected client `client` (its link entity on the
 /// server): the client predicts it with its own inputs, the others from rebroadcast ones.
-/// The client is sent the ship's contacts ([`ServerContacts`]) and what its prospectors found
-/// ([`ServerFinds`]), which the others aren't.
+/// The client is sent what only this ship knows ([`KnowledgeOwner`]), which the others aren't.
 /// If the client leaves, the ship becomes a derelict ([`abandon_player_ships`]).
 pub fn player_ship(client: Entity, peer: PeerId) -> impl Bundle {
     (

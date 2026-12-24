@@ -42,13 +42,19 @@ impl Default for StartingGearOdds {
                 (0.20, WeaponKind::MiningLaser),
                 (0.18, WeaponKind::ChargeCannon),
                 (0.12, WeaponKind::GrenadeLauncher),
+                (0.03, WeaponKind::IonCannon),
             ],
             shapes: vec![
                 (0.6, StockFitting::Medium),
                 (0.2, StockFitting::Light),
                 (0.2, StockFitting::Heavy),
             ],
-            bows: vec![(0.85, Bow::Basic), (0.15, Bow::Ram)],
+            bows: vec![
+                (0.85, Bow::Basic),
+                (0.15, Bow::Ram),
+                (0.02, Bow::Scanner),
+                (0.03, Bow::Salvage),
+            ],
             jets: vec![
                 (0.8, Jets::Basic),
                 (0.15, Jets::Strong),
@@ -87,6 +93,7 @@ impl StartingGearOdds {
             // Quick to a spill, and away from it.
             Temperament::Scavenger => {
                 favour(&mut odds.shapes, StockFitting::Light, 2.0);
+                favour(&mut odds.bows, Bow::Salvage, 4.0);
                 favour(&mut odds.jets, Jets::Strong, 2.0);
                 favour(&mut odds.stern_engines, Engine::Vectored, 2.0);
             }
@@ -95,7 +102,10 @@ impl StartingGearOdds {
                 favour(&mut odds.weapons, WeaponKind::MiningLaser, 0.25);
                 favour(&mut odds.weapons, WeaponKind::ChargeCannon, 4.0);
                 favour(&mut odds.weapons, WeaponKind::GrenadeLauncher, 4.0);
+                favour(&mut odds.weapons, WeaponKind::IonCannon, 8.0);
                 favour(&mut odds.bows, Bow::Ram, 3.0);
+                favour(&mut odds.bows, Bow::Scanner, 6.0);
+                favour(&mut odds.bows, Bow::Salvage, 4.0);
                 favour(&mut odds.jets, Jets::Strong, 2.0);
             }
             // One good shot out of the dark, from a small ship.
@@ -165,7 +175,8 @@ pub(crate) fn gear_grade(spine: &Spine) -> u32 {
 
 fn module_grade(module: Module) -> u32 {
     match module {
-        Module::Bow(Bow::Basic)
+        // The scanner and salvage bows are tools: they don't fight any better.
+        Module::Bow(Bow::Basic | Bow::Scanner | Bow::Salvage)
         | Module::Core(Core::Basic)
         | Module::Jets(Jets::Basic)
         | Module::Engine(Engine::Small | Engine::Large)
@@ -215,7 +226,7 @@ mod tests {
         let better_gun = |weapon, _: &Fitting| {
             matches!(
                 weapon,
-                WeaponKind::ChargeCannon | WeaponKind::GrenadeLauncher
+                WeaponKind::ChargeCannon | WeaponKind::GrenadeLauncher | WeaponKind::IonCannon
             )
         };
         let laser = |weapon, _: &Fitting| weapon == WeaponKind::MiningLaser;

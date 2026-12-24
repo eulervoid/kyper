@@ -33,6 +33,7 @@ fn worth(thing: Thing) -> Option<u32> {
         Thing::Weapon(WeaponKind::MiningLaser) => Some(150),
         Thing::Weapon(WeaponKind::GrenadeLauncher) => Some(225),
         Thing::Weapon(WeaponKind::ChargeCannon) => Some(300),
+        Thing::Weapon(WeaponKind::IonCannon) => Some(500),
         Thing::Crystal(kind) => Some(kind.credits()),
         Thing::Material(kind) => Some(kind.credits()),
         Thing::Module(_) | Thing::DamagedPart(_) | Thing::Valuable(_) => None,

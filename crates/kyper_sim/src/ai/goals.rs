@@ -220,8 +220,8 @@ struct Situation<'a> {
     /// Fights like a [`StationaryFighter`].
     stationary: bool,
     sense: LootSense<'a>,
-    /// The weapon it fights with ([`combat_weapon`]).
-    weapon: WeaponKind,
+    /// The weapons it fights with.
+    arsenal: Arsenal,
     /// How full its hold is (0..1), a mining rig aboard left out.
     fill: f32,
     /// How full (0..1) it has to be for it to leave.
@@ -360,7 +360,7 @@ pub(crate) fn choose_goals(
             *world.tick,
             config.sentry_memory_ticks,
         );
-        let weapon = combat_weapon(weapons, hold, &world.weapon_configs);
+        let arsenal = Arsenal::of(weapons, hold, &world.weapon_configs);
         pilot.rig = pilot
             .rig
             .and_then(|rig| rigs::look_after(name, rig, here, sight, survey, &world));
@@ -429,7 +429,7 @@ pub(crate) fn choose_goals(
                 inventory_config: &world.inventory_config,
                 gear_worth: config.gear_worth,
             },
-            weapon,
+            arsenal,
             fill: fill_without_rig(hold, &world.hold_config),
             evacuate_fill: config.evacuate_fill * leanings.evacuate_fill,
             crystal_room: hold.room_for_crystals(&world.hold_config),
@@ -437,7 +437,7 @@ pub(crate) fn choose_goals(
             clamp,
             salvage,
             enemies,
-            enemy: target_enemy(here, sight, weapon, leanings, &world),
+            enemy: target_enemy(here, sight, arsenal, leanings, &world),
             rig: pilot.rig,
             given_up: &pilot.given_up,
             fled_rival: pilot.fled_rival,
@@ -570,7 +570,7 @@ fn known_enemies(sight: &Sight, world: &GoalWorld) -> Vec<Vec2> {
 fn target_enemy(
     here: Vec2,
     sight: &Sight,
-    weapon: WeaponKind,
+    arsenal: Arsenal,
     leanings: &Leanings,
     world: &GoalWorld,
 ) -> Option<Entity> {
@@ -590,7 +590,7 @@ fn target_enemy(
             }
             let break_secs = time_to_break(
                 &world.weapon_configs,
-                weapon,
+                arsenal,
                 enemy_shield.charge,
                 enemy_health.current,
             );
@@ -931,7 +931,7 @@ fn outmatched(situation: &Situation, world: &GoalWorld, enemy: Entity, margin: f
         .map(|(_, _, enemy_shield, enemy_health, _)| {
             time_to_break(
                 &world.weapon_configs,
-                situation.weapon,
+                situation.arsenal,
                 enemy_shield.charge,
                 enemy_health.current,
             )
@@ -961,9 +961,7 @@ fn survive_secs(situation: &Situation, world: &GoalWorld, enemies: &[EnemyShip])
         enemies
             .iter()
             .map(|(_, enemy_weapons, .., guard)| {
-                world
-                    .weapon_configs
-                    .sustained_damage_rate(enemy_weapons.fitted(), surface)
+                threat_rate(&world.weapon_configs, enemy_weapons.fitted(), surface)
                     * firepower(*guard)
             })
             .sum::<f32>()
@@ -1150,30 +1148,98 @@ fn wander(situation: &Situation, world: &GoalWorld, rng: &mut SimRng) -> AiGoal 
     AiGoal::Wander { point }
 }
 
-/// The weapon a pilot fights with: of the fitted one and its spares, the one that wears a
-/// shield down fastest (the fitted one on a tie).
-pub(super) fn combat_weapon(weapons: &Weapons, hold: &Hold, configs: &WeaponConfigs) -> WeaponKind {
-    let rate = |kind| configs.sustained_damage_rate(kind, HitSurface::Shield);
-    hold.weapons()
-        .iter()
-        .fold(weapons.fitted(), |best, &spare| {
-            if rate(spare) > rate(best) {
-                spare
-            } else {
-                best
-            }
-        })
+/// The weapons a pilot fights with, of the fitted one and its spares. Mostly one for both: the
+/// one that wears a shield down fastest. An ion cannon does nothing past a shield, so with one
+/// the pilot changes to the best of the others for that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Arsenal {
+    against_shield: WeaponKind,
+    against_hull: WeaponKind,
 }
 
-/// How long (s) `weapon` takes to break `shield` and then `hull` at its sustained rate.
-pub(crate) fn time_to_break(
-    configs: &WeaponConfigs,
-    weapon: WeaponKind,
-    shield: f32,
-    hull: f32,
-) -> f32 {
-    let rate = |surface| configs.sustained_damage_rate(weapon, surface).max(1e-3);
-    shield.max(0.0) / rate(HitSurface::Shield) + hull.max(0.0) / rate(HitSurface::Hull)
+impl Arsenal {
+    pub(super) fn of(weapons: &Weapons, hold: &Hold, configs: &WeaponConfigs) -> Self {
+        let rate = |kind| configs.sustained_damage_rate(kind, HitSurface::Shield);
+        // The fitted one on a tie.
+        let best = |kinds: &mut dyn Iterator<Item = WeaponKind>| {
+            kinds.reduce(
+                |best, kind| {
+                    if rate(kind) > rate(best) { kind } else { best }
+                },
+            )
+        };
+        let aboard = || std::iter::once(weapons.fitted()).chain(hold.weapons().iter().copied());
+        let against_shield = best(&mut aboard()).unwrap_or(weapons.fitted());
+        let against_hull = match against_shield {
+            WeaponKind::IonCannon => {
+                best(&mut aboard().filter(|&kind| hurts_hulls(kind))).unwrap_or(against_shield)
+            }
+            WeaponKind::MiningLaser
+            | WeaponKind::Cannon
+            | WeaponKind::ChargeCannon
+            | WeaponKind::GrenadeLauncher => against_shield,
+        };
+        Self {
+            against_shield,
+            against_hull,
+        }
+    }
+
+    fn against(self, surface: HitSurface) -> WeaponKind {
+        match surface {
+            HitSurface::Shield => self.against_shield,
+            HitSurface::Hull | HitSurface::Rock => self.against_hull,
+        }
+    }
+
+    /// The weapon to fight something with that has `shield` charge left, with `fitted` in
+    /// hand. It changes to the one for shields only if that breaks this one no sooner than
+    /// the swap (`equip_secs`) takes: otherwise the shield is as good as down.
+    pub(super) fn choose(
+        self,
+        shield: f32,
+        fitted: WeaponKind,
+        equip_secs: f32,
+        configs: &WeaponConfigs,
+    ) -> WeaponKind {
+        let worth_a_swap =
+            equip_secs * configs.sustained_damage_rate(self.against_shield, HitSurface::Shield);
+        if shield > 0.0 && (fitted == self.against_shield || shield > worth_a_swap) {
+            self.against_shield
+        } else {
+            self.against_hull
+        }
+    }
+}
+
+/// Whether a `kind` is of any use against what has no shield.
+fn hurts_hulls(kind: WeaponKind) -> bool {
+    match kind {
+        WeaponKind::MiningLaser
+        | WeaponKind::Cannon
+        | WeaponKind::ChargeCannon
+        | WeaponKind::GrenadeLauncher => true,
+        WeaponKind::IonCannon => false,
+    }
+}
+
+/// What damage per second to expect on a `surface` from an enemy with `weapon` fitted. One with
+/// an ion cannon has something else aboard for hulls, a cannon at the least.
+fn threat_rate(configs: &WeaponConfigs, weapon: WeaponKind, surface: HitSurface) -> f32 {
+    let hurts = match surface {
+        HitSurface::Shield => true,
+        HitSurface::Hull | HitSurface::Rock => hurts_hulls(weapon),
+    };
+    let weapon = if hurts { weapon } else { WeaponKind::Cannon };
+    configs.sustained_damage_rate(weapon, surface)
+}
+
+/// How long (s) a pilot with `arsenal` takes to break `shield` and then `hull` at its
+/// sustained rates.
+fn time_to_break(configs: &WeaponConfigs, arsenal: Arsenal, shield: f32, hull: f32) -> f32 {
+    let rate = |weapon, surface| configs.sustained_damage_rate(weapon, surface).max(1e-3);
+    shield.max(0.0) / rate(arsenal.against_shield, HitSurface::Shield)
+        + hull.max(0.0) / rate(arsenal.against_hull, HitSurface::Hull)
 }
 
 /// Where a pilot at `here` hides from an enemy at `threat`: the nearest spot out of its

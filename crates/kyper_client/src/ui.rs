@@ -858,6 +858,7 @@ pub fn weapon_name(kind: WeaponKind) -> &'static str {
         WeaponKind::Cannon => "CANNON",
         WeaponKind::ChargeCannon => "CHARGE CANNON",
         WeaponKind::GrenadeLauncher => "GRENADE LAUNCHER",
+        WeaponKind::IonCannon => "ION CANNON",
     }
 }
 
@@ -866,6 +867,8 @@ pub fn module_name(module: Module) -> &'static str {
     match module {
         Module::Bow(Bow::Basic) => "BASIC BOW",
         Module::Bow(Bow::Ram) => "RAM BOW",
+        Module::Bow(Bow::Scanner) => "SCANNER BOW",
+        Module::Bow(Bow::Salvage) => "SALVAGE BOW",
         Module::Core(Core::Basic) => "BASIC CORE",
         Module::Core(Core::Large) => "LARGE CORE",
         Module::Core(Core::Fusion) => "FUSION CORE",

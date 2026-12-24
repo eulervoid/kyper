@@ -62,6 +62,8 @@ pub const CANNON_COLOR: Color = Color::srgb(1.0, 0.8, 0.4);
 pub const CHARGE_CANNON_COLOR: Color = Color::srgb(0.8, 0.55, 1.0);
 /// Hazard yellow-green: the grenade launcher, its pickup and its shells.
 pub const GRENADE_LAUNCHER_COLOR: Color = Color::srgb(0.8, 1.0, 0.3);
+/// Pale electric blue: the ion cannon, its pickup and its shots, and the engines they slow.
+pub const ION_CANNON_COLOR: Color = Color::srgb(0.5, 0.68, 1.0);
 /// Pale steel: a module found as gear, its pickup and its mote on the salvage beam.
 pub const MODULE_COLOR: Color = Color::srgb(0.85, 0.9, 1.0);
 pub const SCRAP_COLOR: Color = Color::srgb(0.85, 0.62, 0.45);
@@ -848,7 +850,8 @@ fn apply_sight(
     }
 }
 
-/// Bolts are yellow; a charge cannon's shot is violet, and bigger the more it charged.
+/// Bolts are yellow; a charge cannon's shot is violet, and bigger the more it charged; an ion
+/// cannon's is a pale blue ball.
 #[derive(Resource)]
 struct ProjectileAssets {
     mesh: Handle<Mesh>,
@@ -856,6 +859,8 @@ struct ProjectileAssets {
     charged: Handle<SceneMaterial>,
     shell_mesh: Handle<Mesh>,
     shell: Handle<SceneMaterial>,
+    ion_mesh: Handle<Mesh>,
+    ion: Handle<SceneMaterial>,
     exhaust_mesh: Handle<Mesh>,
     rocket: Handle<SceneMaterial>,
     emp_rocket: Handle<SceneMaterial>,
@@ -890,6 +895,13 @@ fn create_projectile_assets(
         shell: glowing(StandardMaterial {
             base_color: GRENADE_LAUNCHER_COLOR,
             emissive: LinearRgba::rgb(5.0, 7.0, 1.2),
+            unlit: true,
+            ..default()
+        }),
+        ion_mesh: meshes.add(Sphere::new(0.24)),
+        ion: glowing(StandardMaterial {
+            base_color: ION_CANNON_COLOR,
+            emissive: LinearRgba::rgb(3.0, 6.0, 16.0),
             unlit: true,
             ..default()
         }),
@@ -932,6 +944,11 @@ const SHELL_LIGHT: LightPool = LightPool {
     brightness: 1.2,
     color: LinearRgba::rgb(1.2, 1.6, 0.35),
 };
+const ION_LIGHT: LightPool = LightPool {
+    radius: 4.0,
+    brightness: 1.5,
+    color: LinearRgba::rgb(0.5, 0.9, 2.0),
+};
 
 fn add_projectile_visuals(
     add: On<Add<Projectile>>,
@@ -959,6 +976,7 @@ fn add_projectile_visuals(
             )
         }
         ProjectileKind::Shell => (&assets.shell_mesh, assets.shell.clone(), SHELL_LIGHT, 1.0),
+        ProjectileKind::Ion => (&assets.ion_mesh, assets.ion.clone(), ION_LIGHT, 1.0),
         ProjectileKind::Rocket | ProjectileKind::EmpRocket => {
             let (accent, light) = if projectile.kind == ProjectileKind::EmpRocket {
                 (&assets.emp_rocket, EMP_ROCKET_LIGHT)
@@ -1070,6 +1088,7 @@ fn turret_reach(kind: WeaponKind) -> f32 {
         WeaponKind::Cannon => 1.29,
         WeaponKind::ChargeCannon => 1.8,
         WeaponKind::GrenadeLauncher => 1.05,
+        WeaponKind::IonCannon => 1.5,
     }
 }
 const TURRET_BACK: f32 = 0.33;

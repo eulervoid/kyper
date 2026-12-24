@@ -45,6 +45,7 @@ pub mod hold;
 pub mod impact;
 pub mod input;
 pub mod inventory;
+pub mod ionization;
 pub mod item;
 pub mod light;
 pub mod loadout;
@@ -58,6 +59,7 @@ pub mod noise;
 pub(crate) mod obstacle;
 pub mod part_damage;
 pub mod pickup;
+pub mod price;
 pub mod probe;
 pub mod procedural_rock;
 pub mod rarity;
@@ -66,6 +68,7 @@ pub mod rng;
 pub mod rock_mesh;
 pub mod rocket;
 pub mod salvage;
+pub mod scan;
 pub mod scavenger;
 pub mod seeker;
 pub mod sentry;
@@ -118,11 +121,12 @@ pub mod prelude {
         GuardSquad, GuardStageConfig, IntelSource, NextGuardAlert, SquadTask, guard_scout_bundle,
         spawn_guard_probe, spawn_guard_ship, spawn_squad_at,
     };
-    pub use crate::health::{Health, HitArea, HitZone, HitZones, Shield, ShieldBroken};
+    pub use crate::health::{DamageKind, Health, HitArea, HitZone, HitZones, Shield, ShieldBroken};
     pub use crate::hold::{Hold, HoldConfig, Thing, kilograms};
     pub use crate::impact::ImpactConfig;
     pub use crate::input::{CarriedCanister, InventoryAction, PointHeading, ShipInput, Steering};
     pub use crate::inventory::InventoryConfig;
+    pub use crate::ionization::{Ionization, IonizationConfig};
     pub use crate::item::{ItemConfig, ItemKind, ItemUse};
     pub use crate::light::{
         ConeLamp, Contact, ContactKind, Exposure, Glimpse, Lamp, LightConfig, LightSource,
@@ -157,6 +161,7 @@ pub mod prelude {
     pub use crate::salvage::{
         AbandonShip, Derelict, DerelictKind, Salvage, SalvageConfig, SalvageSpot, SpotState,
     };
+    pub use crate::scan::{CargoReport, CargoScan, LastScanned, ScanConfig};
     pub use crate::scavenger::{Nest, Scavenger, ScavengerConfig, ScavengerTask};
     pub use crate::seeker::{Seeker, SeekerConfig};
     pub use crate::sentry::{Sentry, SentryConfig, SentryMode, SentryMount};
@@ -178,9 +183,9 @@ pub mod prelude {
     pub use crate::valuable::Valuable;
     pub use crate::weapon::{
         Cannon, CannonConfig, Charge, ChargeCannon, ChargeCannonConfig, GrenadeLauncher,
-        GrenadeLauncherConfig, Heat, HitSurface, MiningLaser, MiningLaserBeam, MiningLaserConfig,
-        Payload, Projectile, ProjectileHit, ProjectileKind, ShotEnded, Weapon, WeaponConfigs,
-        WeaponKind, WeaponReadiness, Weapons,
+        GrenadeLauncherConfig, Heat, HitSurface, IonCannon, IonCannonConfig, MiningLaser,
+        MiningLaserBeam, MiningLaserConfig, Payload, Projectile, ProjectileHit, ProjectileKind,
+        ShotEnded, Weapon, WeaponConfigs, WeaponKind, WeaponReadiness, Weapons,
     };
 }
 
@@ -351,8 +356,7 @@ impl Plugin for SimPlugin {
             ))
             .add_plugins((
                 item::plugin,
-                hold::plugin,
-                material::plugin,
+                (hold::plugin, material::plugin),
                 inventory::plugin,
                 pickup::plugin,
                 salvage::plugin,
@@ -363,6 +367,7 @@ impl Plugin for SimPlugin {
                 (flare::plugin, decoy::plugin, smoke::plugin),
                 (loadout::plugin, ship_color::plugin),
                 (tally::plugin, warp_beacon::plugin),
+                (ionization::plugin, scan::plugin),
                 fog::plugin,
                 megastructure::plugin,
             ));

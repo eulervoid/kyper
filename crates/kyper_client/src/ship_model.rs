@@ -79,6 +79,8 @@ fn file_name(module: Module) -> &'static str {
     match module {
         Module::Bow(Bow::Basic) => "bow_basic.glb",
         Module::Bow(Bow::Ram) => "bow_ram.glb",
+        Module::Bow(Bow::Scanner) => "bow_scanner.glb",
+        Module::Bow(Bow::Salvage) => "bow_salvage.glb",
         Module::Core(Core::Basic) => "core_basic.glb",
         Module::Core(Core::Large) => "core_large.glb",
         Module::Core(Core::Fusion) => "core_fusion.glb",

@@ -787,7 +787,8 @@ pub(crate) fn chip_asteroids(
         }
         let shape = chipped.get(&hit.target).unwrap_or(shape).clone();
         let local_hit = rotation.inverse() * (hit.point - position.0);
-        let Some((cut_point, cut_normal)) = config.chip_line(&shape, local_hit, hit.amount) else {
+        let Some((cut_point, cut_normal)) = config.chip_line(&shape, local_hit, hit.past_shield())
+        else {
             continue;
         };
         let Some(Chipped { rest, chips }) = shape.chip(&models, cut_point, cut_normal) else {

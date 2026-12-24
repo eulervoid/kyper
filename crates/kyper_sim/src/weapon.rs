@@ -16,6 +16,9 @@
 //! - The **grenade launcher** fires a slow shell every so often while the trigger is held.
 //!   The shell explodes ([`crate::explosion`]) where it hits and where it runs out, so it
 //!   hurts everything in its blast, the shooter too: firing at something close is a risk.
+//! - The **ion cannon** fires one shot at a time while the trigger is held: three of them
+//!   break a full shield, but past it they do next to nothing, except that they slow the
+//!   engines of the ship they hit for a moment ([`crate::ionization`]). It never blows a ship up.
 //!
 //! Each weapon's barrel is its own length, so its shots leave the turret at its own
 //! `muzzle_offset`.
@@ -39,7 +42,7 @@ use serde::{Deserialize, Serialize};
 use crate::asteroid::Asteroid;
 use crate::explosion::{Blast, Burst, spawn_explosion};
 use crate::guards::{GuardShip, firepower};
-use crate::health::{Damage, HitArea, Shield};
+use crate::health::{Damage, DamageKind, HitArea, Shield};
 use crate::hold::Hold;
 use crate::input::{InventoryAction, PreviousShipInput, ShipInput};
 use crate::inventory::InventoryConfig;
@@ -273,6 +276,46 @@ impl Default for GrenadeLauncherConfig {
     }
 }
 
+/// The ion cannon: the best weapon against shields, and nearly harmless past them.
+#[derive(Resource, Reflect, Debug, Clone)]
+#[reflect(Resource)]
+pub struct IonCannonConfig {
+    /// Ticks between shots while the trigger is held.
+    pub cooldown_ticks: u32,
+    /// Projectile speed relative to the ship (m/s).
+    pub muzzle_speed: f32,
+    /// Damage of a shot to a shield with charge left.
+    pub shield_damage: f32,
+    /// Damage of a shot to everything else: ships' parts, rocks, hazards.
+    pub hull_damage: f32,
+    /// Impulse pushing the ship backwards per shot (N·s).
+    pub recoil_impulse: f32,
+    /// Impulse applied to whatever is hit (N·s).
+    pub hit_impulse: f32,
+    pub lifetime_ticks: u32,
+    /// Distance from the ship centre where projectiles spawn: just past the electrodes.
+    pub muzzle_offset: f32,
+}
+
+impl Default for IonCannonConfig {
+    fn default() -> Self {
+        Self {
+            cooldown_ticks: 48,
+            muzzle_speed: 55.0,
+            // The third hit breaks a full shield (100), 1.5 s after the first.
+            shield_damage: 34.0,
+            // A medium ship's main parts (40) would take 20 hits.
+            hull_damage: 2.0,
+            recoil_impulse: 200.0,
+            hit_impulse: 500.0,
+            // About 55 m out (from a still ship).
+            lifetime_ticks: 64,
+            // The electrodes end 1.5 m out (`tools/cad/kyper_cad/turrets.py`).
+            muzzle_offset: 1.6,
+        }
+    }
+}
+
 /// Every weapon's config, for what depends on the weapon kind.
 #[derive(SystemParam)]
 pub struct WeaponConfigs<'w> {
@@ -280,6 +323,7 @@ pub struct WeaponConfigs<'w> {
     pub cannon: Res<'w, CannonConfig>,
     pub charge_cannon: Res<'w, ChargeCannonConfig>,
     pub grenade_launcher: Res<'w, GrenadeLauncherConfig>,
+    pub ion_cannon: Res<'w, IonCannonConfig>,
 }
 
 impl WeaponConfigs<'_> {
@@ -291,6 +335,7 @@ impl WeaponConfigs<'_> {
             WeaponKind::Cannon => self.cannon.muzzle_speed,
             WeaponKind::ChargeCannon => self.charge_cannon.muzzle_speed,
             WeaponKind::GrenadeLauncher => self.grenade_launcher.muzzle_speed,
+            WeaponKind::IonCannon => self.ion_cannon.muzzle_speed,
         };
         distance / muzzle_speed
     }
@@ -311,6 +356,9 @@ impl WeaponConfigs<'_> {
                 self.grenade_launcher.muzzle_speed,
                 self.grenade_launcher.lifetime_ticks,
             ),
+            WeaponKind::IonCannon => {
+                reach(self.ion_cannon.muzzle_speed, self.ion_cannon.lifetime_ticks)
+            }
         }
     }
 
@@ -321,6 +369,7 @@ impl WeaponConfigs<'_> {
             WeaponKind::Cannon => self.cannon.muzzle_offset,
             WeaponKind::ChargeCannon => self.charge_cannon.muzzle_offset,
             WeaponKind::GrenadeLauncher => self.grenade_launcher.muzzle_offset,
+            WeaponKind::IonCannon => self.ion_cannon.muzzle_offset,
         }
     }
 
@@ -345,6 +394,13 @@ impl WeaponConfigs<'_> {
             WeaponKind::GrenadeLauncher => {
                 self.grenade_launcher.blast.damage
                     * per_second(self.grenade_launcher.cooldown_ticks)
+            }
+            WeaponKind::IonCannon => {
+                let damage = match surface {
+                    HitSurface::Shield => self.ion_cannon.shield_damage,
+                    HitSurface::Hull | HitSurface::Rock => self.ion_cannon.hull_damage,
+                };
+                damage * per_second(self.ion_cannon.cooldown_ticks)
             }
         }
     }
@@ -379,7 +435,7 @@ impl WeaponConfigs<'_> {
                     !on_target || charge < 1.0 && self.charge_cannon.damage(charge) < health
                 }
             },
-            Weapon::GrenadeLauncher(_) => on_target,
+            Weapon::GrenadeLauncher(_) | Weapon::IonCannon(_) => on_target,
         }
     }
 }
@@ -393,14 +449,16 @@ pub enum WeaponKind {
     Cannon,
     ChargeCannon,
     GrenadeLauncher,
+    IonCannon,
 }
 
 impl WeaponKind {
-    pub const ALL: [WeaponKind; 4] = [
+    pub const ALL: [WeaponKind; 5] = [
         WeaponKind::MiningLaser,
         WeaponKind::Cannon,
         WeaponKind::ChargeCannon,
         WeaponKind::GrenadeLauncher,
+        WeaponKind::IonCannon,
     ];
 }
 
@@ -411,6 +469,7 @@ pub enum Weapon {
     Cannon(Cannon),
     ChargeCannon(ChargeCannon),
     GrenadeLauncher(GrenadeLauncher),
+    IonCannon(IonCannon),
 }
 
 impl Weapon {
@@ -420,6 +479,7 @@ impl Weapon {
             WeaponKind::Cannon => Self::Cannon(Cannon::default()),
             WeaponKind::ChargeCannon => Self::ChargeCannon(ChargeCannon::default()),
             WeaponKind::GrenadeLauncher => Self::GrenadeLauncher(GrenadeLauncher::default()),
+            WeaponKind::IonCannon => Self::IonCannon(IonCannon::default()),
         }
     }
 
@@ -429,6 +489,7 @@ impl Weapon {
             Self::Cannon(_) => WeaponKind::Cannon,
             Self::ChargeCannon(_) => WeaponKind::ChargeCannon,
             Self::GrenadeLauncher(_) => WeaponKind::GrenadeLauncher,
+            Self::IonCannon(_) => WeaponKind::IonCannon,
         }
     }
 }
@@ -475,6 +536,11 @@ pub enum Charge {
 
 #[derive(Reflect, Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct GrenadeLauncher {
+    pub next_fire_tick: u64,
+}
+
+#[derive(Reflect, Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct IonCannon {
     pub next_fire_tick: u64,
 }
 
@@ -597,6 +663,13 @@ pub struct Projectile {
 pub enum Payload {
     /// Damages and pushes (N·s) what it hits; gone when it runs out.
     Impact { damage: f32, impulse: f32 },
+    /// Like `Impact`, but its damage depends on whether it strikes a shield with charge left,
+    /// and it slows the engines of a ship without one ([`DamageKind::Ion`]).
+    Ion {
+        shield_damage: f32,
+        hull_damage: f32,
+        impulse: f32,
+    },
     /// Goes off where it hits and where it runs out.
     Burst(Burst),
 }
@@ -607,6 +680,15 @@ impl Payload {
         match self {
             Payload::Impact { damage, impulse } => Payload::Impact {
                 damage: damage * factor,
+                impulse,
+            },
+            Payload::Ion {
+                shield_damage,
+                hull_damage,
+                impulse,
+            } => Payload::Ion {
+                shield_damage: shield_damage * factor,
+                hull_damage: hull_damage * factor,
                 impulse,
             },
             Payload::Burst(Burst::Blast(blast)) => Payload::Burst(Burst::Blast(Blast {
@@ -626,6 +708,8 @@ pub enum ProjectileKind {
     Charged { charge: f32 },
     /// A grenade launcher's shell.
     Shell,
+    /// An ion cannon's shot.
+    Ion,
     /// A rocket, an item (`crate::rocket`): speeds up as it flies.
     Rocket,
     /// A rocket that disables ships instead of hurting them.
@@ -643,9 +727,10 @@ pub enum ShotSource {
 impl ProjectileKind {
     pub fn source(self) -> ShotSource {
         match self {
-            ProjectileKind::Bolt | ProjectileKind::Charged { .. } | ProjectileKind::Shell => {
-                ShotSource::Gun
-            }
+            ProjectileKind::Bolt
+            | ProjectileKind::Charged { .. }
+            | ProjectileKind::Shell
+            | ProjectileKind::Ion => ShotSource::Gun,
             ProjectileKind::Rocket | ProjectileKind::EmpRocket => ShotSource::Item,
         }
     }
@@ -712,6 +797,7 @@ pub(crate) fn plugin(app: &mut App) {
         .register_type::<CannonConfig>()
         .register_type::<ChargeCannonConfig>()
         .register_type::<GrenadeLauncherConfig>()
+        .register_type::<IonCannonConfig>()
         .register_type::<Weapons>()
         .register_type::<Projectile>()
         .register_type::<ProjectileHit>()
@@ -719,6 +805,7 @@ pub(crate) fn plugin(app: &mut App) {
         .init_resource::<CannonConfig>()
         .init_resource::<ChargeCannonConfig>()
         .init_resource::<GrenadeLauncherConfig>()
+        .init_resource::<IonCannonConfig>()
         .add_systems(
             FixedUpdate,
             (equip_weapons, fire_weapons)
@@ -778,6 +865,9 @@ pub(crate) fn fire_weapons(
             }
             Weapon::GrenadeLauncher(launcher) => {
                 fire_grenade_launcher(launcher, trigger, *tick, &configs.grenade_launcher, entity)
+            }
+            Weapon::IonCannon(cannon) => {
+                fire_ion_cannon(cannon, trigger, *tick, &configs.ion_cannon, entity)
             }
         };
         if weapon != *weapons.active() {
@@ -901,6 +991,35 @@ fn fire_grenade_launcher(
     })
 }
 
+/// Fires a shot while the trigger is held, one every `cooldown_ticks`.
+fn fire_ion_cannon(
+    cannon: &mut IonCannon,
+    trigger: bool,
+    tick: SimTick,
+    config: &IonCannonConfig,
+    shooter: Entity,
+) -> Option<Shot> {
+    if !trigger || tick.0 < cannon.next_fire_tick {
+        return None;
+    }
+    cannon.next_fire_tick = tick.0 + config.cooldown_ticks as u64;
+    Some(Shot {
+        projectile: Projectile {
+            shooter,
+            fired_tick: tick.0,
+            expires_tick: tick.0 + config.lifetime_ticks as u64,
+            kind: ProjectileKind::Ion,
+            payload: Payload::Ion {
+                shield_damage: config.shield_damage,
+                hull_damage: config.hull_damage,
+                impulse: config.hit_impulse,
+            },
+        },
+        muzzle_speed: config.muzzle_speed,
+        recoil: config.recoil_impulse,
+    })
+}
+
 /// A shell explodes this far (m) in front of what it hit, so the surface it struck doesn't
 /// count as cover from its own blast for what is behind it.
 const SHELL_BLAST_STANDOFF: f32 = 0.1;
@@ -963,25 +1082,30 @@ pub(crate) fn projectile_hits(
         };
 
         let point = position.0 + *direction * hit.distance;
-        match projectile.payload {
-            Payload::Impact {
-                damage: amount,
-                impulse,
-            } => {
-                if let Ok((body, mut forces)) = bodies.get_mut(hit.entity)
-                    && body.is_dynamic()
-                {
-                    forces.apply_linear_impulse_at_point(*direction * impulse, point);
-                }
-                damage.write(Damage {
-                    target: hit.entity,
-                    amount,
-                    point,
-                    direction: *direction,
-                    area: HitArea::Point,
-                    source: Some(projectile.shooter),
-                });
+        // What strikes by itself, rather than by a burst: its damage and its push.
+        let mut strike = |amount: f32, kind: DamageKind, impulse: f32| {
+            if let Ok((body, mut forces)) = bodies.get_mut(hit.entity)
+                && body.is_dynamic()
+            {
+                forces.apply_linear_impulse_at_point(*direction * impulse, point);
             }
+            damage.write(Damage {
+                target: hit.entity,
+                amount,
+                kind,
+                point,
+                direction: *direction,
+                area: HitArea::Point,
+                source: Some(projectile.shooter),
+            });
+        };
+        match projectile.payload {
+            Payload::Impact { damage, impulse } => strike(damage, DamageKind::Force, impulse),
+            Payload::Ion {
+                shield_damage,
+                hull_damage,
+                impulse,
+            } => strike(shield_damage, DamageKind::Ion { hull_damage }, impulse),
             // The burst does its work through `explosion::apply_blasts` and `apply_emp_pulses`.
             Payload::Burst(burst) => {
                 if role.is_authoritative() {
@@ -1110,6 +1234,7 @@ fn fire_mining_lasers(
                 * config.strength(beam.length)
                 * firepower(guard)
                 / crate::TICK_HZ as f32,
+            kind: DamageKind::Force,
             point: beam.end(),
             direction: *beam.direction,
             area: HitArea::Point,
@@ -1237,6 +1362,7 @@ mod tests {
         let full = charge_and_release(&config, config.full_charge_ticks as u64);
         let damage = |shot: &Projectile| match shot.payload {
             Payload::Impact { damage, .. } => damage,
+            Payload::Ion { .. } => panic!("a charged shot is no ion shot"),
             Payload::Burst(_) => panic!("a charged shot doesn't explode"),
         };
         let (tap, half, full_damage) = (damage(&tap), damage(&half), damage(&full));

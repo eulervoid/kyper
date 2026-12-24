@@ -23,8 +23,10 @@ pub(super) fn finish(situation: &Situation, world: &GoalWorld, enemy: Entity) ->
 pub(super) fn kill_credits(situation: &Situation, world: &GoalWorld, enemy: Entity) -> f32 {
     let end = match finish(situation, world, enemy) {
         Finish::Careful { .. } => ShipEnd::Derelict,
-        Finish::Sure => match situation.weapon {
-            WeaponKind::MiningLaser | WeaponKind::Cannon => ShipEnd::Derelict,
+        Finish::Sure => match situation.arsenal.against(HitSurface::Hull) {
+            WeaponKind::MiningLaser | WeaponKind::Cannon | WeaponKind::IonCannon => {
+                ShipEnd::Derelict
+            }
             WeaponKind::ChargeCannon | WeaponKind::GrenadeLauncher => ShipEnd::Explosion,
         },
     };
@@ -52,10 +54,11 @@ fn careful_finish(situation: &Situation, world: &GoalWorld, enemy: Entity) -> Op
             Some((weapon, equip_secs(weapon) + hull / rate.max(1e-3)))
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))?;
+    let sure_weapon = situation.arsenal.against(HitSurface::Hull);
     let sure_rate = world
         .weapon_configs
-        .sustained_damage_rate(situation.weapon, HitSurface::Hull);
-    let sure_secs = equip_secs(situation.weapon) + hull / sure_rate.max(1e-3);
+        .sustained_damage_rate(sure_weapon, HitSurface::Hull);
+    let sure_secs = equip_secs(sure_weapon) + hull / sure_rate.max(1e-3);
 
     let explosion = spoils(situation, world, enemy, ShipEnd::Explosion)?;
     let derelict = spoils(situation, world, enemy, ShipEnd::Derelict)?;

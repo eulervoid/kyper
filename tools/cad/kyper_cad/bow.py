@@ -10,12 +10,22 @@ plates along the slanted flanks, a raised keel down the middle, and team-paint c
 the deck pointing forwards. Retros sit in the nose's corners and side jets on the cheeks,
 where the sim's thrust comes from (`thruster_layout` in the client). Shock absorbers brace
 the plate against the deck, so it reads as a ram and not as a cargo ramp.
+
+The scanner bow: a wedge (`SCANNER_WIDTH`, its nose `SCANNER_NOSE` wide) under a big round dish,
+pale with a dark feed in its middle, and a whip antenna out to each corner of the nose: from
+the game's zoom a white disc with a black dot.
+
+The salvage bow: a pair of cutting jaws (`SALVAGE_WIDTH`, `SALVAGE_NOSE` across their tips), open
+to the front, striped yellow and dark, with their hydraulics behind them: from the game's zoom
+an open claw.
 """
+
+import math
 
 from build123d import Axis, Box, Compound, Cylinder, Polygon, Pos, Rot, chamfer, extrude
 
 from . import style
-from .common import MIN_Z, block, bolts_at, cylinder_y, disc, grille, hazard_strip, paint, plan_profile, side_profile, slab
+from .common import MIN_Z, block, bolts, bolts_at, cylinder_y, disc, grille, hazard_strip, mirrored, paint, pipes, plan_profile, ring, rod, side_profile, slab
 
 RAM_WIDTH = 1200.0
 RAM_LENGTH = 900.0
@@ -131,3 +141,94 @@ def _absorbers():
 def ram_bow():
     pieces = [_body(), *_nose_plate(), *_cheek_plates(), _keel(), *_chevrons(), *_absorbers(), *_retros()]
     return Compound(children=pieces, label="ram_bow")
+
+
+SCANNER_WIDTH = 1100.0
+SCANNER_NOSE = 550.0
+SALVAGE_WIDTH = 1100.0
+SALVAGE_NOSE = 825.0
+
+
+def _jet_sponsons(half_width):
+    """A block on each flank for the side jets, out to the module's edge."""
+    pieces = []
+    for side in (-1, 1):
+        inner, outer = side * (half_width - 170), side * (half_width - 4)
+        outline = [(inner, 130), (outer, 80), (outer, -100), (inner, -150)]
+        pieces.append(paint(slab(outline, 26, 164, 16), style.HULL, "sponson"))
+    return pieces
+
+
+def _nose_retros(half_nose):
+    pieces = []
+    for side in (-1, 1):
+        x = side * (half_nose - 50)
+        pieces.append(block(x, FRONT - 72, 40, 84, 110, 84, style.DARK, "retro_block", 10))
+        pieces.append(cylinder_y(x, FRONT - 30, FRONT, 84, 26, style.PANEL, "retro"))
+    return pieces
+
+
+def scanner_bow():
+    half, nose = SCANNER_WIDTH / 2, SCANNER_NOSE / 2
+    keel = [(-nose, FRONT), (nose, FRONT), (half - 90, 60), (half, BACK + 60), (half - 40, BACK), (-half + 40, BACK), (-half, BACK + 60), (-half + 90, 60)]
+    pieces = [paint(slab(keel, 0, 120, 24), style.PANEL, "keel")]
+    # Cheeks in team paint outside the dish, a dark deck under it that sets it off.
+    cheek = [(nose - 16, FRONT - 60), (half - 120, 60), (half - 30, BACK + 70), (half - 60, BACK + 24), (360, BACK + 24), (400, 0), (190, FRONT - 60)]
+    for outline in (cheek, mirrored(cheek)):
+        pieces.append(paint(slab(outline, 90, 168, 12), style.TEAM, "cheek"))
+    pieces.append(disc(0, -70, 100, 368, 62, style.DARK, "dish_well"))
+    # The dish: stepped rings rising to its rim, the feed on three legs over its middle.
+    for outer, inner, height in ((334, 268, 74), (270, 188, 56), (190, 60, 40)):
+        pieces.append(paint(Pos(0, -70, 160) * ring(outer, inner, height), style.PLATE if outer != 270 else style.HULL, "dish"))
+    pieces.append(paint(Pos(0, -70, 232) * ring(334, 318, 10), style.TEAL, "dish_rim"))
+    pieces.append(disc(0, -70, 160, 62, 50, style.DARK, "feed_base"))
+    for angle in (90, 210, 330):
+        leg = math.radians(angle)
+        foot = (300 * math.cos(leg), -70 + 300 * math.sin(leg), 230)
+        pieces.append(paint(rod(foot, (0, -70, 300), 11), style.DARK, "feed_leg"))
+    pieces.append(disc(0, -70, 268, 84, 40, style.DARK, "feed", 10))
+    pieces.append(disc(0, -70, 308, 46, 8, style.GLASS, "feed_lens"))
+    # Whip antennas from the dish's edge to the corners of the nose, and an eye between them.
+    for side in (-1, 1):
+        pieces.append(paint(rod((side * 180, 262, 176), (side * (nose - 40), FRONT - 10, 176), 12), style.PLATE, "whip"))
+        pieces.append(disc(side * 180, 262, 120, 30, 70, style.COPPER, "whip_coil", 5))
+        pieces.append(block(side * 300, BACK + 80, 120, 150, 90, 60, style.HULL, "receiver", 10))
+    pieces.append(block(0, 350, 118, 180, 110, 56, style.HULL, "nose_deck", 12))
+    pieces.append(disc(0, 352, 172, 38, 12, style.GLASS, "camera_lens", 4))
+    pieces += grille(0, BACK + 34, 118, 260, 50, 5)
+    pieces += _jet_sponsons(half)
+    pieces += _nose_retros(nose)
+    return Compound(children=pieces, label="scanner_bow")
+
+
+def salvage_bow():
+    half, nose = SALVAGE_WIDTH / 2, SALVAGE_NOSE / 2
+    # The body across the back, which the jaws hang from.
+    body = [(-half + 40, BACK), (half - 40, BACK), (half, BACK + 60), (half - 50, -70), (170, -20), (-170, -20), (-half + 50, -70), (-half, BACK + 60)]
+    pieces = [paint(slab(body, 0, 176, 22), style.HULL, "body")]
+    pieces.append(block(0, -236, 170, 420, 250, 26, style.TEAM, "deck_plate", 10))
+    pieces += grille(0, -236, 194, 240, 130, 5)
+    pieces += bolts([(sx * x, y) for sx in (-1, 1) for x, y in ((180, -340), (180, -132), (430, -380))], 176, 9, 28)
+    # The throat between the jaws: dark, with a cutter in it.
+    pieces.append(block(0, 40, 10, 330, 130, 90, style.DARK, "throat", 10))
+    pieces.append(cylinder_y(0, 80, 128, 60, 34, style.PEACH, "cutter"))
+    jaw = [(half - 60, -110), (half - 40, 60), (nose, FRONT - 70), (nose - 70, FRONT), (190, FRONT), (262, 250), (232, 120), (170, 20), (190, -110)]
+    # Along the jaw's middle, front to back, where the stripes lie.
+    for side in (-1, 1):
+        outline = jaw if side > 0 else mirrored(jaw)
+        pieces.append(paint(slab(outline, 30, 204, 20), style.PLATE, "jaw"))
+        for i, (x, y) in enumerate(((330, 372), (352, 300), (370, 228), (384, 156), (392, 84))):
+            pieces.append(block(side * x, y, 202, 190 - i * 4, 40, 8, style.HAZARD if i % 2 == 0 else style.DARK, "jaw_stripe"))
+        # Teeth along the inner edge.
+        for x, y in ((214, 400), (232, 330), (246, 262), (232, 190), (212, 122)):
+            tooth = [(side * (x + 46), y - 30), (side * (x - 34), y), (side * (x + 46), y + 30)]
+            pieces.append(paint(slab(tooth, 80, 150), style.DARK, "tooth"))
+        # The hinge, and the ram that works the jaw.
+        pieces.append(disc(side * 330, -40, 176, 78, 56, style.DARK, "hinge", 8))
+        pieces.append(disc(side * 330, -40, 232, 34, 10, style.PEACH, "hinge_pin", 3))
+        pieces.append(cylinder_y(side * 452, -360, -110, 196, 40, style.DARK, "ram_cylinder"))
+        pieces.append(cylinder_y(side * 452, -110, 30, 196, 22, style.PLATE, "ram_rod"))
+        pieces += pipes([(side * 452, -340, 210), (side * 330, -300, 214), (side * 220, -300, 190)], 13)
+    pieces += _jet_sponsons(half)
+    pieces += _nose_retros(nose - 20)
+    return Compound(children=pieces, label="salvage_bow")

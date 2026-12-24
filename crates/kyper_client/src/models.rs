@@ -46,6 +46,7 @@ pub enum Model {
     CannonTurret,
     ChargeCannonTurret,
     GrenadeLauncherTurret,
+    IonCannonTurret,
     SentryBase,
     /// Turns on the sentry's centre, mounted `SENTRY_HEAD_SEAT` above the plane.
     SentryHead,
@@ -125,11 +126,12 @@ pub const DOCKING_UPPER_ARM_LENGTH: f32 = 2.0;
 pub const DOCKING_FOREARM_LENGTH: f32 = 1.9;
 
 impl Model {
-    const ALL: [Model; 41] = [
+    const ALL: [Model; 42] = [
         Model::MiningLaserTurret,
         Model::CannonTurret,
         Model::ChargeCannonTurret,
         Model::GrenadeLauncherTurret,
+        Model::IonCannonTurret,
         Model::SentryBase,
         Model::SentryHead,
         Model::Wreck,
@@ -175,6 +177,7 @@ impl Model {
             Model::CannonTurret => "cannon_turret.glb",
             Model::ChargeCannonTurret => "charge_cannon_turret.glb",
             Model::GrenadeLauncherTurret => "grenade_launcher_turret.glb",
+            Model::IonCannonTurret => "ion_cannon_turret.glb",
             Model::SentryBase => "sentry_base.glb",
             Model::SentryHead => "sentry_head.glb",
             Model::Wreck => "wreck.glb",
@@ -224,6 +227,7 @@ impl Model {
             | Model::CannonTurret
             | Model::ChargeCannonTurret
             | Model::GrenadeLauncherTurret
+            | Model::IonCannonTurret
             | Model::SentryBase
             | Model::SentryHead
             | Model::Transport
@@ -288,14 +292,16 @@ impl Model {
                 Model::MiningLaserTurret
                 | Model::CannonTurret
                 | Model::ChargeCannonTurret
-                | Model::GrenadeLauncherTurret,
+                | Model::GrenadeLauncherTurret
+                | Model::IonCannonTurret,
                 Lamp::NavRed,
             ) => flash(1.0, 0.12, 0.0, 5.0),
             (
                 Model::MiningLaserTurret
                 | Model::CannonTurret
                 | Model::ChargeCannonTurret
-                | Model::GrenadeLauncherTurret,
+                | Model::GrenadeLauncherTurret
+                | Model::IonCannonTurret,
                 Lamp::NavGreen,
             ) => flash(1.0, 0.12, 0.5, 5.0),
             (Model::SentryBase | Model::SentryHead, Lamp::NavRed | Lamp::NavGreen) => {
@@ -399,6 +405,7 @@ impl From<WeaponKind> for Model {
             WeaponKind::Cannon => Model::CannonTurret,
             WeaponKind::ChargeCannon => Model::ChargeCannonTurret,
             WeaponKind::GrenadeLauncher => Model::GrenadeLauncherTurret,
+            WeaponKind::IonCannon => Model::IonCannonTurret,
         }
     }
 }
@@ -1374,6 +1381,10 @@ mod tests {
                 WeaponKind::GrenadeLauncher,
                 GrenadeLauncherConfig::default().muzzle_offset,
             ),
+            (
+                WeaponKind::IonCannon,
+                IonCannonConfig::default().muzzle_offset,
+            ),
         ] {
             let (min, max) = bounds(&load(kind.into()));
             assert!(
@@ -1418,6 +1429,7 @@ mod tests {
             Model::CannonTurret,
             Model::ChargeCannonTurret,
             Model::GrenadeLauncherTurret,
+            Model::IonCannonTurret,
         ] {
             assert!(lamps(model).contains(&Lamp::Lens), "{model:?}'s sight");
         }
@@ -1428,6 +1440,7 @@ mod tests {
                     | Model::CannonTurret
                     | Model::ChargeCannonTurret
                     | Model::GrenadeLauncherTurret
+                    | Model::IonCannonTurret
                     | Model::BasicProbe
                     | Model::DroneProbe
                     | Model::Prospector

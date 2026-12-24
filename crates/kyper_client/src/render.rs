@@ -30,6 +30,7 @@ use kyper_sim::{
 /// Crystal teal: crystals in general, the common kind, holds, mining rigs.
 pub const CRYSTAL_COLOR: Color = crate::ui::colors::COMMON;
 pub const MINING_RIG_COLOR: Color = CRYSTAL_COLOR;
+pub const CANISTER_DEPOT_COLOR: Color = CRYSTAL_COLOR;
 /// The colour of the condensed crystals it makes.
 pub const COMPRESSING_RIG_COLOR: Color = crate::ui::colors::RARE;
 
@@ -139,7 +140,7 @@ pub fn plugin(app: &mut App) {
         .add_observer(add_decoy_visuals)
         .add_observer(add_sentry_visuals)
         .add_observer(add_grappler_visuals)
-        .add_observer(add_scavenger_visuals)
+        .add_observer(add_tug_visuals)
         .add_observer(add_nest_visuals)
         .add_observer(add_transport_visuals)
         .add_observer(add_beam_lights)
@@ -224,6 +225,7 @@ struct SolidMaterials {
     decoy_light: Handle<SceneMaterial>,
     grappler_lens: Handle<SceneMaterial>,
     scavenger_lens: Handle<SceneMaterial>,
+    collector_lens: Handle<SceneMaterial>,
     nest_store: Handle<SceneMaterial>,
     liveries: HashMap<ShipColor, ShipMaterials>,
     /// A GuardShip's turret: dark, the barrel in the Guards' accent.
@@ -398,6 +400,16 @@ impl FromWorld for SolidMaterials {
                 StandardMaterial {
                     base_color: Color::WHITE,
                     emissive: LinearRgba::rgb(9.0, 5.0, 0.8),
+                    unlit: true,
+                    ..default()
+                },
+                SightFog::Fogged,
+            ),
+            collector_lens: scene(
+                world,
+                StandardMaterial {
+                    base_color: Color::WHITE,
+                    emissive: LinearRgba::rgb(1.5, 9.0, 4.5),
                     unlit: true,
                     ..default()
                 },
@@ -1062,6 +1074,7 @@ fn item_model(kind: ItemKind) -> (Model, f32) {
         ItemKind::Decoy => (Model::Decoy, 0.7),
         ItemKind::MiningRig => (Model::RigBase, 2.4),
         ItemKind::CompressingRig => (Model::CompressingRigBase, 2.8),
+        ItemKind::CanisterDepot => (Model::Depot, 5.2),
         ItemKind::WarpBeacon => (Model::WarpBeacon, 0.58),
     }
 }
@@ -1211,6 +1224,13 @@ pub(crate) const SCAVENGER_LENS_LIGHT: LightPool = LightPool {
     radius: 3.0,
     brightness: 0.35,
     color: LinearRgba::rgb(1.8, 1.0, 0.2),
+};
+
+/// Brighter than the hazards': it is to show that a depot's drones are at work.
+pub(crate) const COLLECTOR_LENS_LIGHT: LightPool = LightPool {
+    radius: 4.5,
+    brightness: 1.2,
+    color: LinearRgba::rgb(0.35, 1.8, 0.9),
 };
 
 /// The halo round a blinking mine's light, so it doesn't pass for a star: its radius
@@ -1399,27 +1419,49 @@ fn add_grappler_visuals(
     ));
 }
 
-/// A salvage tug with two towing prongs (`Model::Scavenger`) and a glowing beam emitter in
-/// front. All of it stays hidden with the scavenger itself; its beam is drawn like a ship's.
-fn add_scavenger_visuals(
-    add: On<Add<Scavenger>>,
-    config: Res<ScavengerConfig>,
+/// A tug with a glowing beam emitter in front: a scavenger's (`Model::Scavenger`) or a depot's
+/// (`Model::Collector`), whose light is on only while it is at work (`depot`). All of it stays
+/// hidden with the tug itself; its beam is drawn like a ship's.
+fn add_tug_visuals(
+    add: On<Add<Tug>>,
+    tugs: Query<&Tug>,
+    config: Res<TugConfig>,
     materials: Res<SolidMaterials>,
     models: Res<Models>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
+    let Ok(tug) = tugs.get(add.entity) else {
+        return;
+    };
+    let (model, lens_material, light) = match tug.kind {
+        TugKind::Scavenger => (
+            Model::Scavenger,
+            &materials.scavenger_lens,
+            SCAVENGER_LENS_LIGHT,
+        ),
+        TugKind::Collector { .. } => (
+            Model::Collector,
+            &materials.collector_lens,
+            COLLECTOR_LENS_LIGHT,
+        ),
+    };
     let radius = config.radius;
     let lens = meshes.add(Sphere::new(radius * 0.25).mesh().ico(3).unwrap());
-    let mut scavenger = commands.entity(add.entity);
-    models.insert_visuals(Model::Scavenger, &mut scavenger, None);
-    scavenger.with_child((
+    let mut entity = commands.entity(add.entity);
+    models.insert_visuals(model, &mut entity, None);
+    entity.with_child((
+        TugLens,
         Mesh3d(lens),
-        MeshMaterial3d(materials.scavenger_lens.clone()),
+        MeshMaterial3d(lens_material.clone()),
         Transform::from_xyz(0.0, radius * 0.5, radius * 0.42),
-        children![SCAVENGER_LENS_LIGHT],
+        children![light],
     ));
 }
+
+/// A tug's glowing beam emitter, with its light as a child.
+#[derive(Component)]
+pub(crate) struct TugLens;
 
 /// The store inside a nest, scaled by how much it holds.
 #[derive(Component)]

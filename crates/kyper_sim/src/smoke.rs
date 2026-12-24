@@ -70,7 +70,10 @@ pub(crate) fn plugin(app: &mut App) {
         )
         .add_systems(
             FixedUpdate,
-            thin_smoke.in_set(SimSet::Gameplay).run_if(is_authoritative),
+            thin_smoke
+                .in_set(SimSet::Gameplay)
+                .before(crate::light::update_sight)
+                .run_if(is_authoritative),
         );
 }
 

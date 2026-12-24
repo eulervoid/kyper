@@ -54,6 +54,11 @@ impl Weld {
             })
     }
 
+    /// Where the body is while its asteroid is at `rock`.
+    pub fn pose_on(&self, rock: Isometry2d) -> Isometry2d {
+        rock * self.frame()
+    }
+
     fn frame(&self) -> Isometry2d {
         Isometry2d::new(self.anchor, Rot2::radians(self.angle))
     }

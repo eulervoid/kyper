@@ -1396,7 +1396,7 @@ pub(crate) fn load_over_tethers(
 /// The transport that collects canisters (see [`Transport::collects_canisters`])
 /// nearest to `point`, within `range` of its hull: its entity, the nearest hull point and
 /// its velocity.
-fn nearest_collecting_transport<'a>(
+pub(crate) fn nearest_collecting_transport<'a>(
     transports: impl Iterator<
         Item = (
             Entity,
@@ -1426,14 +1426,14 @@ fn nearest_collecting_transport<'a>(
 
 /// Loose canisters near a transport that collects them drift towards its hull, also while
 /// a beam holds them: towing one there banks it, and a beam towing one away wins against
-/// the gentle pull.
+/// the gentle pull. Those moored at a depot come off.
 pub(crate) fn pull_canisters(
     tick: Res<SimTick>,
     config: Res<TransportConfig>,
     transports: Query<(Entity, &Transport, &Position, &Rotation, &LinearVelocity)>,
-    mut canisters: Query<(&Canister, Forces), Without<Transport>>,
+    mut canisters: Query<(&mut Canister, Forces), Without<Transport>>,
 ) {
-    for (_, mut forces) in &mut canisters {
+    for (mut canister, mut forces) in &mut canisters {
         let here = forces.position();
         let Some((_, hull, hull_velocity)) = nearest_collecting_transport(
             transports.iter(),
@@ -1444,6 +1444,10 @@ pub(crate) fn pull_canisters(
         ) else {
             continue;
         };
+        // A depot gives up those it has.
+        if canister.custody.berth().is_some() {
+            canister.custody = canister.custody.cast_off();
+        }
         let wanted = hull_velocity + (hull - here).normalize_or_zero() * config.canister_pull_speed;
         let change = wanted - forces.linear_velocity();
         // Close the gap within about a tenth of a second, as hard as the pull allows.

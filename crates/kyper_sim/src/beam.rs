@@ -314,7 +314,9 @@ pub(crate) fn update_beam_state(
         &mut TractorBeam,
         &Position,
         Has<ShipInactive>,
+        &CollisionLayers,
     )>,
+    layers: Query<&CollisionLayers>,
     bodies: Query<(&RigidBody, &Position, &Rotation, Has<Transport>)>,
     health: Query<&Health>,
     pickup_states: Query<&PickupState>,
@@ -335,7 +337,7 @@ pub(crate) fn update_beam_state(
         .iter()
         .filter_map(|(_, _, beam, ..)| beam.taking_in())
         .collect();
-    for (holder, input, mut beam, holder_pos, inactive) in &mut holders {
+    for (holder, input, mut beam, holder_pos, inactive, holder_layers) in &mut holders {
         let taking_in = beam.taking_in();
         let docks = beam.docks_with().is_some();
         let holds_by_itself = matches!(
@@ -355,7 +357,8 @@ pub(crate) fn update_beam_state(
         };
         let filter = SpatialQueryFilter::from_excluded_entities([holder]);
 
-        // Latch onto the first dynamic body or transport along the aim direction.
+        // Latch onto the first dynamic body, transport or canister (a moored one is kinematic
+        // until it comes off its depot) along the aim direction.
         let search = || {
             Dir2::new(aim)
                 .ok()
@@ -369,7 +372,7 @@ pub(crate) fn update_beam_state(
                         &intact,
                     )?;
                     let (body, pos, rot, is_transport) = bodies.get(hit.entity).ok()?;
-                    if !body.is_dynamic() && !is_transport {
+                    if !body.is_dynamic() && !is_transport && !canisters.contains(hit.entity) {
                         return None;
                     }
                     let point = holder_pos.0 + *dir * hit.distance;
@@ -400,7 +403,13 @@ pub(crate) fn update_beam_state(
                         let anchor = pos.0 + *rot * local_anchor;
                         let to_anchor = anchor - holder_pos.0;
                         let distance = to_anchor.length();
-                        // Line of sight: anything other than the target in between breaks the beam.
+                        // Line of sight: anything other than the target in between breaks the
+                        // beam, but for what the holder doesn't collide with either.
+                        let passes_by = |entity: Entity| {
+                            layers
+                                .get(entity)
+                                .is_ok_and(|layers| !holder_layers.interacts_with(*layers))
+                        };
                         let blocked = Dir2::new(to_anchor).ok().and_then(|dir| {
                             spatial.cast_ray_predicate(
                                 holder_pos.0,
@@ -408,7 +417,11 @@ pub(crate) fn update_beam_state(
                                 (distance - 0.05).max(0.0),
                                 true,
                                 &filter,
-                                &|entity| intact(entity) && !(docks && canisters.contains(entity)),
+                                &|entity| {
+                                    intact(entity)
+                                        && !passes_by(entity)
+                                        && !(docks && canisters.contains(entity))
+                                },
                             )
                         });
                         let next_pull = match pull {

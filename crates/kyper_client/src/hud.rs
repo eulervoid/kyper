@@ -45,10 +45,10 @@ use crate::input::{ControlledShip, InventoryWorld};
 use crate::item_menu::{ReadyItem, ready_item};
 use crate::prompt::{PromptText, prompt};
 use crate::render::{
-    CHARGE_CANNON_COLOR, COMPRESSING_RIG_COLOR, DECOY_COLOR, DROPPED_MINE_COLOR, EMP_COLOR,
-    FLARE_COLOR, GRENADE_LAUNCHER_COLOR, ION_CANNON_COLOR, MINING_LASER_COLOR, MINING_RIG_COLOR,
-    PROBE_COLOR, REPAIR_KIT_COLOR, ROCKET_COLOR, SHIELD_CHARGE_COLOR, SMOKE_COLOR,
-    WARP_BEACON_COLOR, crystal_color, evac_color,
+    CANISTER_DEPOT_COLOR, CHARGE_CANNON_COLOR, COMPRESSING_RIG_COLOR, DECOY_COLOR,
+    DROPPED_MINE_COLOR, EMP_COLOR, FLARE_COLOR, GRENADE_LAUNCHER_COLOR, ION_CANNON_COLOR,
+    MINING_LASER_COLOR, MINING_RIG_COLOR, PROBE_COLOR, REPAIR_KIT_COLOR, ROCKET_COLOR,
+    SHIELD_CHARGE_COLOR, SMOKE_COLOR, WARP_BEACON_COLOR, crystal_color, evac_color,
 };
 use crate::roster::InputDevice;
 use crate::shield::ShieldImpact;
@@ -284,6 +284,7 @@ pub(crate) fn item_name(kind: ItemKind) -> &'static str {
         ItemKind::Decoy => "DCY",
         ItemKind::MiningRig => "RIG",
         ItemKind::CompressingRig => "CMP",
+        ItemKind::CanisterDepot => "DPT",
         ItemKind::WarpBeacon => "WRP",
     }
 }
@@ -301,6 +302,7 @@ pub(crate) fn item_color(kind: ItemKind) -> Color {
         ItemKind::Decoy => DECOY_COLOR,
         ItemKind::MiningRig => MINING_RIG_COLOR,
         ItemKind::CompressingRig => COMPRESSING_RIG_COLOR,
+        ItemKind::CanisterDepot => CANISTER_DEPOT_COLOR,
         ItemKind::WarpBeacon => WARP_BEACON_COLOR,
     }
 }

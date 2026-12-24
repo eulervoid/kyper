@@ -178,7 +178,7 @@ fn explain_refused_attaching(
 fn explain_refused_rigs(
     mut uses: MessageReader<ItemUsed>,
     mut notices: MessageWriter<HudNotice>,
-    config: Res<RigConfig>,
+    config: Res<MachineConfig>,
     spatial: SpatialQuery,
     rocks: RigRocks,
     ships: Query<(&Position, &Turret, &Hold, &Survey), Without<ShipInactive>>,
@@ -329,7 +329,9 @@ fn add_rig_visuals(
     let Ok(machine) = machines.get(add.entity) else {
         return;
     };
-    let MachineKind::Rig(kind) = machine.kind;
+    let MachineKind::Rig(kind) = machine.kind else {
+        return;
+    };
     let layout = RigLayout::of(kind);
     let mut rig = commands.entity(add.entity);
     models.insert_visuals(layout.base, &mut rig, None);
@@ -496,7 +498,9 @@ fn run_rig_lights(
 ) {
     let beacon_angle = time.elapsed_secs() * BEACON_SPIN;
     for (machine, rig, press, children) in &rigs {
-        let MachineKind::Rig(kind) = machine.kind;
+        let MachineKind::Rig(kind) = machine.kind else {
+            continue;
+        };
         let layout = RigLayout::of(kind);
         let (drilling, deposit) = match machine.state {
             MachineState::Working { weld, .. } => (
@@ -598,7 +602,9 @@ fn run_rig_bits(
         let Ok((rig, rig_transform, layers)) = rigs.get(child_of.parent()) else {
             continue;
         };
-        let MachineKind::Rig(kind) = rig.kind;
+        let MachineKind::Rig(kind) = rig.kind else {
+            continue;
+        };
         let bit_seat = RigLayout::of(kind).bit_seat;
         if !rig.is_working() {
             transform.translation.y = bit_seat;

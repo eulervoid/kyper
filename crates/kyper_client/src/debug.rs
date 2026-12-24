@@ -65,7 +65,8 @@
 //! something beside the ship (e.g. `KYPER_DROP`'s canister, at `-1,0.2`).
 //! `KYPER_ITEMS=probe,probe,rocket` fills a quickstart's local holds with those items
 //! (`shield_charge`, `repair_kit`, `probe`, `drone_probe`, `prospector`, `rocket`, `mine`, `emp_rocket`,
-//! `emp_mine`, `flare`, `smoke`, `decoy`, `mining_rig`, `compressing_rig`, `warp_beacon`), the first of them ready to use
+//! `emp_mine`, `flare`, `smoke`, `decoy`, `mining_rig`, `compressing_rig`, `canister_depot`,
+//! `warp_beacon`), the first of them ready to use
 //! (`KYPER_HOLD=item@1-1.05`), and `KYPER_WEAPON=cannon` fits that
 //! weapon (`mining_laser`, `cannon`, `charge_cannon`, `grenade_launcher`, `ion_cannon`).
 //!
@@ -88,7 +89,9 @@
 //! biggest rocks, the derelicts, the mines, the rocks with crystals and the extraction zones lie, to put the ship next to one. `KYPER_RIG=1` then sets a
 //! drilling mining rig on the rock with crystals nearest the first local ship, once, to look at one
 //! (`KYPER_RIG=compressing` a compressing rig, on the nearest with common ones; local
-//! matches only; screenshot runs can't aim one). `KYPER_CAMERA_HEIGHT=<m>` sets the
+//! matches only; screenshot runs can't aim one). `KYPER_DEPOT=<canisters>` likewise sets a
+//! canister depot of that ship on the nearest rock, with that many of its canisters floating off
+//! its tip for the collectors to fetch. `KYPER_CAMERA_HEIGHT=<m>` sets the
 //! follow camera's height (70 m with one view), to look at things closer up.
 //! `KYPER_GRAPPLERS=<count>` keeps that many grapplers within 30 m of the first local ship,
 //! new ones appearing 14 m off where `KYPER_AIM` points, so held fire shoots one after the
@@ -107,7 +110,8 @@
 //! stage that `KYPER_GUARD_ALERT` holds, whose ships may carry data cores.
 //! `KYPER_BREAKUPS=grappler,scavenger` keeps breaking up one of each of those in front of the
 //! first local ship, a row for each: the next one along every 0.15 s, so one screenshot shows a
-//! burst at every age (`nest`, `canister`, `mining_rig`, `probe`, `decoy`, `guard_probe`,
+//! burst at every age (`nest`, `canister`, `mining_rig`, `canister_depot`,
+//! `collector`, `probe`, `decoy`, `guard_probe`,
 //! `guard_scout`; local matches only).
 //! `KYPER_SHIP_ENDS=<dx>,<dy>,<secs>` puts a ship of every end that far (m) from the first local
 //! ship and destroys them `secs` into the match, 8 m apart along x: a derelict, an explosion and a
@@ -186,6 +190,7 @@ use bevy_inspector_egui::quick::WorldInspectorPlugin;
 use kyper_sim::asteroid::{AsteroidFieldConfig, asteroid_bundle};
 use kyper_sim::breakup::BREAKUP_TICKS;
 use kyper_sim::canister::canister_bundle;
+use kyper_sim::depot::spawn_depot;
 use kyper_sim::grappler::grappler_bundle;
 use kyper_sim::rig::spawn_rig;
 use kyper_sim::salvage::{DerelictLoot, Loot, Stowage};
@@ -355,6 +360,7 @@ pub fn plugin(app: &mut App) {
             fill_hatches.run_if(|| std::env::var_os("KYPER_LOOT").is_some()),
             ready_first_item.run_if(|| std::env::var_os("KYPER_ITEMS").is_some()),
             set_rig_once.run_if(|| std::env::var_os("KYPER_RIG").is_some()),
+            set_depot_once.run_if(|| std::env::var_os("KYPER_DEPOT").is_some()),
             drop_guard_probe_once.run_if(|| std::env::var_os("KYPER_GUARD_PROBE_AT").is_some()),
             line_up_breakups.run_if(|| std::env::var_os("KYPER_BREAKUPS").is_some()),
             show_ship_ends.run_if(|| std::env::var_os("KYPER_SHIP_ENDS").is_some()),
@@ -1010,6 +1016,7 @@ fn item_named(name: &str) -> Option<ItemKind> {
         "smoke" => Some(ItemKind::Smoke),
         "decoy" => Some(ItemKind::Decoy),
         "mining_rig" => Some(ItemKind::MiningRig),
+        "canister_depot" => Some(ItemKind::CanisterDepot),
         "compressing_rig" => Some(ItemKind::CompressingRig),
         "warp_beacon" => Some(ItemKind::WarpBeacon),
         _ => None,
@@ -1655,6 +1662,8 @@ fn line_up_breakups(
             "nest" => (Breakable::Nest, 1.6),
             "canister" => (Breakable::Canister, 0.63),
             "mining_rig" => (Breakable::Rig(RigKind::Mining), 0.8),
+            "collector" => (Breakable::Collector, 0.5),
+            "canister_depot" => (Breakable::CanisterDepot, 1.3),
             "probe" => (Breakable::Probe, 0.25),
             "decoy" => (Breakable::Decoy, 0.3),
             "guard_probe" => (Breakable::GuardProbe, 0.55),
@@ -1694,15 +1703,29 @@ fn set_rig_once(
     if *set {
         return;
     }
-    // The spot nearest the ship on any rock with crystals.
-    let nearest = rocks
+    let drillable = rocks
         .iter()
         .filter(|(.., deposit)| kind.drills(deposit.kind))
-        .filter_map(|(rock, section, position, rotation, _)| {
+        .map(|(rock, section, position, rotation, _)| (rock, section, position, rotation));
+    // The rocks may come a frame after the ships.
+    let Some((spot, pose)) = nearest_machine_spot(ship.0, drillable) else {
+        return;
+    };
+    *set = true;
+    spawn_rig(&mut commands, &config, kind, name.clone(), spot, pose);
+    info!("KYPER_RIG: rig set at {}", spot.surface);
+}
+
+/// The spot nearest to `at` on any of `rocks`, and that rock's pose.
+fn nearest_machine_spot<'a>(
+    at: Vec2,
+    rocks: impl Iterator<Item = (Entity, &'a CrossSection, &'a Position, &'a Rotation)>,
+) -> Option<(MachineSpot, Isometry2d)> {
+    rocks
+        .filter_map(|(rock, section, position, rotation)| {
             let pose = Isometry2d::new(position.0, Rot2::from(*rotation));
-            let local_ship = pose.inverse() * ship.0;
-            let (surface, normal) = section.nearest_surface(local_ship)?;
-            let spot = RigSpot {
+            let (surface, normal) = section.nearest_surface(pose.inverse() * at)?;
+            let spot = MachineSpot {
                 rock,
                 surface: pose * surface,
                 normal: pose.rotation * normal,
@@ -1710,16 +1733,64 @@ fn set_rig_once(
             Some((spot, pose))
         })
         .min_by(|(a, _), (b, _)| {
-            let distance = |spot: &RigSpot| spot.surface.distance(ship.0);
+            let distance = |spot: &MachineSpot| spot.surface.distance(at);
             distance(a).total_cmp(&distance(b))
-        });
+        })
+}
+
+/// `KYPER_DEPOT`, see the module docs.
+#[expect(clippy::too_many_arguments)]
+fn set_depot_once(
+    mut commands: Commands,
+    mut set: Local<bool>,
+    config: Res<DepotConfig>,
+    tug_config: Res<TugConfig>,
+    canister_config: Res<CanisterConfig>,
+    local_ships: Res<LocalShips>,
+    ships: Query<(&Position, &Name), With<Ship>>,
+    rocks: Query<(Entity, &CrossSection, &Position, &Rotation)>,
+) {
+    let Some((ship, name)) = local_ships.0.first().and_then(|&ship| ships.get(ship).ok()) else {
+        return;
+    };
+    if *set {
+        return;
+    }
     // The rocks may come a frame after the ships.
-    let Some((spot, pose)) = nearest else {
+    let Some((spot, pose)) = nearest_machine_spot(ship.0, rocks.iter()) else {
         return;
     };
     *set = true;
-    spawn_rig(&mut commands, &config, kind, name.clone(), spot, pose);
-    info!("KYPER_RIG: rig set at {}", spot.surface);
+    spawn_depot(
+        &mut commands,
+        &config,
+        &tug_config,
+        name.clone(),
+        spot,
+        pose,
+    );
+    let count: u32 = std::env::var("KYPER_DEPOT")
+        .ok()
+        .and_then(|count| count.parse().ok())
+        .unwrap_or(0);
+    for index in 0..count {
+        // Fanned out off the depot's tip.
+        let angle = (index as f32 + 0.5) / count as f32 * 2.0 - 1.0;
+        let away = Rot2::radians(angle) * spot.normal;
+        let canister = Canister {
+            crystals: Crystals::of(CrystalKind::Common, canister_config.capacity),
+            custody: Custody::PushedOut {
+                owner: name.clone(),
+            },
+        };
+        commands.spawn(canister_bundle(
+            &canister_config,
+            canister,
+            spot.surface + away * (14.0 + 3.0 * index as f32),
+            Rot2::radians(angle * 2.0),
+        ));
+    }
+    info!("KYPER_DEPOT: depot set at {}", spot.surface);
 }
 
 /// Applies `KYPER_SEED` and `KYPER_NO_AI` (see the module docs).
@@ -1890,9 +1961,7 @@ fn drop_items(
     }
     // And canisters, half full, of a mined kind and a compact one of the same colour.
     for (kind, x) in [(CrystalKind::Rare, -5.0), (CrystalKind::Condensed, -6.5)] {
-        let canister = Canister {
-            crystals: Crystals::of(kind, canister_config.capacity / 2),
-        };
+        let canister = Canister::unowned(Crystals::of(kind, canister_config.capacity / 2));
         commands.spawn(canister_bundle(
             &canister_config,
             canister,

@@ -429,8 +429,9 @@ impl Plugin for ProtocolPlugin {
         app.component::<Decoy>().replicate().predict();
         // The target is chosen by the server; latching, reeling and retreating are predicted.
         app.component::<Grappler>().replicate().predict();
-        // The loot is chosen and delivered by the server; fetching and towing are predicted.
-        app.component::<Scavenger>().replicate().predict();
+        // The loot is chosen by the server, which takes it over at home; fetching and towing are
+        // predicted.
+        app.component::<Tug>().replicate().predict();
         // The store only changes on delivery, which the server makes.
         app.component::<Nest>().replicate();
         // The target is chosen by the server; sweep, aim and shots are predicted.
@@ -953,9 +954,7 @@ mod tests {
         let canister = world
             .spawn(canister_bundle(
                 &canister_config,
-                Canister {
-                    crystals: Crystals::default(),
-                },
+                Canister::unowned(Crystals::default()),
                 Vec2::new(45.0, 36.0),
                 Rot2::IDENTITY,
             ))

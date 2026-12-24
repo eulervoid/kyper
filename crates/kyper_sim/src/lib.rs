@@ -26,10 +26,13 @@ pub mod breakup;
 pub mod canister;
 pub mod canister_mount;
 pub mod clamp;
+mod collision;
 pub mod collision_assist;
 pub mod concealment;
 pub mod crystal;
 pub mod decoy;
+pub mod depot;
+pub(crate) mod detour;
 pub mod docking;
 pub mod drill;
 pub mod explosion;
@@ -81,6 +84,7 @@ pub mod smoke;
 pub mod survey;
 pub mod tally;
 pub mod transport;
+pub mod tug;
 pub mod turn_assist;
 pub mod valuable;
 pub mod warp_beacon;
@@ -100,7 +104,7 @@ pub mod prelude {
     pub use crate::asteroid_model::{AsteroidModel, AsteroidModelId, AsteroidModels};
     pub use crate::beam::{BeamConfig, BeamPull, ThrownBy, TractorBeam};
     pub use crate::breakup::{Breakable, Breakup};
-    pub use crate::canister::{Canister, CanisterConfig, CanisterTransfer};
+    pub use crate::canister::{Canister, CanisterConfig, CanisterTransfer, Custody};
     pub use crate::canister_mount::{CanisterMounts, MountedCanister};
     pub use crate::clamp::{Clamp, ClampConfig, ClampRefusal, ClampRocks, ClampStage, clamp_spot};
     pub use crate::collision_assist::{CollisionAssist, CollisionAssistConfig};
@@ -109,6 +113,7 @@ pub mod prelude {
         CrystalConfig, CrystalDeposit, CrystalKind, Crystals, DepositKind, HiddenVein,
     };
     pub use crate::decoy::{Decoy, DecoyConfig};
+    pub use crate::depot::{DepotConfig, DepotGround, DepotRefusal};
     pub use crate::docking::{DockRefusal, DockingConfig, DockingStage, dock_spot};
     pub use crate::drill::{AfterRetracting, Drill, DrillConfig};
     pub use crate::explosion::{Blast, Burst, EmpPulse, Explosion};
@@ -138,7 +143,7 @@ pub mod prelude {
         Gear, Haul, LastSegment, Loadout, LoadoutFitting, OwnPart, OwnParts, OwnSegment, TakenIn,
     };
     pub use crate::machine::{
-        Machine, MachineAlarm, MachineBodies, MachineBody, MachineConfig, MachineKind,
+        Machine, MachineAlarm, MachineBodies, MachineBody, MachineConfig, MachineKind, MachineSpot,
         MachineState, MachineTrouble, PackRefusal, Packing, machine_to_pack,
     };
     pub use crate::match_loop::{
@@ -156,7 +161,7 @@ pub mod prelude {
     pub use crate::probe::{Probe, ProbeConfig, ProbeKind, ProspectorTask};
     pub use crate::procedural_rock::RockFamily;
     pub use crate::rarity::Rarity;
-    pub use crate::rig::{Rig, RigConfig, RigKind, RigRefusal, RigRocks, RigSpot, rig_spot};
+    pub use crate::rig::{Rig, RigConfig, RigKind, RigRefusal, RigRocks, rig_spot};
     pub use crate::rng::SimRng;
     pub use crate::rock_mesh::RockMesh;
     pub use crate::rocket::RocketConfig;
@@ -164,7 +169,7 @@ pub mod prelude {
         AbandonShip, Derelict, DerelictKind, Salvage, SalvageConfig, SalvageSpot, SpotState,
     };
     pub use crate::scan::{CargoReport, CargoScan, LastScanned, ScanConfig};
-    pub use crate::scavenger::{Nest, Scavenger, ScavengerConfig, ScavengerTask};
+    pub use crate::scavenger::{Nest, ScavengerConfig};
     pub use crate::seeker::{Seeker, SeekerConfig};
     pub use crate::sentry::{Sentry, SentryConfig, SentryMode, SentryMount};
     pub use crate::ship::{
@@ -181,6 +186,7 @@ pub mod prelude {
         BeaconCharge, CONTAINERS, Container, Course, Lane, Transport, TransportConfig,
         TransportState, WarpOut, WarpOutTraveller,
     };
+    pub use crate::tug::{Tug, TugConfig, TugKind, TugTask};
     pub use crate::turn_assist::{HullTurn, TurnAssist, TurnAssistConfig};
     pub use crate::valuable::Valuable;
     pub use crate::weapon::{
@@ -339,7 +345,7 @@ impl Plugin for SimPlugin {
                     canister::plugin,
                     canister_mount::plugin,
                     (clamp::plugin, drill::plugin),
-                    (machine::plugin, rig::plugin),
+                    (machine::plugin, rig::plugin, depot::plugin),
                 ),
                 (transport::plugin, docking::plugin, extraction_zone::plugin),
                 // Hazards.
@@ -348,7 +354,7 @@ impl Plugin for SimPlugin {
                     seeker::plugin,
                     sentry::plugin,
                     grappler::plugin,
-                    scavenger::plugin,
+                    (tug::plugin, scavenger::plugin),
                     explosion::plugin,
                 ),
                 (light::plugin, concealment::plugin, slice::plugin),

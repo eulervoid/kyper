@@ -22,7 +22,8 @@ use bevy::{
 use kyper_sim::prelude::*;
 
 use super::{
-    FLARE_LIGHT_COLOR, LightPool, RIG_LIGHT_COLOR, SEARCHLIGHT_COLOR, SHIP_LIGHT_COLOR,
+    DEPOT_LIGHT_COLOR, FLARE_LIGHT_COLOR, LightPool, RIG_LIGHT_COLOR, SEARCHLIGHT_COLOR,
+    SHIP_LIGHT_COLOR,
     slice_rows::{LampPlace, LampShows, PlaneLamp},
 };
 use crate::camera::FollowCamera;
@@ -101,7 +102,7 @@ fn shine_sim_lights(
             Option<&SimLightLamps>,
             Has<Sentry>,
             Has<Flare>,
-            Has<Rig>,
+            Option<&Machine>,
         ),
         Without<Mine>,
     >,
@@ -114,7 +115,7 @@ fn shine_sim_lights(
         commands.entity(lamps.cone).despawn();
         commands.entity(owner).remove::<SimLightLamps>();
     }
-    for (owner, source, owner_transform, lamps, sentry, flare, rig) in &sources {
+    for (owner, source, owner_transform, lamps, sentry, flare, machine) in &sources {
         let lamps = match lamps {
             Some(lamps) => lamps,
             None => {
@@ -142,11 +143,12 @@ fn shine_sim_lights(
                 continue;
             }
         };
-        let color = Color::LinearRgba(match (sentry, flare, rig) {
+        let color = Color::LinearRgba(match (sentry, flare, machine.map(|machine| machine.kind)) {
             (true, _, _) => SEARCHLIGHT_COLOR,
             (false, true, _) => FLARE_LIGHT_COLOR,
-            (false, false, true) => RIG_LIGHT_COLOR,
-            (false, false, false) => SHIP_LIGHT_COLOR,
+            (false, false, Some(MachineKind::Rig(_))) => RIG_LIGHT_COLOR,
+            (false, false, Some(MachineKind::CanisterDepot)) => DEPOT_LIGHT_COLOR,
+            (false, false, None) => SHIP_LIGHT_COLOR,
         });
         let to_local = owner_transform.rotation().inverse();
         if let (Ok((mut light, mut lamp)), Some(pool)) = (pools.get_mut(lamps.pool), source.pool())

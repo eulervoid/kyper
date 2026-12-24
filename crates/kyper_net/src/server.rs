@@ -68,7 +68,7 @@ impl Plugin for NetServerPlugin {
         .add_observer(replicate_predicted::<Sentry>)
         .add_observer(replicate_predicted::<Grappler>)
         .add_observer(replicate_predicted::<GuardScout>)
-        .add_observer(replicate_predicted::<Scavenger>)
+        .add_observer(replicate_predicted::<Tug>)
         .add_observer(replicate_predicted::<Nest>)
         .add_observer(replicate_predicted::<Derelict>)
         .add_observer(shots::replicate_shot.run_if(is_authoritative))

@@ -686,6 +686,16 @@ fn item(sketch: &mut Sketch, kind: ItemKind) {
             sketch.ink = 0.6;
             sketch.line((1.0, 13.0), (13.0, 13.0));
         }
+        // The pylon on its rock, with canisters on both flanks.
+        ItemKind::CanisterDepot => {
+            sketch.line((7.0, 1.0), (7.0, 13.0));
+            for y in [3.0, 7.5] {
+                sketch.polygon(&[(1.5, y), (5.5, y), (5.5, y + 2.5), (1.5, y + 2.5)]);
+                sketch.polygon(&[(8.5, y), (12.5, y), (12.5, y + 2.5), (8.5, y + 2.5)]);
+            }
+            sketch.ink = 0.6;
+            sketch.line((1.0, 13.0), (13.0, 13.0));
+        }
         // Two half rings that don't meet round a core, as its model.
         ItemKind::WarpBeacon => {
             let center = (7.0, 7.0);

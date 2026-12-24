@@ -21,7 +21,8 @@ use crate::guards::GUARD_ACCENT;
 use crate::hit::{HitAssets, spawn_spark_ring};
 use crate::lighting::{LightPool, MediaGrid};
 use crate::render::{
-    CRYSTAL_COLOR, DECOY_COLOR, GRAPPLER_LENS_LIGHT, LocalSight, PROBE_COLOR, SCAVENGER_LENS_LIGHT,
+    COLLECTOR_LENS_LIGHT, CRYSTAL_COLOR, DECOY_COLOR, GRAPPLER_LENS_LIGHT, LocalSight, PROBE_COLOR,
+    SCAVENGER_LENS_LIGHT,
 };
 
 /// Just over the plane the thing was in, so pieces that survive don't cut through the cloud.
@@ -108,6 +109,7 @@ fn breakup_look(of: Breakable) -> BreakupLook {
     match of {
         Breakable::Grappler => wreckage(1.0, 1.4, Some(GRAPPLER_LENS_LIGHT.color)),
         Breakable::Scavenger => wreckage(1.0, 1.4, Some(SCAVENGER_LENS_LIGHT.color)),
+        Breakable::Collector => wreckage(1.0, 1.4, Some(COLLECTOR_LENS_LIGHT.color)),
         Breakable::GuardScout => wreckage(1.0, 1.4, lamp(GUARD_ACCENT)),
         Breakable::GuardProbe => wreckage(1.0, 1.4, lamp(GUARD_ACCENT)),
         Breakable::Probe => wreckage(0.4, 0.9, lamp(PROBE_COLOR)),
@@ -119,6 +121,7 @@ fn breakup_look(of: Breakable) -> BreakupLook {
         Breakable::Rig(RigKind::Compressing) => {
             wreckage(1.7, 1.7, Some(crate::mining::BEACON_LIGHT.color))
         }
+        Breakable::CanisterDepot => wreckage(1.4, 1.6, Some(COLLECTOR_LENS_LIGHT.color)),
         Breakable::ShipPart => wreckage(1.0, 1.2, None),
         // Long dead: nothing in it sparks any more.
         Breakable::DerelictShip => BreakupLook {

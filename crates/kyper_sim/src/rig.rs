@@ -1,6 +1,6 @@
 //! Rigs (`docs/PLAN.md` §6.4): drills that work on their own.
 //!
-//! A rig is an item. Used with the turret on a rock with crystals within `reach` ([`rig_spot`]), it is
+//! A rig is an item. Used with the turret on a rock with crystals within reach ([`rig_spot`]), it is
 //! set up there as a machine ([`crate::machine`]) and drills into its store, slower than a ship
 //! ([`RigConfig::speed`], [`crate::drill`]) but for as long as it stands. Each time the store
 //! holds a canister's worth, it pushes it out as a full canister ([`crate::canister`]), loose
@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::asteroid::Asteroid;
 use crate::breakup::Breakable;
-use crate::canister::{Canister, CanisterConfig, canister_bundle};
+use crate::canister::{Canister, CanisterConfig, Custody, canister_bundle};
 use crate::crystal::{
     CrystalConfig, CrystalDeposit, CrystalKind, Crystals, DepositKind, Spill, spawn_crystal_pickups,
 };
@@ -29,7 +29,9 @@ use crate::health::Destroyed;
 use crate::hold::Hold;
 use crate::input::{PreviousShipInput, ShipInput};
 use crate::item::{ItemKind, pressed_item};
-use crate::machine::{Machine, MachineBody, MachineKind, PackedUp, machine_bundle};
+use crate::machine::{
+    Machine, MachineBody, MachineConfig, MachineKind, MachineSpot, PackedUp, machine_bundle,
+};
 use crate::pickup::PickupConfig;
 use crate::rng::SimRng;
 use crate::ship::{Ship, ShipInactive, Turret};
@@ -40,8 +42,6 @@ use crate::{SimSet, is_authoritative};
 #[derive(Resource, Reflect, Debug, Clone)]
 #[reflect(Resource)]
 pub struct RigConfig {
-    /// How far (m) along its turret from its centre a ship can set a rig.
-    pub reach: f32,
     pub mining: RigSpec,
     pub compressing: RigSpec,
     /// Units of each kind a mining rig pushes out in a canister: the rarer the kind, the slower
@@ -66,7 +66,6 @@ pub struct RigSpec {
 impl Default for RigConfig {
     fn default() -> Self {
         Self {
-            reach: 12.0,
             mining: RigSpec {
                 speed: 0.4,
                 body: MachineBody {
@@ -217,20 +216,11 @@ pub type RigRocks<'w, 's> = Query<
     With<Asteroid>,
 >;
 
-/// Where on a rock a rig is set: a point on its surface and the outward normal there, both
-/// in world space.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct RigSpot {
-    pub rock: Entity,
-    pub surface: Vec2,
-    pub normal: Vec2,
-}
-
 /// Where a ship would set a rig of `kind` now, or why it can't. The authority sets it by this; a
 /// client tells its player why a press did nothing.
 #[allow(clippy::too_many_arguments)]
 pub fn rig_spot(
-    config: &RigConfig,
+    config: &MachineConfig,
     kind: RigKind,
     spatial: &SpatialQuery,
     rocks: &RigRocks,
@@ -239,29 +229,24 @@ pub fn rig_spot(
     turret: &Turret,
     hold: &Hold,
     survey: &Survey,
-) -> Result<RigSpot, RigRefusal> {
+) -> Result<MachineSpot, RigRefusal> {
     if hold.count(kind.item()) == 0 {
         return Err(RigRefusal::NoRig);
     }
-    let direction = Dir2::new(turret.direction()).unwrap_or(Dir2::Y);
-    let filter = SpatialQueryFilter::from_excluded_entities([ship]);
-    let hit = spatial
-        .cast_ray(position, direction, config.reach, true, &filter)
+    let spot = config
+        .rock_in_reach(spatial, ship, position, turret, |hit| rocks.contains(hit))
         .ok_or(RigRefusal::NoRockInReach)?;
     let (_, _, deposit) = rocks
-        .get(hit.entity)
+        .get(spot.rock)
         .map_err(|_| RigRefusal::NoRockInReach)?;
     let deposit = deposit
-        .or_else(|| survey.deposit_in(hit.entity))
+        .or_else(|| survey.deposit_in(spot.rock))
         .ok_or(RigRefusal::NoCrystals)?;
-    if !kind.drills(deposit.kind) {
-        return Err(RigRefusal::WrongCrystals);
+    if kind.drills(deposit.kind) {
+        Ok(spot)
+    } else {
+        Err(RigRefusal::WrongCrystals)
     }
-    Ok(RigSpot {
-        rock: hit.entity,
-        surface: position + *direction * hit.distance,
-        normal: hit.normal,
-    })
 }
 
 pub(crate) fn plugin(app: &mut App) {
@@ -303,9 +288,10 @@ pub(crate) fn plugin(app: &mut App) {
 /// rock with crystals there, showing or found by the ship's prospectors; the rig leaves the
 /// hold.
 #[allow(clippy::type_complexity)]
-fn set_rigs(
+pub(crate) fn set_rigs(
     mut commands: Commands,
     config: Res<RigConfig>,
+    machine_config: Res<MachineConfig>,
     spatial: SpatialQuery,
     rocks: RigRocks,
     mut ships: Query<
@@ -327,7 +313,15 @@ fn set_rigs(
             continue;
         };
         let Ok(spot) = rig_spot(
-            &config, kind, &spatial, &rocks, ship, position.0, turret, &hold, survey,
+            &machine_config,
+            kind,
+            &spatial,
+            &rocks,
+            ship,
+            position.0,
+            turret,
+            &hold,
+            survey,
         ) else {
             continue;
         };
@@ -346,43 +340,27 @@ fn set_rigs(
     }
 }
 
-/// How a rig stands on `spot`: on the surface, bottom (-Y) towards the rock.
-pub(crate) fn standing_pose(body: &MachineBody, spot: &RigSpot) -> Isometry2d {
-    Isometry2d::new(
-        spot.surface + spot.normal * (body.half_size.y + 0.05),
-        Rot2::radians(Vec2::Y.angle_to(spot.normal)),
-    )
-}
-
-/// Sets a drilling rig of `kind` of the ship named `owner` on `spot`, welded to its rock, which stands at
-/// `rock_pose`.
+/// Sets a drilling rig of `kind` of the ship named `owner` on `spot`, welded to its rock, which
+/// stands at `rock_pose`.
 pub fn spawn_rig(
     commands: &mut Commands,
     config: &RigConfig,
     kind: RigKind,
     owner: Name,
-    spot: RigSpot,
+    spot: MachineSpot,
     rock_pose: Isometry2d,
 ) -> Entity {
-    let body = &config.of(kind).body;
-    let pose = standing_pose(body, &spot);
     let name = match kind {
         RigKind::Mining => "Mining rig",
         RigKind::Compressing => "Compressing rig",
     };
+    let body = &config.of(kind).body;
     commands
         .spawn((
             Name::new(name),
             Rig::default(),
             Breakable::Rig(kind),
-            machine_bundle(
-                MachineKind::Rig(kind),
-                owner,
-                body,
-                pose,
-                spot.rock,
-                rock_pose,
-            ),
+            machine_bundle(MachineKind::Rig(kind), owner, body, spot, rock_pose),
         ))
         .id()
 }
@@ -395,7 +373,7 @@ fn press_commons(config: Res<RigConfig>, mut rigs: Query<(&mut Rig, &Machine)>) 
             MachineKind::Rig(RigKind::Compressing) => {
                 rig.store.units_of(CrystalKind::Common) / config.commons_per_condensed.max(1)
             }
-            MachineKind::Rig(RigKind::Mining) => 0,
+            MachineKind::Rig(RigKind::Mining) | MachineKind::CanisterDepot => 0,
         };
         if units > 0 {
             let commons = units * config.commons_per_condensed;
@@ -406,20 +384,23 @@ fn press_commons(config: Res<RigConfig>, mut rigs: Query<(&mut Rig, &Machine)>) 
 }
 
 /// A drilling rig with a full store pushes it out as a canister beside it.
-fn push_out_canisters(
+pub(crate) fn push_out_canisters(
     mut commands: Commands,
     config: Res<RigConfig>,
     canister_config: Res<CanisterConfig>,
     mut rigs: Query<(&mut Rig, &Machine, &Position, &Rotation, &LinearVelocity)>,
 ) {
     for (mut rig, machine, position, rotation, velocity) in &mut rigs {
-        let MachineKind::Rig(kind) = machine.kind;
+        let MachineKind::Rig(kind) = machine.kind else {
+            continue;
+        };
         if !machine.is_working() || config.store_fill(kind, &rig.store) < 1.0 {
             continue;
         }
         commands.spawn(pushed_out_canister(
             &config.of(kind).body,
             &canister_config,
+            machine.owner.clone(),
             std::mem::take(&mut rig.store),
             (position, rotation, velocity),
         ));
@@ -438,11 +419,14 @@ fn leave_stores_behind(
         let Ok((rig, machine, position, rotation, velocity)) = rigs.get(event.machine) else {
             continue;
         };
-        let MachineKind::Rig(kind) = machine.kind;
+        let MachineKind::Rig(kind) = machine.kind else {
+            continue;
+        };
         if !rig.store.is_empty() {
             commands.spawn(pushed_out_canister(
                 &config.of(kind).body,
                 &canister_config,
+                machine.owner.clone(),
                 rig.store,
                 (position, rotation, velocity),
             ));
@@ -450,11 +434,12 @@ fn leave_stores_behind(
     }
 }
 
-/// A canister with `crystals`, out of the side of a rig, away from the rock, drifting off
-/// slowly.
+/// A canister of `owner`'s with `crystals`, out of the side of a rig, away from the rock,
+/// drifting off slowly.
 fn pushed_out_canister(
     body: &MachineBody,
     canister_config: &CanisterConfig,
+    owner: Name,
     crystals: Crystals,
     (position, rotation, velocity): (&Position, &Rotation, &LinearVelocity),
 ) -> impl Bundle + use<> {
@@ -463,7 +448,10 @@ fn pushed_out_canister(
     (
         canister_bundle(
             canister_config,
-            Canister { crystals },
+            Canister {
+                crystals,
+                custody: Custody::PushedOut { owner },
+            },
             position.0 + side * offset,
             Rot2::from(*rotation),
         ),

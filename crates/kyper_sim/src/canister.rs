@@ -7,10 +7,11 @@
 //! beam holds a canister, or it is on a mount, the ship moves crystals of a kind from its
 //! hold into it and back ([`InventoryAction::FillCanister`],
 //! [`InventoryAction::EmptyCanister`]). A transport collects canisters that come close
-//! ([`crate::transport`]), whoever filled them; shooting one open spills its contents.
+//! ([`crate::transport`]), whoever filled them, and a depot's drones moor those of their owner's
+//! machines at it ([`crate::depot`]); shooting one open spills its contents.
 
 use avian2d::prelude::*;
-use bevy::prelude::*;
+use bevy::{ecs::entity::MapEntities, prelude::*};
 use serde::{Deserialize, Serialize};
 
 use std::f32::consts::TAU;
@@ -35,6 +36,7 @@ use crate::rng::SimRng;
 use crate::salvage::Derelict;
 use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipInactive};
+use crate::weld::Weld;
 use crate::{SimSet, SimTick, is_authoritative};
 
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -75,11 +77,98 @@ impl Default for CanisterConfig {
 #[derive(Component, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 #[require(crate::light::Observable, Breakable = Breakable::Canister, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
+#[component(map_entities)]
 pub struct Canister {
     pub crystals: Crystals,
+    pub custody: Custody,
+}
+
+/// Whose a canister is, and whether a depot has it ([`crate::depot`]). Owners are the `Name`s of
+/// ships, as a [`Machine`](crate::machine::Machine)'s.
+#[derive(Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Custody {
+    /// Nobody's: it was never a machine's, or a ship other than the owner's has taken it.
+    #[default]
+    Unowned,
+    /// A machine of `owner`'s pushed it out, and it is adrift.
+    PushedOut { owner: Name },
+    /// The depot draws it into its berth, and lets it go if it isn't there by `until_tick`.
+    DrawnIn {
+        owner: Name,
+        depot: Entity,
+        berth: u8,
+        until_tick: u64,
+    },
+    /// In its berth at the depot, which stands on `weld.asteroid`. The rock carries it along
+    /// (`depot::carry_moored_canisters`), without a joint.
+    Moored {
+        owner: Name,
+        depot: Entity,
+        berth: u8,
+        weld: Weld,
+    },
+}
+
+impl Custody {
+    /// The ship whose machine pushed it out, while no other ship has taken it.
+    pub fn owner(&self) -> Option<&Name> {
+        match self {
+            Custody::Unowned => None,
+            Custody::PushedOut { owner }
+            | Custody::DrawnIn { owner, .. }
+            | Custody::Moored { owner, .. } => Some(owner),
+        }
+    }
+
+    /// The depot that has it, and its berth there.
+    pub fn berth(&self) -> Option<(Entity, u8)> {
+        match *self {
+            Custody::Unowned | Custody::PushedOut { .. } => None,
+            Custody::DrawnIn { depot, berth, .. } | Custody::Moored { depot, berth, .. } => {
+                Some((depot, berth))
+            }
+        }
+    }
+
+    /// The same without its depot.
+    pub(crate) fn cast_off(&self) -> Custody {
+        self.owner()
+            .map_or(Custody::Unowned, |owner| Custody::PushedOut {
+                owner: owner.clone(),
+            })
+    }
+}
+
+impl MapEntities for Canister {
+    fn map_entities<M: EntityMapper>(&mut self, mapper: &mut M) {
+        match &mut self.custody {
+            Custody::Unowned | Custody::PushedOut { .. } => {}
+            Custody::DrawnIn { depot, .. } => *depot = mapper.get_mapped(*depot),
+            Custody::Moored { depot, weld, .. } => {
+                *depot = mapper.get_mapped(*depot);
+                weld.map_entities(mapper);
+            }
+        }
+    }
 }
 
 impl Canister {
+    /// Where on its depot's rock it is moored.
+    pub fn weld(&self) -> Option<&Weld> {
+        match &self.custody {
+            Custody::Moored { weld, .. } => Some(weld),
+            Custody::Unowned | Custody::PushedOut { .. } | Custody::DrawnIn { .. } => None,
+        }
+    }
+
+    /// One that is nobody's.
+    pub fn unowned(crystals: Crystals) -> Self {
+        Self {
+            crystals,
+            custody: Custody::Unowned,
+        }
+    }
+
     /// Whether another whole unit fits.
     pub fn has_room(&self, config: &CanisterConfig) -> bool {
         self.crystals.units() < config.capacity
@@ -154,7 +243,7 @@ pub(crate) fn spawn_thrown_canister(
     velocity: Vec2,
 ) {
     commands.spawn((
-        canister_bundle(config, Canister { crystals }, position, rotation),
+        canister_bundle(config, Canister::unowned(crystals), position, rotation),
         LinearVelocity(velocity),
     ));
 }
@@ -239,9 +328,7 @@ pub(crate) fn scatter_canisters(
     );
     for spot in spots {
         let rotation = Rot2::radians(rng.random_range(0.0..TAU));
-        let canister = Canister {
-            crystals: Crystals::NONE,
-        };
+        let canister = Canister::unowned(Crystals::NONE);
         commands.spawn(canister_bundle(&config, canister, spot, rotation));
     }
 }

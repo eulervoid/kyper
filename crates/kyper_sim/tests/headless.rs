@@ -788,7 +788,7 @@ fn empty_app() -> App {
             With<Derelict>,
             With<Grappler>,
             With<Nest>,
-            With<Scavenger>,
+            With<Tug>,
             With<Canister>,
             With<FogCloud>,
             With<ExtractionZone>,
@@ -2870,10 +2870,11 @@ fn a_shot_does_not_knock_a_rig_loose() {
 /// Holds the beam and the attach button on the machine above `ship` for `ticks`, or until it is
 /// gone, and returns after how many ticks it was.
 fn pack_up(app: &mut App, ship: Entity, machine: Entity, ticks: u32) -> Option<u32> {
-    hold_beam(app, ship, Vec2::Y, true);
+    let aim = Vec2::Y;
+    hold_beam(app, ship, aim, true);
     run_until(app, 64, |app| beam_target(app, ship) == Some(machine));
     app.world_mut().entity_mut(ship).insert(ShipInput {
-        aim: Vec2::Y,
+        aim,
         beam: true,
         attach: true,
         ..default()
@@ -3140,6 +3141,399 @@ fn speed_up_drills(app: &mut App, factor: f32) {
     config.exotic_rate *= factor;
 }
 
+/// A depot of "Owner" on the lower side of a rock at (0, 6.5) and 4 m in radius: its pylon hangs
+/// from about (0, 2.5) down to -2.7. The ship "Owner" is far off to its left.
+fn depot_setup() -> (App, Entity, Entity) {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::new(0.0, -6.5));
+    app.world_mut().entity_mut(ship).insert(Name::new("Owner"));
+    spawn_test_asteroid(&mut app, Vec2::new(0.0, 6.5), 4.0);
+    app.update();
+    let depot = set_test_depot(&mut app, ship).expect("a depot should be set");
+    teleport(&mut app, ship, Vec2::new(-40.0, -30.0));
+    set_velocity(&mut app, ship, Vec2::ZERO);
+    (app, ship, depot)
+}
+
+fn set_test_depot(app: &mut App, ship: Entity) -> Option<Entity> {
+    give_items(app, ship, ItemKind::CanisterDepot, 1);
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        aim: Vec2::Y,
+        ..default()
+    });
+    app.update();
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        aim: Vec2::Y,
+        use_item: Some(ItemKind::CanisterDepot),
+        ..default()
+    });
+    app.update();
+    app.world_mut()
+        .entity_mut(ship)
+        .insert(ShipInput::default());
+    app.update();
+    let mut machines = app.world_mut().query::<(Entity, &Machine)>();
+    machines
+        .iter(app.world())
+        .find(|(_, machine)| machine.kind == MachineKind::CanisterDepot)
+        .map(|(entity, _)| entity)
+}
+
+/// A canister that a machine of `owner` pushed out.
+fn spawn_pushed_out_canister(app: &mut App, owner: &str, at: Vec2, units: u32) -> Entity {
+    let canister = spawn_loose_canister(app, at, units);
+    app.world_mut()
+        .get_mut::<Canister>(canister)
+        .unwrap()
+        .custody = Custody::PushedOut {
+        owner: Name::new(owner.to_string()),
+    };
+    canister
+}
+
+fn custody(app: &App, canister: Entity) -> &Custody {
+    &app.world().get::<Canister>(canister).unwrap().custody
+}
+
+fn is_moored(app: &App, canister: Entity) -> bool {
+    matches!(custody(app, canister), Custody::Moored { .. })
+}
+
+/// Puts canisters of `units` into the first `count` berths of `depot`.
+fn moor_canisters(app: &mut App, depot: Entity, count: u8, units: u32) -> Vec<Entity> {
+    use avian2d::prelude::{Position, Rotation};
+    let config = app.world().resource::<DepotConfig>().clone();
+    let rock = app.world().get::<Machine>(depot).unwrap().rock().unwrap();
+    let pose = |app: &App, entity: Entity| {
+        Isometry2d::new(
+            pos(app, entity),
+            Rot2::from(*app.world().get::<Rotation>(entity).unwrap()),
+        )
+    };
+    let (rock_pose, depot_pose) = (pose(app, rock), pose(app, depot));
+    let moored = (0..count)
+        .map(|berth| {
+            let at = depot_pose * config.berth_pose(berth);
+            let canister = spawn_loose_canister(app, at.translation, units);
+            app.world_mut().entity_mut(canister).insert((
+                Canister {
+                    crystals: common(units),
+                    custody: Custody::Moored {
+                        owner: Name::new("Owner"),
+                        depot,
+                        berth,
+                        weld: kyper_sim::weld::Weld::new(rock, rock_pose, at),
+                    },
+                },
+                Position(at.translation),
+                Rotation::from(at.rotation),
+            ));
+            canister
+        })
+        .collect();
+    app.update();
+    moored
+}
+
+fn collectors(app: &mut App) -> Vec<Entity> {
+    let mut tugs = app.world_mut().query::<(Entity, &Tug)>();
+    tugs.iter(app.world())
+        .filter(|(_, tug)| matches!(tug.kind, TugKind::Collector { .. }))
+        .map(|(entity, _)| entity)
+        .collect()
+}
+
+/// The collectors fetch what their owner's machines pushed out, from round the rock too, and
+/// moor it. They leave alone what is someone else's, nobody's, empty or too far off, and wait
+/// on their perches in between.
+#[test]
+fn collectors_moor_the_canisters_of_their_owner() {
+    let (mut app, _, depot) = depot_setup();
+    let own = [
+        Vec2::new(20.0, -8.0),
+        Vec2::new(-15.0, 4.0),
+        // Behind the rock.
+        Vec2::new(1.0, 17.0),
+        Vec2::new(5.0, -12.0),
+        Vec2::new(-30.0, 25.0),
+    ]
+    .map(|at| spawn_pushed_out_canister(&mut app, "Owner", at, 12));
+    let others = [
+        spawn_pushed_out_canister(&mut app, "Rival", Vec2::new(12.0, -4.0), 12),
+        spawn_pushed_out_canister(&mut app, "Owner", Vec2::new(14.0, -12.0), 0),
+        spawn_pushed_out_canister(&mut app, "Owner", Vec2::new(66.0, -8.0), 12),
+        spawn_loose_canister(&mut app, Vec2::new(-12.0, -8.0), 12),
+    ];
+    let custody_before = others.map(|canister| custody(&app, canister).clone());
+    run_until(&mut app, 64 * 60, |app| {
+        own.iter().all(|&canister| is_moored(app, canister))
+    });
+    for canister in own {
+        assert!(
+            is_moored(&app, canister),
+            "{:?} at {}",
+            custody(&app, canister),
+            pos(&app, canister)
+        );
+        assert!(pos(&app, canister).distance(pos(&app, depot)) < 3.0);
+    }
+    let health_before = health(&app, depot);
+    for _ in 0..64 * 5 {
+        app.update();
+    }
+    for (canister, before) in others.into_iter().zip(custody_before) {
+        assert_eq!(*custody(&app, canister), before);
+    }
+    assert_eq!(health(&app, depot), health_before);
+    let config = app.world().resource::<DepotConfig>().clone();
+    let facing = *app
+        .world()
+        .get::<avian2d::prelude::Rotation>(depot)
+        .unwrap();
+    for drone in collectors(&mut app) {
+        assert_eq!(task(&app, drone), TugTask::Waiting);
+        let perched = (0..config.collectors)
+            .map(|perch| pos(&app, depot) + facing * config.perch(perch))
+            .any(|perch| pos(&app, drone).distance(perch) < 1.0);
+        assert!(perched, "{} is on its perch", pos(&app, drone));
+    }
+}
+
+/// Filling a depot leaves its rock about where it is: what the collectors bring bumps into it at
+/// times, but what is moored doesn't push it along.
+#[test]
+fn a_depot_at_work_stays_put() {
+    use avian2d::prelude::LinearVelocity;
+    let (mut app, _, depot) = depot_setup();
+    let rock = app.world().get::<Machine>(depot).unwrap().rock().unwrap();
+    let rock_at = pos(&app, rock);
+    let units = app.world().resource::<CanisterConfig>().capacity;
+    let own = [0, 1, 2, 3, 4, 5, 6, 7].map(|index| {
+        let angle = (index as f32 + 0.5) / 4.0 - 1.0;
+        let away = Rot2::radians(angle) * Vec2::NEG_Y * (14.0 + 3.0 * index as f32);
+        spawn_pushed_out_canister(&mut app, "Owner", Vec2::new(0.0, 2.5) + away, units)
+    });
+    run_until(&mut app, 64 * 60, |app| {
+        own.iter().all(|&canister| is_moored(app, canister))
+    });
+    let moored = own.iter().filter(|&&own| is_moored(&app, own)).count();
+    assert_eq!(moored, 8);
+    let speed = app.world().get::<LinearVelocity>(rock).unwrap().length();
+    let moved = pos(&app, rock).distance(rock_at);
+    assert!(speed < 0.3 && moved < 5.0, "{speed} m/s, {moved} m");
+}
+
+/// With all berths taken the rest stays outside, until one is free again.
+#[test]
+fn a_depot_moors_as_many_as_it_has_berths() {
+    let (mut app, _, depot) = depot_setup();
+    let moored = moor_canisters(&mut app, depot, 7, 12);
+    let more =
+        [10.0, 14.0].map(|x| spawn_pushed_out_canister(&mut app, "Owner", Vec2::new(x, -8.0), 12));
+    let moored_of = |app: &App| more.iter().filter(|&&more| is_moored(app, more)).count();
+    run_until(&mut app, 64 * 30, |app| moored_of(app) == 1);
+    for _ in 0..64 * 5 {
+        app.update();
+    }
+    assert_eq!(moored_of(&app), 1, "no berth for the other");
+    assert!(moored.iter().all(|&canister| is_moored(&app, canister)));
+    app.world_mut().despawn(moored[3]);
+    run_until(&mut app, 64 * 30, |app| moored_of(app) == 2);
+    assert_eq!(moored_of(&app), 2);
+}
+
+/// A canister belongs to whose machine pushed it out until another ship has it on its beam. Its
+/// owner may move it about.
+#[test]
+fn another_ship_takes_a_canister_over() {
+    let mut app = empty_app();
+    let owner = spawn_test_ship(&mut app, Vec2::ZERO);
+    let thief = spawn_test_ship(&mut app, Vec2::new(20.0, 0.0));
+    for (ship, name) in [(owner, "Owner"), (thief, "Thief")] {
+        app.world_mut().entity_mut(ship).insert(Name::new(name));
+    }
+    let canister = spawn_pushed_out_canister(&mut app, "Owner", Vec2::new(10.0, 0.0), 12);
+    app.update();
+    hold_beam(&mut app, owner, Vec2::X, true);
+    run_until(&mut app, 64, |app| {
+        beam_target(app, owner) == Some(canister)
+    });
+    app.update();
+    hold_beam(&mut app, owner, Vec2::X, false);
+    app.update();
+    app.update();
+    assert_eq!(custody(&app, canister).owner(), Some(&Name::new("Owner")));
+    hold_beam(&mut app, thief, Vec2::NEG_X, true);
+    run_until(&mut app, 64, |app| {
+        beam_target(app, thief) == Some(canister)
+    });
+    app.update();
+    assert_eq!(*custody(&app, canister), Custody::Unowned);
+}
+
+/// Any ship takes a moored canister with its beam, onto its mounts too.
+#[test]
+fn a_thief_mounts_a_moored_canister() {
+    let (mut app, _, depot) = depot_setup();
+    let moored = moor_canisters(&mut app, depot, 8, 12);
+    let at = pos(&app, moored[7]);
+    let thief = spawn_test_ship(&mut app, at + Vec2::new(8.0, 0.0));
+    app.update();
+    app.world_mut().entity_mut(thief).insert(ShipInput {
+        beam: true,
+        aim: Vec2::NEG_X,
+        reel: 1.0,
+        brake: true,
+        ..default()
+    });
+    run_until(&mut app, 64 * 5, |app| {
+        mounts(app, thief).slots().iter().any(Option::is_some)
+    });
+    let taken = mounts(&app, thief).slots().iter().flatten().count();
+    assert_eq!(taken, 1);
+    let left = moored
+        .iter()
+        .filter(|&&canister| app.world().get_entity(canister).is_ok())
+        .count();
+    assert_eq!(left, 7);
+}
+
+/// A transport that loads close by takes the moored canisters within its reach aboard.
+#[test]
+fn a_transport_takes_moored_canisters_aboard() {
+    let (mut app, ship, depot) = depot_setup();
+    let moored = moor_canisters(&mut app, depot, 4, 3);
+    let state = TransportState::Loading {
+        departs_tick: u64::MAX,
+    };
+    let transport = spawn_test_transport_in(&mut app, ship, Vec2::new(8.0, -3.0), state);
+    run_until(&mut app, 64 * 15, |app| load(app, transport) == 6);
+    assert_eq!(load(&app, transport), 6, "the two on its side");
+    let left: Vec<bool> = moored
+        .iter()
+        .filter(|&&canister| app.world().get_entity(canister).is_ok())
+        .map(|&canister| is_moored(&app, canister))
+        .collect();
+    assert_eq!(left, [true, true]);
+    assert!(app.world().get::<Machine>(depot).unwrap().is_working());
+}
+
+/// Packed up, a depot takes its collectors along and lets the canisters go, still its owner's.
+#[test]
+fn a_depot_packed_up_lets_its_canisters_go() {
+    let (mut app, ship, depot) = depot_setup();
+    let moored = moor_canisters(&mut app, depot, 8, 12);
+    // The collectors on their perches leave the way to its tip free.
+    teleport(&mut app, ship, Vec2::new(0.0, -10.0));
+    set_velocity(&mut app, ship, Vec2::ZERO);
+    let ticks = app.world().resource::<MachineConfig>().pack_ticks;
+    let taken = pack_up(&mut app, ship, depot, ticks + 5);
+    assert!(taken.is_some(), "packed up");
+    app.update();
+    assert_eq!(item_count(&app, ship, ItemKind::CanisterDepot), 1);
+    assert_eq!(collectors(&mut app), []);
+    for canister in moored {
+        assert_eq!(
+            *custody(&app, canister),
+            Custody::PushedOut {
+                owner: Name::new("Owner")
+            }
+        );
+    }
+}
+
+/// Destroyed, a depot leaves its canisters behind, and its collectors break up with it.
+#[test]
+fn a_depot_destroyed_lets_its_canisters_go() {
+    let (mut app, _, depot) = depot_setup();
+    let moored = moor_canisters(&mut app, depot, 3, 12);
+    hit(&mut app, depot, 1e4);
+    for _ in 0..4 {
+        app.update();
+    }
+    assert!(app.world().get_entity(depot).is_err());
+    assert_eq!(collectors(&mut app), []);
+    for canister in moored {
+        assert_eq!(custody(&app, canister).berth(), None);
+    }
+}
+
+/// A collector shot down is gone for good and drops what it tows; the others carry on.
+#[test]
+fn collectors_can_be_shot_down() {
+    let (mut app, _, _) = depot_setup();
+    let canister = spawn_pushed_out_canister(&mut app, "Owner", Vec2::new(25.0, -10.0), 12);
+    let towing = |app: &mut App| {
+        collectors(app)
+            .into_iter()
+            .find(|&drone| task(app, drone).load() == Some(canister))
+    };
+    run_until(&mut app, 64 * 10, |app| towing(app).is_some());
+    let first = towing(&mut app).expect("one tows it");
+    hit(&mut app, first, 1e3);
+    run_until(&mut app, 64 * 40, |app| is_moored(app, canister));
+    assert!(is_moored(&app, canister), "another one brought it");
+    assert_eq!(collectors(&mut app).len(), 2);
+}
+
+/// What a collector can't get to it gives up on, and fetches something else.
+#[test]
+fn a_collector_gives_up_on_what_it_cannot_reach() {
+    let (mut app, _, _) = depot_setup();
+    app.world_mut().resource_mut::<TugConfig>().fetch_ticks = 64 * 5;
+    let at = Vec2::new(30.0, -20.0);
+    // Walled in by rocks.
+    for index in 0..8 {
+        let around = Rot2::radians(index as f32 * std::f32::consts::FRAC_PI_4) * Vec2::X;
+        spawn_test_asteroid(&mut app, at + around * 7.0, 3.2);
+    }
+    let walled_in = spawn_pushed_out_canister(&mut app, "Owner", at, 12);
+    let drones = collectors(&mut app);
+    let after_it = |app: &App| {
+        drones
+            .iter()
+            .any(|&drone| task(app, drone).loot() == Some(walled_in))
+    };
+    run_until(&mut app, 64, |app| after_it(app));
+    assert!(after_it(&app));
+    run_until(&mut app, 64 * 6, |app| !after_it(app));
+    assert!(!after_it(&app), "gave up");
+    for _ in 0..64 * 5 {
+        app.update();
+        assert!(!after_it(&app), "leaves it alone for a while");
+    }
+}
+
+/// A depot needs a rock within reach and room for its canisters and collectors.
+#[test]
+fn a_depot_needs_room() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::new(0.0, -6.5));
+    app.update();
+    assert_eq!(set_test_depot(&mut app, ship), None, "no rock");
+    spawn_test_asteroid(&mut app, Vec2::new(0.0, 6.5), 4.0);
+    let beside = spawn_test_asteroid(&mut app, Vec2::new(3.0, -0.5), 2.0);
+    app.update();
+    assert_eq!(set_test_depot(&mut app, ship), None, "a rock in the way");
+    assert_eq!(item_count(&app, ship, ItemKind::CanisterDepot), 2);
+    app.world_mut().despawn(beside);
+    app.update();
+    assert!(set_test_depot(&mut app, ship).is_some());
+}
+
+/// Scavengers take what floats about, but not what a depot has moored.
+#[test]
+fn scavengers_leave_moored_canisters() {
+    let (mut app, _, depot) = depot_setup();
+    let moored = moor_canisters(&mut app, depot, 2, 12);
+    let (_, drone) = spawn_test_nest(&mut app, Vec2::new(25.0, -10.0));
+    for _ in 0..64 * 3 {
+        app.update();
+        assert_eq!(task(&app, drone), TugTask::Waiting);
+    }
+    assert!(moored.iter().all(|&canister| is_moored(&app, canister)));
+}
+
 /// Sets `count` rigs on `rock`, spread round it.
 fn set_rigs_round(app: &mut App, rock: Entity, count: usize) {
     let config = app.world().resource::<RigConfig>().clone();
@@ -3148,7 +3542,7 @@ fn set_rigs_round(app: &mut App, rock: Entity, count: usize) {
     for index in 0..count {
         let direction = Vec2::from_angle(std::f32::consts::TAU * index as f32 / count as f32);
         let (surface, normal) = section.nearest_surface(direction * 100.0).unwrap();
-        let spot = RigSpot {
+        let spot = MachineSpot {
             rock,
             surface: at + surface,
             normal,
@@ -3220,7 +3614,7 @@ fn a_ship_shares_a_rock_with_a_rig() {
     let at = pos(&app, rock);
     let section = app.world().get::<CrossSection>(rock).unwrap();
     let (surface, normal) = section.nearest_surface(Vec2::Y * 100.0).unwrap();
-    let spot = RigSpot {
+    let spot = MachineSpot {
         rock,
         surface: at + surface,
         normal,
@@ -3664,9 +4058,7 @@ fn empty_canisters_float_loose_at_the_start() {
 fn spawn_loose_canister(app: &mut App, position: Vec2, units: u32) -> Entity {
     use kyper_sim::canister::canister_bundle;
     let config = app.world().resource::<CanisterConfig>().clone();
-    let canister = Canister {
-        crystals: common(units),
-    };
+    let canister = Canister::unowned(common(units));
     app.world_mut()
         .spawn(canister_bundle(&config, canister, position, Rot2::IDENTITY))
         .id()
@@ -10835,13 +11227,15 @@ fn nothing_breaks_up_by_just_going() {
 }
 
 fn spawn_test_nest(app: &mut App, position: Vec2) -> (Entity, Entity) {
-    use kyper_sim::scavenger::{nest_bundle, scavenger_bundle};
+    use kyper_sim::{scavenger::nest_bundle, tug::tug_bundle};
+    let tug_config = app.world().resource::<TugConfig>().clone();
     let config = app.world().resource::<ScavengerConfig>().clone();
     let nest = app.world_mut().spawn(nest_bundle(&config, position)).id();
     let drone = app
         .world_mut()
-        .spawn(scavenger_bundle(
-            &config,
+        .spawn(tug_bundle(
+            &tug_config,
+            TugKind::Scavenger,
             nest,
             position + Vec2::new(0.0, 4.0),
         ))
@@ -10849,8 +11243,8 @@ fn spawn_test_nest(app: &mut App, position: Vec2) -> (Entity, Entity) {
     (nest, drone)
 }
 
-fn task(app: &App, drone: Entity) -> ScavengerTask {
-    app.world().get::<Scavenger>(drone).unwrap().task
+fn task(app: &App, drone: Entity) -> TugTask {
+    app.world().get::<Tug>(drone).unwrap().task
 }
 
 fn nest_units(app: &App, nest: Entity) -> u32 {
@@ -10877,7 +11271,7 @@ fn scavenger_brings_an_unattended_canister_to_its_nest() {
         pos(&app, canister),
     );
     assert_eq!(nest_units(&app, nest), start_units + 6);
-    assert_eq!(task(&app, drone), ScavengerTask::Waiting);
+    assert_eq!(task(&app, drone), TugTask::Waiting);
 }
 
 /// A ship that beams a scavenger's load makes it let go and keeps the load.
@@ -10891,9 +11285,7 @@ fn a_ship_beams_the_load_away_from_a_scavenger() {
         let position = Vec2::new(20.0, 0.0);
         app.world_mut()
             .spawn((
-                Canister {
-                    crystals: common(4),
-                },
+                Canister::unowned(common(4)),
                 canister_physics(&config),
                 Health::new(config.max_health),
                 avian2d::prelude::Position(position),
@@ -10901,7 +11293,7 @@ fn a_ship_beams_the_load_away_from_a_scavenger() {
             ))
             .id()
     };
-    let towing = |app: &mut App| task(app, drone) == ScavengerTask::Towing { loot: canister };
+    let towing = |app: &mut App| task(app, drone).load() == Some(canister);
     run_until(&mut app, 64 * 4, towing);
     assert!(
         towing(&mut app),
@@ -10917,7 +11309,7 @@ fn a_ship_beams_the_load_away_from_a_scavenger() {
         aim,
         ..default()
     });
-    let let_go = |app: &mut App| task(app, drone) != ScavengerTask::Towing { loot: canister };
+    let let_go = |app: &mut App| task(app, drone).load() != Some(canister);
     run_until(&mut app, 16, let_go);
     assert!(
         matches!(app.world().get::<TractorBeam>(ship), Some(TractorBeam::Attached { target, .. }) if *target == canister),
@@ -10929,7 +11321,7 @@ fn a_ship_beams_the_load_away_from_a_scavenger() {
     }
     assert_eq!(
         task(&app, drone),
-        ScavengerTask::Waiting,
+        TugTask::Waiting,
         "the drone should let go and leave the canister alone"
     );
     assert!(!matches!(
@@ -13141,9 +13533,10 @@ fn ai_shoots_a_scavenger_for_its_crystals() {
     let mut app = empty_app();
     let (_, drone) = spawn_test_nest(&mut app, Vec2::new(0.0, 60.0));
     let crystals = spawn_test_pickup(&mut app, Vec2::new(0.0, 115.0), test_crystals(4));
-    let towing = ScavengerTask::Towing { loot: crystals };
-    run_until(&mut app, 64 * 15, |app| task(app, drone) == towing);
-    assert_eq!(task(&app, drone), towing);
+    run_until(&mut app, 64 * 15, |app| {
+        task(app, drone).load() == Some(crystals)
+    });
+    assert_eq!(task(&app, drone).load(), Some(crystals));
     let beside_it = pos(&app, drone) - Vec2::new(20.0, 0.0);
     let ai = spawn_test_ai(&mut app, beside_it);
     run_until(&mut app, 64 * 15, |app| held_crystals(app, ai) > 0);

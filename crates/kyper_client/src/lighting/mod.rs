@@ -82,6 +82,8 @@ pub const SEARCHLIGHT_COLOR: LinearRgba = LinearRgba::rgb(2.6, 0.7, 0.5);
 const FLARE_LIGHT_COLOR: LinearRgba = LinearRgba::rgb(1.35, 1.15, 0.8);
 /// The colour of a drilling mining rig's work lights (`kyper_sim::rig`): a sodium amber, so a
 /// rig at work reads from afar as an operation, apart from ships and flares.
+/// A canister depot's work lights: cold white with a tinge of green, unlike a rig's sodium amber.
+pub const DEPOT_LIGHT_COLOR: LinearRgba = LinearRgba::rgb(0.8, 1.3, 1.15);
 pub const RIG_LIGHT_COLOR: LinearRgba = LinearRgba::rgb(1.6, 1.05, 0.5);
 /// The star's light: the sun's colour and brightness (`star`), and what the media take where
 /// it reaches. (Glow materials pick their own glow per material.)

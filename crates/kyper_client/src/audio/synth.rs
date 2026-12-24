@@ -66,6 +66,27 @@ pub fn drill(rate: u32) -> Vec<f32> {
     normalized(samples)
 }
 
+/// Canister depot: two small electric motors a little out of tune (90 and 93 Hz), and the
+/// clicking of their ratchets (8 a second). 1 s loop.
+pub fn winches(rate: u32) -> Vec<f32> {
+    let frames = rate as usize;
+    let samples = (0..frames)
+        .map(|frame| {
+            let time = frame as f32 / rate as f32;
+            let motor = |frequency: f32| -> f32 {
+                [1.0, 3.0, 5.0]
+                    .iter()
+                    .map(|harmonic| (TAU * frequency * harmonic * time).sin() / harmonic)
+                    .sum()
+            };
+            let since_click = (time * 8.0).fract() / 8.0;
+            let click = (-since_click * 180.0).exp() * (TAU * 1400.0 * time).sin();
+            0.5 * (motor(90.0) + motor(93.0)) + 0.6 * click
+        })
+        .collect();
+    normalized(samples)
+}
+
 /// Hunting seeker: a high whine pulsing four times a second. 0.5 s loop.
 pub fn seeker_whine(rate: u32) -> Vec<f32> {
     let frames = rate as usize / 2;
@@ -102,6 +123,7 @@ mod tests {
             mining_laser(RATE),
             seeker_whine(RATE),
             drill(RATE),
+            winches(RATE),
         ] {
             assert!(samples.iter().all(|sample| sample.is_finite()));
             let peak = samples

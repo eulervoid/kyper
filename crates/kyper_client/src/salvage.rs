@@ -537,7 +537,9 @@ fn watch_salvage(
                     Pickup::Item(ItemKind::Flare) => &assets.flare,
                     Pickup::Item(ItemKind::Smoke) => &assets.smoke,
                     Pickup::Item(ItemKind::Decoy) => &assets.decoy,
-                    Pickup::Item(ItemKind::MiningRig) => &assets.mining_rig,
+                    Pickup::Item(ItemKind::MiningRig | ItemKind::CanisterDepot) => {
+                        &assets.mining_rig
+                    }
                     Pickup::Item(ItemKind::CompressingRig) => &assets.compressing_rig,
                     Pickup::Item(ItemKind::WarpBeacon) => &assets.warp_beacon,
                     Pickup::Weapon(WeaponKind::MiningLaser) => &assets.mining_laser,

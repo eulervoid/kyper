@@ -55,6 +55,7 @@ pub(super) fn rigs_rate(world: &GoalWorld, rock: Entity, kind: DepositKind) -> f
         .filter(|(_, rig)| drills_on(rig, rock))
         .map(|(_, rig)| match rig.kind {
             MachineKind::Rig(rig) => world.rig_config.rate(rig, kind, &world.drill_config),
+            MachineKind::CanisterDepot => 0.0,
         })
         .sum()
 }

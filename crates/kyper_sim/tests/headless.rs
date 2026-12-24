@@ -16860,6 +16860,8 @@ fn a_ship_left_a_derelict_keeps_everything_and_drifts_on() {
     damage_parts(&mut app, ship, 1.0, is_engine);
     let mut hold = app.world_mut().get_mut::<Hold>(ship).unwrap();
     hold.set_crystals(common(12));
+    let relic = Thing::Valuable(Valuable::Relic);
+    assert!(hold.add(relic, &HoldConfig::default()));
     mount_canister(&mut app, ship, 0, 10);
     let velocity = Vec2::new(6.0, 2.0);
     app.world_mut()
@@ -16911,6 +16913,7 @@ fn a_ship_left_a_derelict_keeps_everything_and_drifts_on() {
             module(Module::Stern),
             Loot::DamagedPart(jets),
             Loot::DamagedPart(jets),
+            Loot::Valuable(Valuable::Relic),
         ]
     );
     assert_eq!(pickups(&mut app), []);

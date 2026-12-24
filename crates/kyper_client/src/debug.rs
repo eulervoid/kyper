@@ -54,9 +54,9 @@
 //! buttons for them instead (in any run: the devices are then ignored too), through the
 //! normal input path, to check weapon visuals. `<button>@<secs>` holds it from that long
 //! after the match started, `<button>@<from>-<until>` between those times, a press (e.g.
-//! `beam,attach@1.5-1.6` presses the attach button once the beam holds). Buttons: `fire`, `beam`, `reel_in`,
-//! `reel_out`, `brake`, `attach`, `beacon`, `item` (held long enough, it opens the item
-//! menu), `swap_weapon`, `take`, `inventory` (a press opens the inventory overlay, e.g.
+//! `beam,interact@1.5-1.6` presses the interact button once the beam holds). Buttons: `fire`, `beam`, `reel_in`,
+//! `reel_out`, `brake`, `interact`, `back`, `beacon`, `item` (held long enough, it opens the item
+//! menu), `swap_weapon`, `inventory` (a press opens the inventory overlay, e.g.
 //! `inventory@1-1.1`), `inventory_confirm`, `inventory_throw`. They name actions, so they do the
 //! same whatever input these have. `KYPER_REMAP=Brake:Key(KeyB),Beacon:Pad(North)` gives actions
 //! other inputs, on every type of controller, as the file of the controls has them (the names
@@ -133,7 +133,7 @@
 //! second into the match, and holds all others there, so held fire keeps hitting (or breaking) the
 //! same shield. `KYPER_TRANSPORT_AT=<x>,<y>` puts a transport there that waits for the local
 //! ship, to look at shields being hit and recharged, or to dock (`KYPER_AIM=0,1
-//! KYPER_HOLD=beam,attach@1.5-1.6` from behind it); `KYPER_TRANSPORT_AT=<x>,<y>,<secs>` has it
+//! KYPER_HOLD=beam,interact@1.5-1.6` from behind it); `KYPER_TRANSPORT_AT=<x>,<y>,<secs>` has it
 //! warp in after that long, and `KYPER_TRANSPORT_LOAD=<units>` puts common crystals aboard, to
 //! see how full it is (204 is full; local matches only).
 //! `KYPER_NOTICES=1` keeps the longest notices showing in every view's notice area, and

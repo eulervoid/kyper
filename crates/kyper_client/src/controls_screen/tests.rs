@@ -28,6 +28,13 @@ const KEYBOARD: InputDevice = InputDevice::KeyboardMouse;
 const XBOX: BindingSet = BindingSet::Gamepad(ButtonLayout::Xbox);
 const FRAME: Duration = Duration::from_millis(100);
 
+/// How often a button without tabs around it was activated, and the back button pressed.
+#[derive(Resource, Default)]
+struct MenuPresses {
+    confirmed: usize,
+    back: usize,
+}
+
 /// How often the page was switched, and the tabs behind it.
 #[derive(Resource, Default)]
 struct TabSwitches(usize);
@@ -238,7 +245,7 @@ fn an_input_in_use_swaps_and_the_screen_says_so() {
     );
     // Old news once the focus moves on.
     tap(&mut app, gamepad, GamepadButton::DPadDown);
-    focus_on(&mut app, ShipAction::Attach);
+    focus_on(&mut app, ShipAction::Interact);
     assert!(opened(&app).news.is_empty());
 }
 
@@ -413,4 +420,34 @@ fn a_fixed_row_doesnt_wait() {
     app.update();
     tap(&mut app, gamepad, GamepadButton::South);
     assert_eq!(opened(&app).capture, Capture::Off);
+}
+
+/// Without tabs on the screen, E confirms and Q goes back, once a press; with them, they switch.
+#[test]
+fn e_and_q_confirm_and_go_back_where_there_are_no_tabs() {
+    let mut app = app();
+    app.init_resource::<MenuPresses>()
+        .add_observer(|_: On<ui::GoBack>, mut presses: ResMut<MenuPresses>| presses.back += 1);
+    let button = app
+        .world_mut()
+        .spawn(ui::MenuItem)
+        .observe(|_: On<Activate>, mut presses: ResMut<MenuPresses>| presses.confirmed += 1)
+        .id();
+    app.world_mut()
+        .resource_mut::<InputFocus>()
+        .set(button, FocusCause::Navigated);
+    app.update();
+    let presses = |app: &App| {
+        let presses = app.world().resource::<MenuPresses>();
+        let switches = app.world().resource::<TabSwitches>().0;
+        (presses.confirmed, presses.back, switches)
+    };
+    tap_key(&mut app, ui::INTERACT_KEY);
+    assert_eq!(presses(&app), (1, 0, 0));
+    tap_key(&mut app, ui::BACK_KEY);
+    assert_eq!(presses(&app), (1, 1, 0));
+    app.world_mut().spawn(ui::Tabbed);
+    tap_key(&mut app, ui::INTERACT_KEY);
+    tap_key(&mut app, ui::BACK_KEY);
+    assert_eq!(presses(&app), (1, 1, 2));
 }

@@ -353,7 +353,7 @@ struct TakePrompt<'w, 's> {
 }
 
 impl TakePrompt<'_, '_> {
-    /// What the player of `ship` presses next to get `pickup`: the attach button if the beam holds
+    /// What the player of `ship` presses next to get `pickup`: the interact button if the beam holds
     /// it, or the beam's if it is free to catch it. `None` for a ship no local player flies, or
     /// while the open overlay has the button.
     fn next_press(
@@ -374,7 +374,7 @@ impl TakePrompt<'_, '_> {
         match beam.target() {
             None => button(ShipAction::Beam).map(NextPress::Beam),
             Some(_) if self.inventory.take_offer(beam, hold) == Some(pickup) => {
-                button(ShipAction::Attach).map(NextPress::Take)
+                button(ShipAction::Interact).map(NextPress::Take)
             }
             Some(_) => None,
         }

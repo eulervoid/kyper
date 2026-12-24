@@ -24,7 +24,7 @@ use crate::camera::{PlayerView, ViewUi};
 use crate::confirmed::confirmed_state;
 use crate::hit::{HitAssets, spawn_docking_dust, spawn_muzzle_smoke};
 use crate::hud::{HudNotice, HudPrompts};
-use crate::input::{AttachPressed, ControlledShip};
+use crate::input::{ControlledShip, LetGoPressed};
 use crate::lighting::LightPool;
 use crate::mining::{BEACON_LIGHT, angle_at_shoulder};
 use crate::models::{DOCKING_FOREARM_LENGTH, DOCKING_UPPER_ARM_LENGTH, Model, ModelLamp, Models};
@@ -54,7 +54,7 @@ pub fn plugin(app: &mut App) {
     );
 }
 
-/// What to say about a press of the attach button by a ship whose beam is on a transport it
+/// What to say about a press of the interact button by a ship whose beam is on a transport it
 /// can't dock with. `None` if its beam is on no transport.
 pub fn refusal_text(refusal: DockRefusal) -> Option<&'static str> {
     match refusal {
@@ -107,13 +107,14 @@ fn update_prompts(
                     .iter()
                     .find(|(_, controlled)| controlled.0 == view.ship)
                     .map_or(InputDevice::KeyboardMouse, |(device, _)| *device);
-                let button = caps.action(device, ShipAction::Attach);
+                let interact = caps.action(device, ShipAction::Interact);
+                let back = caps.action(device, ShipAction::Back);
                 match transport.state {
                     TransportState::Waiting { .. } => {
                         if *clamp != Clamp::Open {
                             return Some(prompt![
                                 "TRANSPORT WAITS / ",
-                                button,
+                                back,
                                 " TO LET GO OF THE ROCK"
                             ]);
                         }
@@ -121,7 +122,7 @@ fn update_prompts(
                             transports.get(target).ok()
                         });
                         Some(match spot {
-                            Ok(_) => prompt![button, " TO DOCK"],
+                            Ok(_) => prompt![interact, " TO DOCK"],
                             Err(DockRefusal::NotTheStern) => {
                                 prompt!["NOT THERE / BEAM ITS REAR END"]
                             }
@@ -129,17 +130,17 @@ fn update_prompts(
                                 DockRefusal::NoTransportOnBeam
                                 | DockRefusal::NotTheCaller
                                 | DockRefusal::NotWaiting,
-                            ) => prompt!["BEAM YOUR TRANSPORT'S REAR END, THEN ", button],
+                            ) => prompt!["BEAM YOUR TRANSPORT'S REAR END, THEN ", interact],
                         })
                     }
                     TransportState::Docking {
                         stage: DockingStage::ReelingIn { .. },
                         ..
-                    } => Some(prompt!["REELING IN / ", button, " TO LET GO"]),
+                    } => Some(prompt!["REELING IN / ", back, " TO LET GO"]),
                     TransportState::Docking {
                         stage: DockingStage::Gripping { .. },
                         ..
-                    } => Some(prompt!["ARMS CLOSING / ", button, " TO LET GO"]),
+                    } => Some(prompt!["ARMS CLOSING / ", back, " TO LET GO"]),
                     TransportState::WarpingIn { .. }
                     | TransportState::Aborted { .. }
                     | TransportState::Loading { .. }
@@ -154,14 +155,14 @@ fn update_prompts(
     }
 }
 
-/// A press of the attach button breaks docking off within this time (s), if it does.
+/// A press of the back button breaks docking off within this time (s), if it does.
 const PRESS_MEMORY_SECS: f32 = 0.5;
 
 /// Says so when docking breaks off without a press of the player's own: the beam snapped, or
 /// the way in is blocked.
 fn tell_broken_off(
     time: Res<Time>,
-    mut presses: MessageReader<AttachPressed>,
+    mut presses: MessageReader<LetGoPressed>,
     mut notices: MessageWriter<HudNotice>,
     views: Query<&PlayerView>,
     active_ships: Query<(), (With<Ship>, Without<ShipInactive>)>,

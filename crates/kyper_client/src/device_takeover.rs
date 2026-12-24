@@ -26,6 +26,7 @@ use crate::button_labels::{ButtonLayouts, PadButton};
 use crate::controls_screen;
 use crate::debug;
 use crate::roster::{InputDevice, LocalPlayers, Roster};
+use crate::ui;
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<Roster>()
@@ -58,13 +59,13 @@ pub(crate) struct DeviceTakeover;
 
 /// The keys of the menus. They and the ship's keys take over: those the game has a use for, so
 /// no volume key or shortcut does.
-const MENU_KEYS: [KeyCode; 14] = [
+const MENU_KEYS: [KeyCode; 15] = [
     KeyCode::KeyW,
     KeyCode::KeyA,
     KeyCode::KeyS,
     KeyCode::KeyD,
-    KeyCode::KeyQ,
-    KeyCode::KeyE,
+    ui::BACK_KEY,
+    ui::INTERACT_KEY,
     KeyCode::KeyX,
     KeyCode::KeyP,
     KeyCode::KeyF,
@@ -73,6 +74,7 @@ const MENU_KEYS: [KeyCode; 14] = [
     KeyCode::ArrowLeft,
     KeyCode::ArrowRight,
     KeyCode::Enter,
+    CANCEL_KEY,
 ];
 
 /// Stops adding a second player, on any device.
@@ -103,7 +105,7 @@ impl UsedDevices<'_, '_> {
     fn key_pressed(&self) -> bool {
         self.keys
             .get_just_pressed()
-            .any(|&key| key == CANCEL_KEY || takes_over(&self.controls, key))
+            .any(|&key| takes_over(&self.controls, key))
     }
 
     /// Devices with a button that went down. A trigger is one, once it is pulled most of the

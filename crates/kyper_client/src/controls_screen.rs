@@ -26,13 +26,13 @@ use kyper_sim::prelude::MatchState;
 
 use crate::GameState;
 use crate::base_station;
-use crate::bindings::{BindingSet, ControllerTypes, DeviceBindings, SavedControls};
+use crate::bindings::{BindingSet, ControllerTypes, DeviceBindings, SavedControls, ShipBindings};
 use crate::button_labels::{ButtonCaps, ButtonLayout, ButtonLayouts, LayoutChoice};
 use crate::device_takeover::DeviceTakeover;
 use crate::headline::{HeadlineKind, HeadlineSize, headline};
 use crate::input::{PlayerController, SteeringByDevice, SteeringScheme};
 use crate::key_hints::{KeyHint, hint_line};
-use crate::match_menu::{self, BACK_BUTTON, MENU_BUTTON, MENU_KEY};
+use crate::match_menu::{self, MENU_BUTTON, MENU_KEY};
 use crate::prompt::{PromptText, prompt};
 use crate::roster::{InputDevice, LocalPlayers, Roster};
 use crate::scroll_list::{DOWN_TO_RULE, ListedRows, lead, spawn_scroll_list};
@@ -305,7 +305,8 @@ fn go_back(
     let is_back = controllers.iter().any(|(&device, layout)| match device {
         InputDevice::KeyboardMouse => keys.just_pressed(MENU_KEY),
         InputDevice::Gamepad(gamepad) => gamepads.get(gamepad).is_ok_and(|gamepad| {
-            gamepad.just_pressed(MENU_BUTTON) || gamepad.just_pressed(layout.position(BACK_BUTTON))
+            gamepad.just_pressed(MENU_BUTTON)
+                || gamepad.just_pressed(layout.position(ui::BACK_BUTTON))
         }),
     });
     if is_back {
@@ -352,6 +353,7 @@ fn show_screen(
     let mut root = commands.spawn((
         Name::new("Controls screen"),
         ControlsRoot(open.page),
+        ui::Tabbed,
         GlobalZIndex(1),
     ));
     root.observe(keep_focus);
@@ -394,7 +396,7 @@ fn show_screen(
                         let list = spawn_scroll_list(column, ControlRows);
                         column.commands_mut().entity(list).with_children(|list| {
                             for group in ControlGroup::ALL {
-                                spawn_group(list, &font, group, &group.rows(&bindings));
+                                spawn_group(list, &font, group, &bindings);
                             }
                         });
                     });
@@ -546,7 +548,7 @@ fn spawn_group(
     list: &mut ChildSpawnerCommands,
     font: &UiFont,
     group: ControlGroup,
-    rows: &[ListedControl],
+    bindings: &ShipBindings,
 ) {
     list.spawn((
         font.label(group.caption()),
@@ -559,7 +561,7 @@ fn spawn_group(
             ..default()
         },
     ));
-    for &control in rows {
+    for control in group.rows(bindings) {
         list.spawn((
             ControlRow(control),
             MenuItem,
@@ -589,7 +591,7 @@ fn spawn_group(
             ));
             row.spawn((
                 RowPart::Name,
-                font.text(control.name(), TEXT_SIZE, colors::TEXT),
+                font.text(control.name(bindings), TEXT_SIZE, colors::TEXT),
                 TextLayout::no_wrap(),
                 Node {
                     flex_grow: 1.0,

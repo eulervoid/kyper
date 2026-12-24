@@ -7,7 +7,7 @@ times depend on how long the start takes; shift them if a series misses the mome
 
 - `docking.jpg`: beamed, reeled in with the arms open, gripped, pulled into the berth, away.
   `KYPER_SHIP_AT=-4,-108 KYPER_TRANSPORT_AT=0,-93 KYPER_CAMERA_HEIGHT=40 KYPER_AIM=0.05,1
-  KYPER_HOLD=beam@0.2-1.2,attach@0.8-0.9`, 2 to 9 s.
+  KYPER_HOLD=beam@0.2-1.2,interact@0.8-0.9`, 2 to 9 s.
 - `warp_in.jpg`: the lane's front moving on, the rift cracking open, the hull coming through, the
   rift closing. `KYPER_SHIP_AT=-9,-88 KYPER_TRANSPORT_AT=0,-93,4`, 2.8 to 5.8 s
   (the blast on the left is a seeker's).

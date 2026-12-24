@@ -41,7 +41,7 @@ use crate::bindings::ShipAction;
 use crate::button_labels::ButtonCaps;
 use crate::camera::{PlayerView, ViewUi};
 use crate::icons::{EvacIcon, Icon, IconNode, SignalIcon};
-use crate::input::{ControlledShip, InventoryWorld};
+use crate::input::{ControlledShip, Interaction, InventoryWorld, can_let_go};
 use crate::item_menu::{ReadyItem, ready_item};
 use crate::prompt::{PromptText, prompt};
 use crate::render::{
@@ -185,7 +185,9 @@ struct ShipStateCell;
 #[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
 enum Keycap {
     UseItem,
-    Attach,
+    Interact,
+    /// Beside the same icon as [`Self::Interact`], never both.
+    LetGo,
     Beacon,
 }
 
@@ -193,7 +195,8 @@ impl Keycap {
     fn action(self) -> ShipAction {
         match self {
             Keycap::UseItem => ShipAction::ItemButton,
-            Keycap::Attach => ShipAction::Attach,
+            Keycap::Interact => ShipAction::Interact,
+            Keycap::LetGo => ShipAction::Back,
             Keycap::Beacon => ShipAction::Beacon,
         }
     }
@@ -684,8 +687,9 @@ fn spawn_strip(commands: &mut Commands, font: &UiFont, camera: Entity) {
                 ImageNode::default().with_color(colors::HUD_TEXT),
             ))
             .id();
-        let key = keycap(commands, font, Keycap::Attach);
-        row(commands, &[drill_icon, key])
+        let interact = keycap(commands, font, Keycap::Interact);
+        let let_go = keycap(commands, font, Keycap::LetGo);
+        row(commands, &[drill_icon, interact, let_go])
     };
 
     let hold = {
@@ -1272,8 +1276,7 @@ struct HudState {
     banked: String,
     signal: SignalIcon,
     clamp: ClampStage,
-    /// Whether the attach button's next press takes a pickup instead.
-    attach_takes: bool,
+    clamp_keycap: Option<Keycap>,
     evac_icon: EvacIcon,
     /// Empty while the beacon is ready: its keycap shows instead.
     evac: String,
@@ -1517,7 +1520,18 @@ fn update_hud(
             None => (EvacIcon::ring(0.0), String::new(), colors::HUD_TEXT),
         };
         let beacon_ready = own_transport.is_none() && charge.held_ticks == 0 && in_zone;
-        let attach_takes = inventory.take_offer(beam, hold).is_some();
+        // The button that lets go, or the one that clamps on, unless its press would do something
+        // else with what the beam holds.
+        let clamp_keycap = if can_let_go(clamp, beam) {
+            Some(Keycap::LetGo)
+        } else if *clamp == Clamp::Open {
+            match inventory.interaction(beam, clamp, hold) {
+                Interaction::Attach | Interaction::Nothing => Some(Keycap::Interact),
+                Interaction::Take(_) | Interaction::PackUp | Interaction::ReelIn => None,
+            }
+        } else {
+            None
+        };
         let crystals = hold.crystals().units();
         let room = hold.room_for_crystals(&hold_config);
         Some(HudState {
@@ -1529,7 +1543,7 @@ fn update_hud(
             banked: format!("WORTH {} CR", haul.extracted.crystals.credits()),
             signal,
             clamp: clamp.stage(tick.0, &drill_config),
-            attach_takes,
+            clamp_keycap,
             evac_icon,
             evac,
             evac_color: evac_highlight,
@@ -1617,17 +1631,14 @@ fn update_hud(
         };
         set_display(&mut node, display);
     }
-    // The attach button's keycap shows while the ship waits for its press, to clamp on or,
-    // done drilling, to let go, unless the press would take something; the beacon's while a press would start it.
+    // The beacon's keycap shows while a press would start it.
     for (keycap, mut node, camera) in &mut keycaps {
         let Some(hud) = state_of(camera) else {
             continue;
         };
         let shown = match keycap {
             Keycap::UseItem => true,
-            Keycap::Attach => {
-                matches!(hud.clamp, ClampStage::Open | ClampStage::Clamped) && !hud.attach_takes
-            }
+            Keycap::Interact | Keycap::LetGo => hud.clamp_keycap == Some(*keycap),
             Keycap::Beacon => hud.beacon_ready,
         };
         set_display(&mut node, if shown { Display::Flex } else { Display::None });

@@ -10,6 +10,7 @@
 //! that player's device, so only joined devices navigate. `bevy_input_focus` directional
 //! navigation moves the focus between [`MenuItem`]s; Enter/Space (the `bevy_ui_widgets`
 //! button) or the gamepad's confirm button activates it. Left/right change a [`Stepper`].
+//! E confirms and Q goes back ([`GoBack`]) too, on screens without tabs ([`Tabbed`]).
 //! On the base station the shoulder buttons (Q/E) [`SwitchTab`], X [`QuickMove`]s what is
 //! focused, and Y pressed shortly (P) [`SwitchPlayer`]. Held, Y (F) launches ([`LaunchPress`]).
 
@@ -284,6 +285,15 @@ pub struct SwitchTab {
 #[derive(Event, Debug, Clone, Copy)]
 pub struct SwitchPlayer;
 
+/// The back button: leave the screen, or end what it is in the middle of.
+#[derive(Event, Debug, Clone, Copy)]
+pub struct GoBack;
+
+/// On the root of a screen with tabs, or pages: there Q and E switch between them
+/// ([`SwitchTab`]). On a screen without, E confirms and Q goes back ([`GoBack`]).
+#[derive(Component, Debug, Clone, Copy)]
+pub struct Tabbed;
+
 /// Move what the focused `entity` shows without picking a place for it: between the stash and
 /// the hold, off the ship, or all of it from the stash to the trader.
 #[derive(EntityEvent, Debug, Clone, Copy)]
@@ -291,11 +301,18 @@ pub struct QuickMove {
     pub entity: Entity,
 }
 
+/// The keys that start something and that end it, wherever nothing else needs them: in flight by
+/// default, and in the menus without tabs beside Enter and Escape.
+pub const INTERACT_KEY: KeyCode = KeyCode::KeyE;
+pub const BACK_KEY: KeyCode = KeyCode::KeyQ;
+/// The gamepad button that goes back everywhere.
+pub const BACK_BUTTON: PadButton = PadButton::Cancel;
+
 /// The gamepad buttons and keys that [`SwitchTab`], [`SwitchPlayer`], [`QuickMove`] and launch.
 pub const PREVIOUS_TAB_BUTTON: GamepadButton = GamepadButton::LeftTrigger;
-pub const PREVIOUS_TAB_KEY: KeyCode = KeyCode::KeyQ;
+pub const PREVIOUS_TAB_KEY: KeyCode = BACK_KEY;
 pub const NEXT_TAB_BUTTON: GamepadButton = GamepadButton::RightTrigger;
-pub const NEXT_TAB_KEY: KeyCode = KeyCode::KeyE;
+pub const NEXT_TAB_KEY: KeyCode = INTERACT_KEY;
 /// Shares the button that launches: that one is held.
 pub const SWITCH_PLAYER_BUTTON: PadButton = PadButton::Launch;
 pub const SWITCH_PLAYER_KEY: KeyCode = KeyCode::KeyP;
@@ -427,10 +444,17 @@ struct Navigate;
 #[action_output(bool)]
 struct Confirm;
 
+/// Go back (gamepads, and Escape).
+#[derive(InputAction)]
+#[action_output(bool)]
+struct Cancel;
+
+/// The previous tab, or on the keyboard, on a screen without tabs, back.
 #[derive(InputAction)]
 #[action_output(bool)]
 struct PreviousTab;
 
+/// The next tab, or on the keyboard, on a screen without tabs, confirm.
 #[derive(InputAction)]
 #[action_output(bool)]
 struct NextTab;
@@ -531,6 +555,7 @@ pub fn spawn_menu_controller<'a>(
 
 fn menu_actions(layout: ButtonLayout) -> impl Scene {
     let confirm = layout.position(PadButton::Confirm);
+    let back = layout.position(BACK_BUTTON);
     let switch_player = layout.position(SWITCH_PLAYER_BUTTON);
     let quick_move = layout.position(PadButton::QuickMove);
     let launch = layout.position(PadButton::Launch);
@@ -555,6 +580,11 @@ fn menu_actions(layout: ButtonLayout) -> impl Scene {
             ActionSettings { require_reset: true }
             ~Press::default()
             Bindings [ Binding({confirm}) ]
+            --
+            Action::<Cancel>::new()
+            ActionSettings { require_reset: true }
+            ~Press::default()
+            Bindings [ Binding({back}) -- Binding(KeyCode::Escape) ]
             --
             Action::<PreviousTab>::new()
             ActionSettings { require_reset: true }
@@ -594,6 +624,7 @@ fn navigate_menus(
     controllers: Query<(&Actions<MenuController>, &InputDevice)>,
     navigate: Query<(&Action<Navigate>, &TriggerState)>,
     confirm: Query<&TriggerState, With<Action<Confirm>>>,
+    cancel: Query<&TriggerState, With<Action<Cancel>>>,
     previous_tab: Query<&TriggerState, With<Action<PreviousTab>>>,
     next_tab: Query<&TriggerState, With<Action<NextTab>>>,
     next_player: Query<&TriggerState, With<Action<NextPlayer>>>,
@@ -601,6 +632,7 @@ fn navigate_menus(
     mut steppers: Query<&mut Stepper>,
     text_inputs: Query<(), With<TextInput>>,
     disabled: Query<(), With<InteractionDisabled>>,
+    tabbed: Query<(), With<Tabbed>>,
     mut navigator: AutoDirectionalNavigator,
 ) {
     // Typing: letters, left and right are the text field's, so the keyboard leaves it up or
@@ -622,13 +654,16 @@ fn navigate_menus(
             .filter_map(|action| navigate.get(action).ok())
             .find(|(_, state)| **state == TriggerState::Fired)
             .and_then(|(value, _)| Dir2::new(**value).ok());
-        let confirmed = actions.iter().any(|action| {
-            confirm
-                .get(action)
-                .is_ok_and(|state| *state == TriggerState::Fired)
-        });
-        let tab_by =
-            i32::from(fired(actions, &next_tab)) - i32::from(fired(actions, &previous_tab));
+        let (next, previous) = (fired(actions, &next_tab), fired(actions, &previous_tab));
+        // Without tabs, Q and E are back and confirm; the shoulder buttons do nothing.
+        let has_tabs = !tabbed.is_empty();
+        let keys_act = !has_tabs && *device == InputDevice::KeyboardMouse;
+        let confirmed = fired(actions, &confirm) || (keys_act && next);
+        let goes_back = fired(actions, &cancel) || (keys_act && previous);
+        let tab_by = match has_tabs {
+            true => i32::from(next) - i32::from(previous),
+            false => 0,
+        };
         let focus = navigator.input_focus();
 
         if let Some(direction) = direction {
@@ -660,6 +695,9 @@ fn navigate_menus(
             && !disabled.contains(focused)
         {
             commands.trigger(Activate { entity: focused });
+        }
+        if goes_back {
+            commands.trigger(GoBack);
         }
         if tab_by != 0 {
             commands.trigger(SwitchTab { by: tab_by });

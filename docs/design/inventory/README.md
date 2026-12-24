@@ -22,6 +22,7 @@ match (`KYPER_QUICKSTART=1 KYPER_SEED=7 KYPER_NO_AI=1`, quantised to 256 colours
 - `take.png`, `pickup.png`: the beam on one of `KYPER_DROP`'s pickups (`KYPER_CONTROLLER=xbox
   KYPER_AIM=-0.5,1 KYPER_HOLD=beam@1`): its callout names the button that takes it, the others
   only what they are; and with the overlay open (`inventory@3-3.1`), the pickup in NEARBY.
+- `keyboard.png`: the same on the keyboard, where E takes and Q closes.
 - `crystals_take.png`, `crystals_nearby.png`, `crystals_split.png`: the beam on one of
   `KYPER_DROP`'s chunks of crystals (`KYPER_CONTROLLER=xbox KYPER_AIM=1,0 KYPER_HOLD=beam@1`), of
   6, 3, 1 and 30 units per kind: its callout says units, weight and the button; with the overlay

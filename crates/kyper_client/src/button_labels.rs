@@ -499,16 +499,16 @@ mod tests {
                 BoundInput::Pad(GamepadButton::North),
             ),
         ] {
-            controls.assign(set, ShipAction::Attach, input).unwrap();
+            controls.assign(set, ShipAction::Interact, input).unwrap();
         }
         world
             .run_system_once(move |caps: ButtonCaps| {
-                let attach = ShipAction::Attach;
-                let key = caps.action(InputDevice::KeyboardMouse, attach);
+                let interact = ShipAction::Interact;
+                let key = caps.action(InputDevice::KeyboardMouse, interact);
                 assert_eq!(key, ButtonCap::Key(KeyCode::KeyG));
                 let triangle = ButtonCap::Face(FaceCap::Triangle);
-                assert_eq!(caps.action(pad, attach), triangle);
-                assert_eq!(caps.connected_action(attach), prompt![triangle]);
+                assert_eq!(caps.action(pad, interact), triangle);
+                assert_eq!(caps.connected_action(interact), prompt![triangle]);
                 let cross = ButtonCap::Face(FaceCap::Cross);
                 assert_eq!(caps.action(pad, ShipAction::SwapWeapon), cross);
             })

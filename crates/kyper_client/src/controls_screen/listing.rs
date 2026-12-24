@@ -3,12 +3,13 @@
 
 use bevy::prelude::*;
 
-use crate::bindings::{BindingSet, BoundInput, ShipAction, ShipBindings};
+use crate::bindings::{BindingSet, BoundInput, Reeling, ShipAction, ShipBindings};
 use crate::button_labels::{ButtonCap, ButtonLayout, MouseCap, PadButton, StickSide};
 use crate::icons::DrawnPart;
 use crate::input::SteeringScheme;
-use crate::match_menu::{BACK_BUTTON, MENU_BUTTON, MENU_KEY};
+use crate::match_menu::{MENU_BUTTON, MENU_KEY};
 use crate::prompt::{PromptText, prompt};
+use crate::ui::{BACK_BUTTON, BACK_KEY, INTERACT_KEY};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlGroup {
@@ -96,9 +97,18 @@ impl ControlGroup {
 }
 
 impl ListedControl {
-    pub fn name(self) -> &'static str {
+    /// With what it does on a device with these bindings, where its name doesn't say.
+    pub fn name(self, bindings: &ShipBindings) -> &'static str {
         match self {
-            ListedControl::Action(action) => name(action),
+            ListedControl::Action(action) => match (action, bindings.reeling()) {
+                (ShipAction::Interact, Reeling::WithInteractAndBack) => {
+                    "INTERACT: TAKE / DRILL / REEL IN"
+                }
+                (ShipAction::Interact, Reeling::OnItsOwnButtons) => "INTERACT: TAKE / DRILL / DOCK",
+                (ShipAction::Back, Reeling::WithInteractAndBack) => "BACK: LET GO / REEL OUT",
+                (ShipAction::Back, Reeling::OnItsOwnButtons) => "BACK: LET GO",
+                (action, _) => name(action),
+            },
             ListedControl::Fixed(control) => control.name(),
         }
     }
@@ -147,17 +157,21 @@ impl FixedControl {
             (FixedControl::Aim, BindingSet::KeyboardMouse) => {
                 prompt![ButtonCap::Mouse(MouseCap::Move)]
             }
-            (
-                FixedControl::InventoryConfirm | FixedControl::MenuConfirm,
-                BindingSet::KeyboardMouse,
-            ) => prompt![
+            // The interact key does it too, which has a row of its own.
+            (FixedControl::InventoryConfirm, BindingSet::KeyboardMouse) => prompt![
                 ButtonCap::Key(KeyCode::Enter),
                 " / ",
                 ButtonCap::Mouse(MouseCap::Button(MouseButton::Left))
             ],
-            (FixedControl::Menu | FixedControl::MenuBack, BindingSet::KeyboardMouse) => {
-                prompt![ButtonCap::Key(MENU_KEY)]
+            (FixedControl::MenuConfirm, BindingSet::KeyboardMouse) => prompt![
+                ButtonCap::Key(KeyCode::Enter),
+                " / ",
+                ButtonCap::Key(INTERACT_KEY)
+            ],
+            (FixedControl::MenuBack, BindingSet::KeyboardMouse) => {
+                prompt![ButtonCap::Key(MENU_KEY), " / ", ButtonCap::Key(BACK_KEY)]
             }
+            (FixedControl::Menu, BindingSet::KeyboardMouse) => prompt![ButtonCap::Key(MENU_KEY)],
             (FixedControl::Thrust, BindingSet::Gamepad(_)) => {
                 prompt![ButtonCap::Stick(StickSide::Left)]
             }
@@ -213,9 +227,11 @@ fn group(action: ShipAction) -> ControlGroup {
         | ShipAction::Brake
         | ShipAction::ToggleLights => ControlGroup::Fly,
         ShipAction::Fire | ShipAction::ItemButton | ShipAction::SwapWeapon => ControlGroup::Fight,
-        ShipAction::Beam | ShipAction::ReelIn | ShipAction::ReelOut | ShipAction::Attach => {
-            ControlGroup::Collect
-        }
+        ShipAction::Beam
+        | ShipAction::ReelIn
+        | ShipAction::ReelOut
+        | ShipAction::Interact
+        | ShipAction::Back => ControlGroup::Collect,
         ShipAction::Beacon => ControlGroup::Leave,
         ShipAction::ToggleInventory
         | ShipAction::InventoryUp
@@ -240,7 +256,8 @@ pub fn name(action: ShipAction) -> &'static str {
         ShipAction::ReelIn => "REEL IN",
         ShipAction::ReelOut => "REEL OUT",
         ShipAction::Brake => "BRAKE",
-        ShipAction::Attach => "TAKE / DOCK / DRILL / LET GO",
+        ShipAction::Interact => "INTERACT",
+        ShipAction::Back => "BACK",
         ShipAction::Beacon => "CALL EVAC (HOLD)",
         ShipAction::ItemButton => "USE ITEM (TAP) / ITEM MENU (HOLD)",
         ShipAction::SwapWeapon => "SWAP WEAPON",
@@ -260,7 +277,8 @@ fn name_in_flight(action: ShipAction) -> Option<&'static str> {
         ShipAction::ItemButton => "USE ITEM",
         ShipAction::Beam => "TRACTOR BEAM",
         ShipAction::HoldHeading => "HOLD HEADING",
-        ShipAction::Attach => "TAKE / DRILL",
+        ShipAction::Interact => "INTERACT",
+        ShipAction::Back => "BACK",
         ShipAction::Beacon => "CALL EVAC",
         ShipAction::ToggleInventory => "INVENTORY",
         ShipAction::ThrustUp
@@ -361,8 +379,8 @@ mod tests {
             "THRUST / TURN\nCLICK: BRAKE"
         );
         assert_eq!(use_of(GamepadButton::DPadLeft, absolute), "");
-        assert_eq!(use_of(GamepadButton::East, absolute), "");
+        assert_eq!(use_of(GamepadButton::East, absolute), "BACK");
         let relative = SteeringScheme::Relative;
-        assert_eq!(use_of(GamepadButton::East, relative), "HOLD HEADING");
+        assert_eq!(use_of(GamepadButton::East, relative), "HOLD HEADING / BACK");
     }
 }

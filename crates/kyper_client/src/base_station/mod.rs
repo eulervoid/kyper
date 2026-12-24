@@ -401,6 +401,7 @@ fn spawn_base_station(
         .spawn((
             Name::new("Base station"),
             ControlsHost,
+            ui::Tabbed,
             DespawnOnExit(GameState::BaseStation),
             screen_layout(),
         ))
@@ -1094,7 +1095,10 @@ fn show_key_hints(
         .into_iter()
         .flatten()
         .filter(|_| !typing.on(device));
-    let hints = shortcuts.chain(focus.get().map_or(Vec::new(), hints_for));
+    let unpick = loadout.has_pick().then_some(KeyHint::Back("UNPICK"));
+    let hints = shortcuts
+        .chain(focus.get().map_or(Vec::new(), hints_for))
+        .chain(unpick);
     line.set_if_neq(hint_line(hints, device, &caps));
 }
 

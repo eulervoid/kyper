@@ -38,7 +38,8 @@ const LIST_HEIGHT: f32 = 14.5 * ROW_HEIGHT;
 const SCROLL_STEP: f32 = 2.0 * ROW_HEIGHT;
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(OnEnter(GameState::Results), spawn_results)
+    app.add_observer(go_back)
+        .add_systems(OnEnter(GameState::Results), spawn_results)
         .add_systems(Update, show_stashes.run_if(in_state(GameState::Results)))
         .add_observer(scroll_report);
 }
@@ -179,8 +180,24 @@ fn spawn_results(
 fn back_to_base_station(
     _: On<Activate>,
     session: Res<net::Session>,
-    mut next_state: ResMut<NextState<GameState>>,
+    next_state: ResMut<NextState<GameState>>,
 ) {
+    leave_results(&session, next_state);
+}
+
+/// The back button does what the only button here does.
+fn go_back(
+    _: On<ui::GoBack>,
+    state: Res<State<GameState>>,
+    session: Res<net::Session>,
+    next_state: ResMut<NextState<GameState>>,
+) {
+    if *state.get() == GameState::Results {
+        leave_results(&session, next_state);
+    }
+}
+
+fn leave_results(session: &net::Session, mut next_state: ResMut<NextState<GameState>>) {
     if *session == net::Session::Local {
         next_state.set(GameState::BaseStation);
     }

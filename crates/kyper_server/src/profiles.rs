@@ -295,7 +295,6 @@ mod tests {
     use bevy::time::TimeUpdateStrategy;
     use kyper_net::iroh::{EndpointId, RemoteEndpointId, SecretKey};
     use kyper_net::protocol::{Readiness, ServerMatch, ServerRoster, ServerSettings};
-    use kyper_profile::gear_price;
     use kyper_sim::fitting::Engine;
     use kyper_sim::match_loop::{ShipFate, ShipResult};
 
@@ -373,12 +372,12 @@ mod tests {
         let config = (HoldConfig::default(), ModuleConfig::default());
         let mut profile = stocked_profile();
         let greedy = Loadout {
-            weapon: WeaponKind::GrenadeLauncher,
+            own_weapon: Some(WeaponKind::GrenadeLauncher),
             carried: repair_kits(3),
             ..default()
         };
         ProfileRequest::SetLoadout(greedy).apply(&mut profile, &config.0, &config.1);
-        assert_eq!(profile.loadout.weapon, Loadout::FREE_WEAPON, "not stashed");
+        assert!(profile.loadout.has_free_cannon(), "not stashed");
         assert_eq!(profile.loadout.carried.count(ItemKind::RepairKit), 1);
 
         ProfileRequest::Buy(Thing::Item(ItemKind::RepairKit)).apply(
@@ -412,33 +411,39 @@ mod tests {
         assert_eq!(profile.stash.credits(), credits + sell_price);
     }
 
-    /// A joiner's own ship: buying its modules and its weapon, then picking it, in that order.
+    /// A joiner's own engine on the free ship: buying it, then fitting it, in that order.
     #[test]
-    fn an_own_ship_is_picked_once_its_modules_and_weapon_are_bought() {
+    fn a_joiner_fits_a_single_part_once_it_is_bought() {
         let config = (HoldConfig::default(), ModuleConfig::default());
         let mut profile = stocked_profile();
         earn(&mut profile, 1000);
         let banked = profile.stash.credits();
-        let light = StockFitting::Light.fitting();
-        let owned = Loadout {
-            fitting: LoadoutFitting::whole(light.clone()),
+        let picked = Loadout {
+            fitting: LoadoutFitting::new(OwnParts {
+                stern_engine: Some(OwnPart {
+                    kind: Engine::Double,
+                    condition: ConditionPercent::WHOLE,
+                }),
+                ..default()
+            })
+            .unwrap(),
             ..default()
         };
-        ProfileRequest::SetLoadout(owned.clone()).apply(&mut profile, &config.0, &config.1);
-        assert_eq!(profile.loadout.fitting, LoadoutFitting::Free, "not stashed");
+        ProfileRequest::SetLoadout(picked.clone()).apply(&mut profile, &config.0, &config.1);
+        assert_eq!(profile.loadout, Loadout::default(), "not stashed");
 
-        for module in light.spine().modules() {
-            let part = Thing::Module(module);
-            ProfileRequest::Buy(part).apply(&mut profile, &config.0, &config.1);
-        }
-        ProfileRequest::SetLoadout(owned.clone()).apply(&mut profile, &config.0, &config.1);
-        assert_eq!(profile.loadout.fitting, LoadoutFitting::Free, "no weapon");
-
-        let cannon = Thing::Weapon(WeaponKind::Cannon);
-        ProfileRequest::Buy(cannon).apply(&mut profile, &config.0, &config.1);
-        ProfileRequest::SetLoadout(owned.clone()).apply(&mut profile, &config.0, &config.1);
-        assert_eq!(profile.loadout, owned);
-        assert_eq!(profile.stash.credits(), banked - gear_price(&owned.gear()));
+        let engine = Thing::Module(Module::Engine(Engine::Double));
+        ProfileRequest::Buy(engine).apply(&mut profile, &config.0, &config.1);
+        ProfileRequest::SetLoadout(picked.clone()).apply(&mut profile, &config.0, &config.1);
+        assert_eq!(profile.loadout, picked);
+        assert_eq!(
+            profile.stash.credits(),
+            banked - kyper_profile::price(engine)
+        );
+        assert_eq!(
+            profile.loadout.gear().modules,
+            [Module::Engine(Engine::Double)]
+        );
     }
 
     /// Only what the stash holds and the credits pay for.

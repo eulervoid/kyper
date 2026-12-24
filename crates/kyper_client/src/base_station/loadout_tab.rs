@@ -27,7 +27,7 @@ use kyper_sim::prelude::*;
 use super::color_swatches::{ColorSwatch, show_color_swatches, spawn_color_swatches};
 use super::fitting_stats::spawn_fitting_stats;
 use super::loadout_draft::{
-    LoadoutDraft, LoadoutDrafts, ShipChoice, ShipSlot, all_damaged_parts, repair_costs,
+    LoadoutDraft, LoadoutDrafts, ShipSlot, all_damaged_parts, repair_costs,
 };
 use super::profiles::Profiles;
 use super::ship_drawing::{
@@ -35,8 +35,8 @@ use super::ship_drawing::{
     spawn_drafting_sheet,
 };
 use super::{
-    ARROW_WIDTH, COUNT_WIDTH, Description, Header, ICON_SIZE, LaunchButton, PageSet, RowThing,
-    ShownPlayer, Tab, catalog, cell, icon, list, row_name,
+    ARROW_WIDTH, COUNT_WIDTH, Description, FreePart, Header, ICON_SIZE, LaunchButton, PageSet,
+    RowThing, ShownPlayer, Tab, catalog, cell, icon, list, row_name,
 };
 use crate::GameState;
 use crate::icons::accent_color;
@@ -64,7 +64,7 @@ pub(super) fn plugin(app: &mut App) {
                     show_captions,
                     show_slots,
                     show_color_swatches,
-                    enable_ship_button,
+                    enable_all_free_button,
                     enable_take_buttons,
                     show_repair_buttons,
                 )
@@ -89,8 +89,8 @@ pub(super) enum Picked {
 }
 
 /// The last mouse press on the stash, to tell a double click. The picking's own count is of
-/// clicks on one entity, but the first click may respawn or move the rows: a module picked on the
-/// free ship brings in the own one, which takes its parts out of the stash.
+/// clicks on one entity, but the first click may respawn or move the rows: with a slot picked it
+/// fits the thing, which leaves the stash.
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
 enum StashPress {
     #[default]
@@ -115,6 +115,8 @@ enum StashRow {
     Thing(Thing),
     /// Repairs the part in the picked slot.
     Repair(DamagedPart),
+    /// Puts the free ship's part back into the picked slot.
+    FreePart(Thing),
     /// Leaves the picked slot empty.
     Nothing,
     /// Leads to the TRADE tab, while the stash has nothing.
@@ -128,9 +130,9 @@ struct HoldRow {
     fits: bool,
 }
 
-/// Switches between the free ship and the player's own.
+/// Puts the free ship's parts back into every slot.
 #[derive(Component)]
-struct ShipButton;
+struct AllFreeButton;
 
 /// Repairs all damaged parts, on the ship and in the stash. Gone while there are none.
 #[derive(Component)]
@@ -146,9 +148,6 @@ struct MoveButton;
 
 #[derive(Component)]
 struct StashCaption;
-
-#[derive(Component)]
-struct ShipCaption;
 
 #[derive(Component)]
 struct ShipDimensions;
@@ -255,7 +254,13 @@ impl LoadoutView<'_, '_> {
             (Picked::Nothing, Some(StashRow::Thing(thing))) => Some(thing),
             (
                 Picked::Nothing,
-                Some(StashRow::Repair(_) | StashRow::Nothing | StashRow::Trade) | None,
+                Some(
+                    StashRow::Repair(_)
+                    | StashRow::FreePart(_)
+                    | StashRow::Nothing
+                    | StashRow::Trade,
+                )
+                | None,
             )
             | (Picked::Slot(_), _) => None,
         }
@@ -267,12 +272,26 @@ impl LoadoutView<'_, '_> {
         let (slot, thing) = match (*self.picked, self.focused_row()) {
             (Picked::Slot(slot), Some(StashRow::Thing(thing))) => (slot, thing),
             (Picked::Slot(slot), Some(StashRow::Repair(_))) => return Some(draft.repaired(slot)),
-            (Picked::Slot(slot), Some(StashRow::Nothing)) => return Some(draft.emptied(slot).0),
+            (Picked::Slot(slot), Some(StashRow::FreePart(_))) => {
+                return Some(draft.with_free_thing(slot)?.0);
+            }
+            (Picked::Slot(slot), Some(StashRow::Nothing)) => {
+                return Some(draft.taken_off(slot)?.0);
+            }
             (Picked::Thing(thing), None) => (self.focused_slot()?, thing),
             (Picked::Nothing | Picked::Thing(_), Some(StashRow::Thing(thing))) => {
                 (draft.best_slot(thing)?, thing)
             }
-            (_, Some(StashRow::Repair(_) | StashRow::Nothing | StashRow::Trade) | None) => {
+            (
+                _,
+                Some(
+                    StashRow::Repair(_)
+                    | StashRow::FreePart(_)
+                    | StashRow::Nothing
+                    | StashRow::Trade,
+                )
+                | None,
+            ) => {
                 return None;
             }
         };
@@ -322,15 +341,17 @@ impl LoadoutView<'_, '_> {
             (StashRow::Repair(part), Picked::Slot(_)) => {
                 (affordable(part).then_some("REPAIR"), None)
             }
+            (StashRow::FreePart(_), Picked::Slot(_)) => (Some("FIT"), None),
             (StashRow::Nothing, Picked::Slot(_)) => (Some("TAKE OFF"), None),
-            (StashRow::Repair(_) | StashRow::Nothing, Picked::Nothing | Picked::Thing(_)) => {
-                (None, None)
-            }
+            (
+                StashRow::Repair(_) | StashRow::FreePart(_) | StashRow::Nothing,
+                Picked::Nothing | Picked::Thing(_),
+            ) => (None, None),
             (StashRow::Thing(thing), Picked::Nothing | Picked::Thing(_)) => {
                 let (hold_config, modules) = (&self.profiles.hold_config, &self.profiles.modules);
                 let taken = draft.with_carried(thing, &profile.stash, hold_config, modules);
                 let take_in = taken.map(|_| "TAKE IN");
-                let pick_slot = draft.picking_for(thing).best_slot(thing);
+                let pick_slot = draft.best_slot(thing);
                 let pick_slot = pick_slot.map(|_| "PICK SLOT");
                 match thing {
                     Thing::Crystal(_) | Thing::Item(_) => (take_in, None),
@@ -364,7 +385,7 @@ fn slot_hints(slot: ShipSlot, picked: Picked, draft: &LoadoutDraft) -> Vec<KeyHi
             None => "FILL",
         },
     };
-    let take_off = draft.can_empty(slot);
+    let take_off = draft.taken_off(slot).is_some();
     let take_off = take_off.then_some(KeyHint::QuickMove("TAKE OFF"));
     [KeyHint::Confirm(confirm)]
         .into_iter()
@@ -400,7 +421,7 @@ pub(super) fn spawn_loadout_tab(page: &mut ChildSpawnerCommands, font: &UiFont) 
     });
     page.spawn(column(SHEET_SIZE.x)).with_children(|ship| {
         ship.spawn(spread()).with_children(|heading| {
-            heading.spawn((ShipCaption, font.label("Ship")));
+            heading.spawn(font.label("Ship"));
             heading.spawn((
                 ShipDimensions,
                 font.text("", TEXT_SIZE, colors::SECONDARY_TEXT),
@@ -435,11 +456,11 @@ pub(super) fn spawn_loadout_tab(page: &mut ChildSpawnerCommands, font: &UiFont) 
             .observe(repair_all);
         stats
             .spawn((
-                ShipButton,
-                ui::menu_button(font, "Switch ship"),
+                AllFreeButton,
+                ui::menu_button(font, "All free parts"),
                 InteractionDisabled,
             ))
-            .observe(switch_ship);
+            .observe(put_all_free_parts);
     });
 }
 
@@ -549,7 +570,10 @@ fn move_focus(
         FocusTarget::FirstInStash => stash.iter().copied().find(|&entity| {
             matches!(
                 stash_rows.get(entity),
-                Ok(StashRow::Thing(_) | StashRow::Repair(_) | StashRow::Nothing)
+                Ok(StashRow::Thing(_)
+                    | StashRow::Repair(_)
+                    | StashRow::FreePart(_)
+                    | StashRow::Nothing)
             )
         }),
         FocusTarget::Hold { row, index } => hold
@@ -582,16 +606,27 @@ fn stash_content(
         Picked::Slot(slot) => {
             let fitting = things.filter(|&(row, _)| match row {
                 StashRow::Thing(thing) => draft.takes(slot, thing),
-                StashRow::Repair(_) | StashRow::Nothing | StashRow::Trade => false,
+                StashRow::Repair(_)
+                | StashRow::FreePart(_)
+                | StashRow::Nothing
+                | StashRow::Trade => false,
             });
-            let nothing = draft.can_empty(slot).then_some((StashRow::Nothing, 0));
+            let free_part = draft.missing_free_thing(slot);
+            let free_part = free_part.map(|thing| (StashRow::FreePart(thing), 0));
+            let nothing = draft.can_be_empty(slot);
+            let nothing = nothing.then_some((StashRow::Nothing, 0));
             let fitting: Vec<_> = fitting.collect();
             let message = fitting
                 .is_empty()
                 .then_some("NOTHING ELSE HERE FITS. THE TRADE TAB SELLS MORE.");
             let repair = draft.damaged_part_in(slot);
             let repair = repair.map(|part| (StashRow::Repair(part), 0));
-            let rows = repair.into_iter().chain(fitting).chain(nothing).collect();
+            let rows = repair
+                .into_iter()
+                .chain(fitting)
+                .chain(free_part)
+                .chain(nothing)
+                .collect();
             StashContent { rows, message }
         }
         Picked::Nothing | Picked::Thing(_) => {
@@ -713,11 +748,19 @@ fn spawn_stash_row(parent: &mut ChildSpawnerCommands, font: &UiFont, row: StashR
                 .insert(RowThing(Thing::DamagedPart(part)))
                 .with_child(row_name(font, &name));
         }
+        StashRow::FreePart(thing) => {
+            entity
+                .insert((RowThing(thing), FreePart))
+                .with_children(|cells| {
+                    cells.spawn(icon(thing));
+                    cells.spawn(row_name(font, &format!("FREE {}", ui::thing_name(thing))));
+                });
+        }
         StashRow::Nothing => {
             entity
                 .insert(Description {
                     name: "NOTHING",
-                    text: "PUTS WHAT IS IN THE SLOT BACK INTO THE STASH.",
+                    text: "TAKES OFF WHAT IS IN THE SLOT. YOUR OWN PARTS GO BACK INTO THE STASH.",
                 })
                 .with_child(row_name(font, "LEAVE IT EMPTY"));
         }
@@ -976,9 +1019,14 @@ impl LoadoutEditor<'_, '_> {
         Some(slot)
     }
 
-    fn empty(&mut self, slot: ShipSlot) -> Option<ShipSlot> {
-        let draft = self.draft().filter(|draft| draft.can_empty(slot))?;
-        let (draft, slot) = draft.emptied(slot);
+    fn put_free_part(&mut self, slot: ShipSlot) -> Option<ShipSlot> {
+        let (draft, slot) = self.draft()?.with_free_thing(slot)?;
+        self.set(draft);
+        Some(slot)
+    }
+
+    fn take_off(&mut self, slot: ShipSlot) -> Option<ShipSlot> {
+        let (draft, slot) = self.draft()?.taken_off(slot)?;
         self.set(draft);
         Some(slot)
     }
@@ -1065,7 +1113,10 @@ impl LoadoutEditor<'_, '_> {
             (Picked::Slot(slot), row) => {
                 let slot = match row {
                     StashRow::Thing(thing) => self.fit(slot, thing),
-                    StashRow::Repair(_) | StashRow::Nothing | StashRow::Trade => self.empty(slot),
+                    StashRow::FreePart(_) => self.put_free_part(slot),
+                    StashRow::Repair(_) | StashRow::Nothing | StashRow::Trade => {
+                        self.take_off(slot)
+                    }
                 };
                 if let Some(slot) = slot {
                     *self.picked = Picked::Nothing;
@@ -1080,24 +1131,19 @@ impl LoadoutEditor<'_, '_> {
                     self.pick_thing(thing, clicked)
                 }
             },
-            (Picked::Nothing | Picked::Thing(_), StashRow::Repair(_) | StashRow::Nothing) => {}
+            (
+                Picked::Nothing | Picked::Thing(_),
+                StashRow::Repair(_) | StashRow::FreePart(_) | StashRow::Nothing,
+            ) => {}
         }
     }
 
     /// The slots that take `thing` light up, and the focus goes to the likeliest, but stays
-    /// where a click put it. Modules go on the own ship: with one the free ship makes way.
+    /// where a click put it.
     fn pick_thing(&mut self, thing: Thing, clicked: bool) {
-        let Some(mut draft) = self.draft() else {
+        let Some(draft) = self.draft() else {
             return;
         };
-        let picking = draft.picking_for(thing);
-        if picking.ship != draft.ship {
-            self.set(picking);
-            let Some(own) = self.draft() else {
-                return;
-            };
-            draft = own;
-        }
         let Some(slot) = draft.best_slot(thing) else {
             return;
         };
@@ -1228,7 +1274,7 @@ fn act_on_quick_move(
     } else if let Ok(row) = hold_rows.get(quick_move.entity) {
         editor.put_back(row.thing);
     } else if let Ok(node) = slots.get(quick_move.entity)
-        && let Some(slot) = editor.empty(node.slot)
+        && let Some(slot) = editor.take_off(node.slot)
     {
         editor.plan.0 = Some(FocusTarget::Slot(slot));
     }
@@ -1312,22 +1358,22 @@ fn show_repair_buttons(
     }
 }
 
-/// Between the free ship and the player's own, as they left it.
-fn switch_ship(_: On<Activate>, mut editor: LoadoutEditor) {
+fn put_all_free_parts(_: On<Activate>, mut editor: LoadoutEditor) {
     if let Some(draft) = editor.draft() {
-        editor.set(draft.switched());
+        editor.set(draft.all_free());
     }
 }
 
-/// While joining a server there is no ship to switch from yet. A button that worked would also
-/// draw the focus, as the only one, away from READY.
-fn enable_ship_button(
+/// It works while there is an own part to take off.
+fn enable_all_free_button(
     mut commands: Commands,
     view: LoadoutView,
-    buttons: Query<(Entity, Has<InteractionDisabled>), With<ShipButton>>,
+    buttons: Query<(Entity, Has<InteractionDisabled>), With<AllFreeButton>>,
 ) {
     for (button, disabled) in &buttons {
-        ui::enable(&mut commands, button, disabled, view.draft().is_some());
+        let draft = view.draft();
+        let has_own = draft.is_some_and(|draft| draft != draft.all_free());
+        ui::enable(&mut commands, button, disabled, has_own);
     }
 }
 
@@ -1354,16 +1400,13 @@ fn enable_take_buttons(
 
 fn show_captions(
     view: LoadoutView,
-    ship_buttons: Query<&Children, With<ShipButton>>,
     mut texts: ParamSet<(
         Query<&mut Text, With<StashCaption>>,
-        Query<&mut Text, With<ShipCaption>>,
         Query<&mut Text, With<ShipDimensions>>,
         Query<(&mut Text, &mut TextColor), With<ShipNote>>,
-        Query<&mut Text>,
     )>,
 ) {
-    if ship_buttons.is_empty() {
+    if texts.p0().is_empty() {
         return;
     }
     let Some(draft) = view.draft() else {
@@ -1376,14 +1419,7 @@ fn show_captions(
         };
         ui::set_text(&mut text, caption);
     }
-    let (caption, other) = match draft.ship {
-        ShipChoice::Free => ("░ FREE SHIP", "FLY YOUR OWN SHIP"),
-        ShipChoice::Own => ("░ YOUR OWN SHIP", "FLY THE FREE SHIP"),
-    };
     for mut text in &mut texts.p1() {
-        ui::set_text(&mut text, caption);
-    }
-    for mut text in &mut texts.p2() {
         let stats = ShipStats::of_spine(&draft.spine(), &view.profiles.modules);
         let size = stats.bounds().size();
         ui::set_text(
@@ -1395,34 +1431,21 @@ fn show_captions(
             ),
         );
     }
-    let (note, color) = match draft.ship {
-        ShipChoice::Free => (
-            "ALWAYS THERE, AND NEVER LOST. ONLY ITS WEAPON CAN BE CHANGED.",
-            colors::SECONDARY_TEXT,
-        ),
-        ShipChoice::Own if draft.has_stand_ins() => (
-            "EMPTY SLOTS COUNT AS BASIC PARTS HERE.",
-            colors::SECONDARY_TEXT,
-        ),
-        ShipChoice::Own if draft.is_lopsided() => (
+    let (note, color) = match draft.is_lopsided() {
+        true => (
             "THE ENGINES LEFT AND RIGHT DIFFER: IT PULLS TO ONE SIDE.",
             colors::REFUSAL,
         ),
-        ShipChoice::Own => ("", colors::SECONDARY_TEXT),
+        false => ("FREE PARTS ARE NEVER LOST.", colors::SECONDARY_TEXT),
     };
-    for (mut text, mut text_color) in &mut texts.p3() {
+    for (mut text, mut text_color) in &mut texts.p2() {
         ui::set_text(&mut text, note);
         text_color.set_if_neq(TextColor(color));
-    }
-    for child in ship_buttons.iter().flatten() {
-        if let Ok(mut text) = texts.p4().get_mut(*child) {
-            ui::set_text(&mut text, other);
-        }
     }
 }
 
 /// Leads the focus through the tab, left to right: the stash, the hold, the ship's slots by
-/// their place on the ship with the colours below, the button that switches ships; down to
+/// their place on the ship with the colours below, the button for all free parts; down to
 /// Launch, and up to the open tab. With a thing picked only the slots that take it are in reach, with a slot picked only
 /// what fits it.
 fn link_columns(
@@ -1432,7 +1455,7 @@ fn link_columns(
     hold: Query<Entity, With<HoldList>>,
     slots: Query<(Entity, &SlotNode)>,
     swatches: Query<(Entity, &ColorSwatch)>,
-    ship_button: Query<Entity, With<ShipButton>>,
+    all_free_button: Query<Entity, (With<AllFreeButton>, Without<InteractionDisabled>)>,
     repair_button: Query<Entity, (With<RepairAllButton>, Without<InteractionDisabled>)>,
     header: Header,
     launch: Single<Entity, With<LaunchButton>>,
@@ -1440,9 +1463,7 @@ fn link_columns(
     mut last_focused: Local<Option<Entity>>,
     mut navigation: ResMut<DirectionalNavigationMap>,
 ) {
-    let (Ok(stash), Ok(hold), Ok(ship_button)) =
-        (stash.single(), hold.single(), ship_button.single())
-    else {
+    let (Ok(stash), Ok(hold)) = (stash.single(), hold.single()) else {
         return;
     };
     let Some(draft) = view.draft() else {
@@ -1507,6 +1528,10 @@ fn link_columns(
         lead(&mut navigation, row, west, rows.beside(stash, row));
         lead(&mut navigation, row, east, slot_beside(row, true));
     }
+    // The one for repairs is above the one for all free parts; each is there while it does something.
+    let repair_button = repair_button.single().ok();
+    let all_free_button = all_free_button.single().ok();
+    let first_button = all_free_button.or(repair_button);
     // In the order they are shown.
     let swatches: Vec<(Entity, ShipColor)> = ShipColor::ALL
         .into_iter()
@@ -1532,7 +1557,7 @@ fn link_columns(
         };
         for (direction, to) in [
             (CompassOctant::North, lowest_slot),
-            (east, after.or(Some(ship_button))),
+            (east, after.or(first_button)),
             (CompassOctant::South, Some(launch)),
             (west, before.or_else(to_lists)),
         ] {
@@ -1545,7 +1570,7 @@ fn link_columns(
                 CompassOctant::West => picked_row
                     .or_else(|| rows.beside(hold, slot))
                     .or_else(|| rows.beside(stash, slot)),
-                CompassOctant::East => Some(ship_button),
+                CompassOctant::East => first_button,
                 CompassOctant::South => own_swatch.or(Some(launch)),
                 CompassOctant::North => open_tab,
                 _ => None,
@@ -1553,11 +1578,9 @@ fn link_columns(
             lead(&mut navigation, slot, direction, to);
         }
     }
-    // It is above the one that switches ships, while there is something to repair.
-    let repair_button = repair_button.single().ok();
     for (button, above, below) in [
-        (Some(ship_button), repair_button.or(open_tab), launch),
-        (repair_button, open_tab, ship_button),
+        (all_free_button, repair_button.or(open_tab), launch),
+        (repair_button, open_tab, all_free_button.unwrap_or(launch)),
     ] {
         let Some(button) = button else {
             continue;
@@ -1592,16 +1615,20 @@ fn link_columns(
 mod tests {
     use bevy::{ecs::system::RunSystemOnce, ui_widgets::ButtonPlugin};
     use kyper_profile::Profile;
-    use kyper_sim::fitting::{Bow, Engine};
+    use kyper_sim::fitting::{Bow, Core, Engine};
 
     use super::super::click::click;
     use super::super::color_swatches::paint_ship;
-    use super::super::loadout_draft::tests::{KIT, bare_draft};
+    use super::super::loadout_draft::{
+        Fitted, Section, SegmentSlot,
+        tests::{KIT, free_draft},
+    };
     use super::super::profiles::LocalProfiles;
     use super::*;
 
     const LAUNCHER: Thing = Thing::Weapon(WeaponKind::GrenadeLauncher);
-    const ENGINE: Thing = Thing::Module(Module::Engine(Engine::Large));
+    const ENGINE: Thing = Thing::Module(Module::Engine(Engine::Double));
+    const FREE_ENGINE: Thing = Thing::Module(Module::Engine(Engine::Large));
 
     fn listed(draft: &LoadoutDraft, picked: Picked, spare: &[Thing]) -> StashContent {
         let count = |thing: Thing| spare.iter().filter(|&&own| own == thing).count() as u32;
@@ -1611,7 +1638,7 @@ mod tests {
     #[test]
     fn the_stash_lists_every_kind_together() {
         let content = listed(
-            &bare_draft(),
+            &free_draft(),
             Picked::Nothing,
             &[ENGINE, KIT, LAUNCHER, KIT],
         );
@@ -1627,21 +1654,28 @@ mod tests {
     fn a_picked_slot_lists_what_fits_it() {
         let spare = [ENGINE, KIT, LAUNCHER];
         let slot = ShipSlot::SternEngine;
-        let content = listed(&bare_draft(), Picked::Slot(slot), &spare);
+        let content = listed(&free_draft(), Picked::Slot(slot), &spare);
         assert_eq!(content.rows, [(StashRow::Thing(ENGINE), 1)]);
 
-        let (fitted, _) = bare_draft().fitted(slot, ENGINE).unwrap();
+        let (fitted, _) = free_draft().fitted(slot, ENGINE).unwrap();
         let content = listed(&fitted, Picked::Slot(slot), &[KIT]);
-        assert_eq!(content.rows, [(StashRow::Nothing, 0)], "to take it out");
+        assert_eq!(content.rows, [(StashRow::FreePart(FREE_ENGINE), 0)]);
         assert!(content.message.is_some());
+
+        let pod = ShipSlot::Segment(SegmentSlot {
+            section: Section::Aft,
+            index: 0,
+        });
+        let content = listed(&free_draft(), Picked::Slot(pod), &[]);
+        assert_eq!(content.rows, [(StashRow::Nothing, 0)], "to take it off");
     }
 
     #[test]
     fn an_empty_stash_points_to_trade() {
-        let content = listed(&bare_draft(), Picked::Nothing, &[]);
+        let content = listed(&free_draft(), Picked::Nothing, &[]);
         assert_eq!(content.rows, [(StashRow::Trade, 0)]);
         assert!(content.message.is_some());
-        let content = listed(&bare_draft(), Picked::Slot(ShipSlot::Bow), &[]);
+        let content = listed(&free_draft(), Picked::Slot(ShipSlot::Bow), &[]);
         assert_eq!(content.rows, []);
         assert!(content.message.is_some());
     }
@@ -1669,7 +1703,7 @@ mod tests {
     }
 
     impl Bench {
-        /// With `things` in the stash, on the free ship.
+        /// With `things` in the stash, all parts free.
         fn new(things: &[Thing]) -> Self {
             let mut gear = Gear::default();
             for &thing in things {
@@ -1776,26 +1810,29 @@ mod tests {
         let engine_slot = bench.slot(ShipSlot::SternEngine);
         let bow_slot = bench.slot(ShipSlot::Bow);
 
-        // The thing first; with a module picked the own ship takes over.
+        // The thing first.
         bench.confirm(engine_row);
         assert_eq!(bench.picked(), Picked::Thing(ENGINE));
         let target = FocusTarget::Slot(ShipSlot::SternEngine);
         assert_eq!(bench.next_focus(), Some(target));
-        assert_eq!(bench.draft().ship, ShipChoice::Own);
         bench.confirm(engine_slot);
         assert_eq!(bench.picked(), Picked::Nothing);
+        let own = Some(Fitted::Own(ENGINE));
+        assert_eq!(bench.draft().fitted_in(ShipSlot::SternEngine), own);
+        assert_eq!(bench.loadout().gear().count_of(ENGINE), 1, "it flies");
 
-        // It was there already: the own ship starts with what the stash has of the free one's
-        // parts. Off with it, and the slot first.
+        // Off with it, and the slot first.
         bench.quick_move(engine_slot);
-        assert_eq!(bench.draft().thing_in(ShipSlot::SternEngine), None);
+        let free = Some(Fitted::Free(FREE_ENGINE));
+        assert_eq!(bench.draft().fitted_in(ShipSlot::SternEngine), free);
+        assert_eq!(bench.loadout(), &Loadout::default());
         bench.confirm(engine_slot);
         assert_eq!(bench.picked(), Picked::Slot(ShipSlot::SternEngine));
         assert_eq!(bench.next_focus(), Some(FocusTarget::FirstInStash));
         bench.confirm(engine_row);
         assert_eq!(bench.picked(), Picked::Nothing);
         assert_eq!(bench.next_focus(), Some(target));
-        assert_eq!(bench.draft().thing_in(ShipSlot::SternEngine), Some(ENGINE));
+        assert_eq!(bench.draft().fitted_in(ShipSlot::SternEngine), own);
 
         // With the mouse; the focus stays where it clicked until the thing is fitted.
         bench.click(bow_row);
@@ -1803,7 +1840,32 @@ mod tests {
         assert_eq!(bench.next_focus(), None);
         bench.click(bow_slot);
         assert_eq!(bench.draft().thing_in(ShipSlot::Bow), Some(bow));
-        assert_eq!(bench.loadout(), &Loadout::default(), "it can't fly yet");
+        assert_eq!(bench.loadout().gear().modules.len(), 2);
+    }
+
+    /// One by one with the slot picked, or all at once.
+    #[test]
+    fn free_parts_come_back() {
+        let mut bench = Bench::new(&[ENGINE, KIT]);
+        let (engine, kit) = (bench.row(ENGINE), bench.row(KIT));
+        let slot = bench.slot(ShipSlot::SternEngine);
+        let free = (StashRow::FreePart(FREE_ENGINE), ui::MenuItem);
+        let free = bench.app.world_mut().spawn(free).id();
+        bench.confirm(engine);
+        bench.confirm(slot);
+        bench.confirm(slot);
+        assert_eq!(bench.hints(free), [KeyHint::Confirm("FIT")]);
+        bench.confirm(free);
+        assert_eq!(bench.loadout(), &Loadout::default());
+
+        bench.confirm(kit);
+        bench.confirm(engine);
+        bench.confirm(slot);
+        let mut button = bench.app.world_mut().spawn(AllFreeButton);
+        let button = button.observe(put_all_free_parts).id();
+        bench.confirm(button);
+        assert!(bench.loadout().fitting.gear().is_empty());
+        assert_eq!(bench.loadout().carried.count_of(KIT), 1, "the hold stays");
     }
 
     #[test]
@@ -1828,7 +1890,7 @@ mod tests {
         let turret = bench.slot(ShipSlot::Weapon);
         bench.confirm(launcher);
         bench.confirm(turret);
-        assert_eq!(bench.loadout().weapon, WeaponKind::GrenadeLauncher);
+        assert_eq!(bench.loadout().weapon(), WeaponKind::GrenadeLauncher);
         bench.quick_move(turret);
         assert_eq!(bench.loadout(), &Loadout::default());
     }
@@ -1871,7 +1933,7 @@ mod tests {
         assert_eq!(bench.hints(engine_slot), [Confirm("FIT")]);
     }
 
-    /// Whichever ship it is, and without touching the loadout.
+    /// Without touching the loadout.
     #[test]
     fn a_swatch_paints_the_ship() {
         let mut bench = Bench::new(&[KIT]);
@@ -1930,7 +1992,7 @@ mod tests {
 
     fn worn_engine() -> DamagedPart {
         DamagedPart {
-            module: Module::Engine(Engine::Large),
+            module: Module::Engine(Engine::Double),
             condition: ConditionPercent::new(60),
         }
     }
@@ -1939,7 +2001,7 @@ mod tests {
     }
 
     impl Bench {
-        /// With `things` in the stash, on the own ship with a worn engine.
+        /// With `things` in the stash, with a worn engine of its own on the ship.
         fn with_worn_engine(things: &[Thing], credits: u32) -> Self {
             let mut stashed = vec![worn()];
             stashed.extend(things);
@@ -1967,7 +2029,7 @@ mod tests {
     #[test]
     fn a_picked_damaged_part_offers_its_repair_first() {
         let slot = ShipSlot::SternEngine;
-        let (fitted, _) = bare_draft().fitted(slot, worn()).unwrap();
+        let (fitted, _) = free_draft().fitted(slot, worn()).unwrap();
         let content = listed(&fitted, Picked::Slot(slot), &[ENGINE]);
         let rows: Vec<StashRow> = content.rows.iter().map(|&(row, _)| row).collect();
         assert_eq!(
@@ -1975,7 +2037,7 @@ mod tests {
             [
                 StashRow::Repair(worn_engine()),
                 StashRow::Thing(ENGINE),
-                StashRow::Nothing
+                StashRow::FreePart(FREE_ENGINE)
             ]
         );
     }
@@ -2030,13 +2092,13 @@ mod tests {
 
     #[test]
     fn a_double_click_fits_a_part_into_the_only_slot_that_takes_it() {
-        let ram = Thing::Module(Module::Bow(Bow::Ram));
-        let basic = Thing::Module(Module::Bow(Bow::Basic));
-        let mut bench = Bench::with_worn_engine(&[ram, basic], 0);
-        let (ram_row, basic_row) = (bench.row(ram), bench.row(basic));
-        for (row, fitted) in [(basic_row, basic), (ram_row, ram)] {
+        let large = Thing::Module(Module::Core(Core::Large));
+        let fusion = Thing::Module(Module::Core(Core::Fusion));
+        let mut bench = Bench::with_worn_engine(&[large, fusion], 0);
+        let (large_row, fusion_row) = (bench.row(large), bench.row(fusion));
+        for (row, fitted) in [(large_row, large), (fusion_row, fusion)] {
             bench.double_click(row);
-            assert_eq!(bench.draft().thing_in(ShipSlot::Bow), Some(fitted));
+            assert_eq!(bench.draft().thing_in(ShipSlot::Core), Some(fitted));
             assert_eq!(bench.picked(), Picked::Nothing);
             // The focus stays in the stash, as after a click on the slot.
             let next = bench.next_focus();
@@ -2044,14 +2106,14 @@ mod tests {
             bench.wait(1.0);
         }
         let draft = bench.draft();
-        assert_eq!(draft.spare_count(bench.stash(), basic), 1, "back again");
-        assert_eq!(draft.spare_count(bench.stash(), ram), 0);
+        assert_eq!(draft.spare_count(bench.stash(), large), 1, "back again");
+        assert_eq!(draft.spare_count(bench.stash(), fusion), 0);
 
         // Two clicks with a pause only pick it.
-        bench.click(basic_row);
+        bench.click(large_row);
         bench.wait(1.0);
-        bench.click(basic_row);
-        assert_eq!(bench.picked(), Picked::Thing(basic));
+        bench.click(large_row);
+        assert_eq!(bench.picked(), Picked::Thing(large));
         assert_eq!(bench.draft(), draft);
     }
 
@@ -2080,15 +2142,16 @@ mod tests {
         let mut bench = Bench::with_worn_engine(&[], 0);
         let (row, slot) = (bench.row(worn()), bench.slot(ShipSlot::SternEngine));
         bench.quick_move(slot);
-        assert_eq!(bench.draft().thing_in(ShipSlot::SternEngine), None);
+        let free = Some(Fitted::Free(FREE_ENGINE));
+        assert_eq!(bench.draft().fitted_in(ShipSlot::SternEngine), free);
         bench.double_click(row);
         assert_eq!(bench.draft().thing_in(ShipSlot::SternEngine), Some(worn()));
     }
 
-    /// A module brings in the own ship, which changes the stash between the clicks: the second one
-    /// may land on another row, or below the last. A weapon goes on the free ship.
+    /// The rows may move between the clicks: the second one may land on another row, or below the
+    /// last.
     #[test]
-    fn a_double_click_works_on_the_free_ship() {
+    fn a_double_click_counts_wherever_its_second_click_lands() {
         let ram = Thing::Module(Module::Bow(Bow::Ram));
         for lands_on_a_row in [true, false] {
             let mut bench = Bench::new(&[ram, ENGINE]);
@@ -2099,17 +2162,15 @@ mod tests {
             };
             bench.click(first);
             bench.click(second);
-            let draft = bench.draft();
-            assert_eq!(draft.ship, ShipChoice::Own);
-            assert_eq!(draft.thing_in(ShipSlot::Bow), Some(ram));
+            let own = Some(Fitted::Own(ram));
+            assert_eq!(bench.draft().fitted_in(ShipSlot::Bow), own);
             assert_eq!(bench.picked(), Picked::Nothing);
         }
 
         let mut bench = Bench::new(&[LAUNCHER]);
         let launcher = bench.row(LAUNCHER);
         bench.double_click(launcher);
-        assert_eq!(bench.draft().ship, ShipChoice::Free);
-        assert_eq!(bench.loadout().weapon, WeaponKind::GrenadeLauncher);
+        assert_eq!(bench.loadout().weapon(), WeaponKind::GrenadeLauncher);
     }
 
     /// The first click fits the thing into the picked slot; the second one, on whatever row is
@@ -2139,7 +2200,7 @@ mod tests {
         bench.double_click(button);
         let draft = bench.draft();
         assert_eq!(draft.carried.count_of(LAUNCHER), 2);
-        assert_eq!(draft.weapon(), Some(Loadout::FREE_WEAPON));
+        assert_eq!(draft.gear().weapons.len(), 2, "none on the turret");
         assert_eq!(bench.picked(), Picked::Nothing);
     }
 }

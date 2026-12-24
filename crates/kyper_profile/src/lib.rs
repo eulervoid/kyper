@@ -14,12 +14,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use kyper_sim::crystal::CrystalKind;
-use kyper_sim::fitting::{Bow, Core, Engine, Fitting, Jets, Module, Segment, Spine};
+use kyper_sim::fitting::{Bow, Core, Engine, Jets, Module};
 use kyper_sim::hold::{HoldConfig, Thing};
 use kyper_sim::item::ItemKind;
 use kyper_sim::loadout::{Gear, Haul, Loadout, LoadoutFitting};
 use kyper_sim::match_loop::ShipResult;
-use kyper_sim::part_damage::{ConditionPercent, DamagedPart, FittedConditions};
+use kyper_sim::part_damage::{ConditionPercent, DamagedPart};
 use kyper_sim::ship_color::ShipColor;
 use kyper_sim::ship_stats::ModuleConfig;
 use kyper_sim::weapon::WeaponKind;
@@ -99,7 +99,7 @@ pub struct MatchBalance {
     /// Taken in and brought out again.
     pub kept: Gear,
     /// Taken in and not brought out: used up, thrown out, swapped for something else or lost
-    /// with the ship. Of an own ship that came back, the parts that broke.
+    /// with the ship. Of a ship that came back, the own parts that broke.
     pub expenses: Gear,
     /// Taken in and brought out in another condition.
     pub changed_parts: Vec<ChangedPart>,
@@ -206,13 +206,13 @@ pub struct Profile {
     pub stash: Stash,
     /// The loadout picked last, to start from next time. Not taken from the stash yet.
     pub loadout: Loadout,
-    /// What their ship is painted in, the free one and their own.
+    /// What their ship is painted in, free parts and own ones alike.
     #[serde(default)]
     pub ship_color: ShipColor,
 }
 
-/// What a player keeps between raids: credits, items, weapons, modules and crystals. The free ship and
-/// the cannon it comes with are always there and never stashed.
+/// What a player keeps between raids: credits, items, weapons, modules and crystals. The free ship's parts and
+/// its cannon are always there and never stashed.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stash {
     credits: u64,
@@ -297,88 +297,34 @@ impl Stash {
 
     /// The part of `loadout` the stash holds and its fitting's hold takes: what is left of a
     /// picked loadout after the stash lost some of it, or after a smaller fitting was
-    /// picked. An own ship flies on without the cargo pods and engines it lacks, if one engine is
-    /// left. Without its other modules or its weapon it is the free ship, with the picked weapon
-    /// if the stash holds that, or else with its free cannon.
+    /// picked. The free ship's part or cannon takes the place of each own one it lacks; if what
+    /// is left can't fly (a better core is gone, and what it powered isn't), all of them do. A
+    /// whole part takes the place of a damaged one that is gone: it broke, or was repaired.
     pub fn fit(&self, loadout: &Loadout, hold: &HoldConfig, modules: &ModuleConfig) -> Loadout {
         let mut left = self.clone();
-        let mut fitted = [&loadout.fitting, &LoadoutFitting::Free]
-            .into_iter()
-            .find_map(|fitting| {
-                let mut rest = self.clone();
-                let ship = Loadout {
-                    fitting: rest.take_ship(fitting)?,
-                    weapon: loadout.weapon,
-                    carried: Gear::default(),
-                };
-                left.take(&ship.gear()).ok()?;
-                Some(ship)
-            })
-            .unwrap_or_default();
-        let mut free_grams = fitted.fitting.hold_capacity_grams(modules);
+        let mut own_parts = loadout.fitting.own_parts().clone();
+        own_parts.retain(|thing| left.take_up_to(thing, 1) == 1);
+        let fitting = LoadoutFitting::new(own_parts).unwrap_or_else(|_| {
+            left = self.clone();
+            LoadoutFitting::default()
+        });
+        let own_weapon = loadout
+            .own_weapon
+            .filter(|&kind| left.take_up_to(Thing::Weapon(kind), 1) == 1);
+        let mut free_grams = fitting.hold_capacity_grams(modules);
+        let mut carried = Gear::default();
         for (thing, count) in loadout.carried.entries() {
             let grams = hold.grams(thing);
             let room = free_grams / grams.max(1);
             let taken = left.take_up_to(thing, count.min(room));
             free_grams -= grams * taken;
-            fitted.carried.add(thing, taken);
+            carried.add(thing, taken);
         }
-        fitted
-    }
-
-    /// Takes out what there is of a ship's modules, each part by [`Self::take_part`]; returns
-    /// the ship they make, or `None` if they make none.
-    fn take_ship(&mut self, ship: &LoadoutFitting) -> Option<LoadoutFitting> {
-        let LoadoutFitting::Owned(fitting, conditions) = ship else {
-            return Some(LoadoutFitting::Free);
-        };
-        let mut spine = fitting.spine().clone();
-        self.take(&hull_gear(&spine)).ok()?;
-        let parts = spine.breakable_modules().into_iter().enumerate();
-        let taken: Vec<Option<ConditionPercent>> = parts
-            .map(|(part, module)| self.take_part(module, conditions.get(part)))
-            .collect();
-        let mut taken_parts = taken.iter();
-        let mut has_next = || taken_parts.next().is_some_and(Option::is_some);
-        for segments in [&mut spine.fore, &mut spine.aft] {
-            segments.retain_mut(|segment| match segment {
-                Segment::Frame { left, right } => {
-                    for engine in [left, right] {
-                        if engine.is_some() && !has_next() {
-                            *engine = None;
-                        }
-                    }
-                    true
-                }
-                Segment::CargoPod => has_next(),
-            });
+        Loadout {
+            fitting,
+            own_weapon,
+            carried,
         }
-        if spine.stern.engine.is_some() && !has_next() {
-            spine.stern.engine = None;
-        }
-        let has_jets = [has_next(), has_next()] == [true, true];
-        let fitting = Fitting::new(spine).ok().filter(|_| has_jets)?;
-        let conditions = FittedConditions::new(taken.into_iter().flatten());
-        Some(LoadoutFitting::Owned(fitting, conditions))
-    }
-
-    /// Takes out a part of this kind and condition, or else a whole one: a slot whose part
-    /// broke or was repaired takes the next best that is there. Returns the condition of what it
-    /// took.
-    fn take_part(
-        &mut self,
-        module: Module,
-        condition: ConditionPercent,
-    ) -> Option<ConditionPercent> {
-        [condition, ConditionPercent::WHOLE]
-            .into_iter()
-            .find(|&condition| self.take_up_to(Thing::of_module(module, condition), 1) == 1)
-    }
-
-    /// Whether it holds the modules of a ship that can't break. They come out of a match whenever
-    /// the ship does.
-    fn holds_hull(&self, spine: &Spine) -> bool {
-        self.holds(&hull_gear(spine))
     }
 
     /// Whether the stash holds all of `gear`.
@@ -470,16 +416,6 @@ impl Stash {
     }
 }
 
-/// The modules of `spine` that can't break.
-fn hull_gear(spine: &Spine) -> Gear {
-    let mut modules = spine.modules();
-    modules.retain(|module| !module.can_break());
-    Gear {
-        modules,
-        ..Gear::default()
-    }
-}
-
 fn take_up_to<K: Ord>(counts: &mut BTreeMap<K, u32>, kind: K, count: u32) -> u32 {
     let Some(held) = counts.get_mut(&kind) else {
         return 0;
@@ -518,39 +454,13 @@ impl Profile {
     pub fn settle(&mut self, ship: &ShipResult, hold: &HoldConfig, modules: &ModuleConfig) {
         self.stash.bank(&ship.haul);
         let parts = &ship.haul.extracted_parts;
-        if let LoadoutFitting::Owned(fitting, conditions) = &mut self.loadout.fitting
-            && fitting
-                .spine()
-                .breakable_modules()
-                .into_iter()
-                .eq(parts.iter().map(|part| part.module))
-        {
-            // Only a whole one takes the place of one that broke.
-            let whole = ConditionPercent::WHOLE;
-            let left = parts.iter().map(|part| part.condition.unwrap_or(whole));
-            *conditions = FittedConditions::new(left);
-        }
+        self.loadout.fitting.follow_extracted(parts);
         self.refit(hold, modules);
     }
 
-    /// Trims the loadout to what the stash still holds. An own ship stays picked while its hull
-    /// is there, even if it can't fly without the parts it lacks, so the player sees what to
-    /// replace; without the hull it is lost, and the loadout is the free ship.
+    /// Trims the loadout to what the stash still holds ([`Stash::fit`]).
     pub fn refit(&mut self, hold: &HoldConfig, modules: &ModuleConfig) {
-        match &self.loadout.fitting {
-            LoadoutFitting::Owned(fitting, _) if self.stash.holds_hull(fitting.spine()) => {
-                let mut left = self.stash.clone();
-                left.take_up_to(Thing::Weapon(self.loadout.weapon), 1);
-                let mut carried = Gear::default();
-                for (thing, count) in self.loadout.carried.entries() {
-                    carried.add(thing, left.take_up_to(thing, count));
-                }
-                self.loadout.carried = carried;
-            }
-            LoadoutFitting::Owned(..) | LoadoutFitting::Free => {
-                self.loadout = self.stash.fit(&self.loadout, hold, modules);
-            }
-        }
+        self.loadout = self.stash.fit(&self.loadout, hold, modules);
     }
 
     /// How many of `thing` the stash holds beyond what the picked loadout takes: what can be
@@ -561,8 +471,7 @@ impl Profile {
     }
 
     /// Sells up to `count` spare ones of `thing` for its [`sell_price`] each; returns how many
-    /// there were ([`Self::spare_count`]). What the loadout takes can't be sold: without one of its
-    /// modules the player would be back on the free ship.
+    /// there were ([`Self::spare_count`]). What the loadout takes can't be sold.
     pub fn sell(&mut self, thing: Thing, count: u32) -> u32 {
         self.stash.sell(thing, count.min(self.spare_count(thing)))
     }
@@ -647,8 +556,9 @@ mod tests {
     use super::*;
     use kyper_sim::crystal::Crystals;
     use kyper_sim::fitting::StockFitting;
-    use kyper_sim::loadout::ExtractedPart;
+    use kyper_sim::loadout::{ExtractedPart, LastSegment, OwnPart, OwnParts, OwnSegment};
     use kyper_sim::match_loop::ShipFate;
+    use kyper_sim::part_damage::FittedConditions;
     use kyper_sim::ship_stats::ShipStats;
 
     fn gear(items: &[ItemKind], weapons: &[WeaponKind]) -> Gear {
@@ -671,7 +581,7 @@ mod tests {
 
     /// The light stock fitting, of own modules.
     fn owned_light() -> LoadoutFitting {
-        LoadoutFitting::whole(StockFitting::Light.fitting())
+        LoadoutFitting::whole(&StockFitting::Light.fitting())
     }
 
     #[test]
@@ -706,66 +616,67 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_own_fitting_the_stash_lacks_falls_back_to_the_free_one() {
-        let config = (HoldConfig::default(), ModuleConfig::default());
-        let picked = Loadout {
-            fitting: owned_light(),
-            ..Loadout::default()
-        };
-        let mut stash = Stash::default();
-        stash.put(&Gear {
-            weapons: vec![WeaponKind::Cannon],
-            modules: vec![
-                Module::Bow(Bow::Basic),
-                Module::Jets(Jets::Basic),
-                Module::Core(Core::Basic),
-                Module::Stern,
-                Module::Jets(Jets::Basic),
-            ],
-            ..Gear::default()
-        });
-        assert_eq!(
-            stash.fit(&picked, &config.0, &config.1).fitting,
-            LoadoutFitting::Free
-        );
-        stash.put(&Gear {
-            modules: vec![Module::Engine(Engine::Large)],
-            ..Gear::default()
-        });
-        assert_eq!(stash.fit(&picked, &config.0, &config.1), picked);
+    fn own_part<Kind>(kind: Kind) -> OwnPart<Kind> {
+        OwnPart {
+            kind,
+            condition: ConditionPercent::WHOLE,
+        }
     }
 
-    /// All its modules are there, but only the free ship comes with a cannon.
+    /// A single better engine is of use, and each own part the stash lacks makes way for the free
+    /// ship's.
     #[test]
-    fn an_own_ship_needs_an_own_weapon() {
+    fn single_parts_fall_back_to_the_free_ships() {
         let (hold, modules) = (HoldConfig::default(), ModuleConfig::default());
         let picked = Loadout {
-            fitting: owned_light(),
+            fitting: LoadoutFitting::new(OwnParts {
+                bow: Some(Bow::Ram),
+                stern_engine: Some(own_part(Engine::Double)),
+                ..OwnParts::default()
+            })
+            .unwrap(),
             ..Loadout::default()
         };
         let mut stash = Stash::default();
-        stash.put(&Gear {
-            modules: picked.fitting.gear().modules,
-            ..Gear::default()
-        });
-        assert_eq!(
-            stash.missing(&picked.gear()),
-            gear(&[], &[WeaponKind::Cannon])
-        );
         assert_eq!(stash.fit(&picked, &hold, &modules), Loadout::default());
-
-        stash.put(&gear(&[], &[WeaponKind::Cannon]));
+        let engine = Module::Engine(Engine::Double);
+        stash.put_things(Thing::Module(engine), 1);
+        let fitted = stash.fit(&picked, &hold, &modules);
+        let mut spine = StockFitting::Medium.fitting().spine().clone();
+        spine.stern.engine = Some(Engine::Double);
+        assert_eq!(fitted.fitting.fitting().spine(), &spine);
+        assert_eq!(fitted.gear().modules, [engine], "nothing else is at risk");
+        stash.put_things(Thing::Module(Module::Bow(Bow::Ram)), 1);
         assert_eq!(stash.fit(&picked, &hold, &modules), picked);
-        stash.take(&picked.gear()).unwrap();
-        assert_eq!(stash, Stash::default(), "the cannon goes along");
+    }
+
+    /// Without its core the free one would have to power too much.
+    #[test]
+    fn a_ship_that_lost_its_core_and_draws_too_much_is_the_free_one() {
+        let (hold, modules) = (HoldConfig::default(), ModuleConfig::default());
+        let picked = Loadout {
+            fitting: LoadoutFitting::new(OwnParts {
+                bow_jets: Some(own_part(Jets::Vectored)),
+                core: Some(Core::Large),
+                stern_jets: Some(own_part(Jets::Vectored)),
+                stern_engine: Some(own_part(Engine::Vectored)),
+                ..OwnParts::default()
+            })
+            .unwrap(),
+            ..Loadout::default()
+        };
+        let mut stash = Stash::default();
+        stash.put(&picked.gear());
+        assert_eq!(stash.fit(&picked, &hold, &modules), picked);
+        stash.take_up_to(Thing::Module(Module::Core(Core::Large)), 1);
+        assert_eq!(stash.fit(&picked, &hold, &modules), Loadout::default());
     }
 
     #[test]
     fn the_free_ship_fits_a_stashed_weapon_or_its_cannon() {
         let (hold, modules) = (HoldConfig::default(), ModuleConfig::default());
         let picked = Loadout {
-            weapon: WeaponKind::GrenadeLauncher,
+            own_weapon: Some(WeaponKind::GrenadeLauncher),
             ..Loadout::default()
         };
         let mut stash = Stash::default();
@@ -850,7 +761,7 @@ mod tests {
     fn a_loadout_fits_to_what_the_stash_holds() {
         let (hold, modules) = (HoldConfig::default(), ModuleConfig::default());
         let picked = Loadout {
-            weapon: WeaponKind::GrenadeLauncher,
+            own_weapon: Some(WeaponKind::GrenadeLauncher),
             carried: gear(
                 &[ItemKind::RepairKit, ItemKind::RepairKit],
                 &[WeaponKind::GrenadeLauncher, WeaponKind::ChargeCannon],
@@ -863,7 +774,7 @@ mod tests {
             &[WeaponKind::GrenadeLauncher, WeaponKind::ChargeCannon],
         ));
         let fitted = stash.fit(&picked, &hold, &modules);
-        assert_eq!(fitted.weapon, WeaponKind::GrenadeLauncher);
+        assert_eq!(fitted.own_weapon, Some(WeaponKind::GrenadeLauncher));
         assert_eq!(
             fitted.carried,
             gear(&[ItemKind::RepairKit], &[WeaponKind::ChargeCannon]),
@@ -942,8 +853,8 @@ mod tests {
             extracted_parts: Vec::new(),
         });
         profile.loadout = Loadout {
-            fitting: LoadoutFitting::whole(StockFitting::Heavy.fitting()),
-            weapon: WeaponKind::ChargeCannon,
+            fitting: LoadoutFitting::whole(&StockFitting::Heavy.fitting()),
+            own_weapon: Some(WeaponKind::ChargeCannon),
             carried: Gear {
                 crystals: Crystals::of(CrystalKind::Exotic, 3),
                 ..gear(&[ItemKind::RepairKit], &[WeaponKind::Cannon])
@@ -962,6 +873,10 @@ mod tests {
         // Without conditions, as it was written before damage lasted.
         let light = ron::to_string(&StockFitting::Light.fitting()).unwrap();
         let own_ship = format!("Owned({light})");
+        assert_eq!(
+            ron::from_str::<LoadoutFitting>("Free").unwrap(),
+            LoadoutFitting::default()
+        );
         assert_eq!(
             ron::from_str::<LoadoutFitting>(&own_ship).unwrap(),
             owned_light()
@@ -1075,7 +990,7 @@ mod tests {
     fn what_the_loadout_takes_is_not_for_sale() {
         let loadout = Loadout {
             fitting: owned_light(),
-            weapon: WeaponKind::ChargeCannon,
+            own_weapon: Some(WeaponKind::ChargeCannon),
             carried: gear(&[ItemKind::RepairKit], &[]),
         };
         let mut profile = Profile {
@@ -1181,7 +1096,7 @@ mod tests {
     fn everything_not_brought_back_is_an_expense() {
         let loadout = Loadout {
             fitting: owned_light(),
-            weapon: WeaponKind::ChargeCannon,
+            own_weapon: Some(WeaponKind::ChargeCannon),
             carried: counted(&[(COMMON, 30), (ROCKET, 2)]),
         };
         let lost = MatchBalance::of(&ship_result(&loadout, Gear::default()));
@@ -1211,7 +1126,7 @@ mod tests {
     fn the_value_gained_is_what_the_match_changed_the_stash_worth_by() {
         let own_ship = Loadout {
             fitting: owned_light(),
-            weapon: WeaponKind::Cannon,
+            own_weapon: Some(WeaponKind::Cannon),
             carried: counted(&[(COMMON, 7), (ROCKET, 2), (Thing::Item(ItemKind::Flare), 1)]),
         };
         let mut more = own_ship.gear();
@@ -1254,7 +1169,7 @@ mod tests {
     /// The light ship: its engine, then its bow's jets and its stern's, in these conditions (%).
     fn worn_light(percents: [u8; 3]) -> LoadoutFitting {
         let conditions = FittedConditions::new(percents.map(ConditionPercent::new));
-        LoadoutFitting::Owned(StockFitting::Light.fitting(), conditions)
+        LoadoutFitting::all_own(&StockFitting::Light.fitting(), &conditions)
     }
 
     /// The light ship with a cannon, and a profile that has just that.
@@ -1269,13 +1184,20 @@ mod tests {
         profile
     }
 
+    /// What can't break of the light ship.
+    fn hull() -> Vec<Module> {
+        let mut modules = StockFitting::Light.fitting().spine().modules();
+        modules.retain(|module| !module.can_break());
+        modules
+    }
+
     /// The match the light ship came out of with its parts in these conditions, `None` if they
     /// broke.
     fn extracted_light(taken_in: &Loadout, percents: [Option<u8>; 3]) -> ShipResult {
         let modules = [ENGINE, JETS, JETS];
         let mut extracted = Gear {
-            modules: hull_gear(StockFitting::Light.fitting().spine()).modules,
-            weapons: vec![taken_in.weapon],
+            modules: hull(),
+            weapons: taken_in.own_weapon.into_iter().collect(),
             ..Gear::default()
         };
         let mut extracted_parts = Vec::new();
@@ -1323,40 +1245,48 @@ mod tests {
     }
 
     #[test]
-    fn a_broken_part_is_gone_but_the_ship_stays_picked() {
-        let (hold, modules) = (HoldConfig::default(), ModuleConfig::default());
-        let mut profile = light_profile([100; 3]);
-        play(&mut profile, [None, Some(100), Some(50)]);
-        assert_eq!(profile.stash.module_count(ENGINE), 0);
-        assert_eq!(
-            profile.loadout.fitting,
-            worn_light([100, 100, 50]),
-            "still the own ship, whose engine the stash lacks"
-        );
-        assert_eq!(
-            profile.stash.missing(&profile.loadout.gear()).modules,
-            [ENGINE]
-        );
-        let fitted = profile.stash.fit(&profile.loadout, &hold, &modules);
-        assert_eq!(fitted.fitting, LoadoutFitting::Free, "it can't fly");
-
-        // A whole one takes its place.
-        profile.stash.credits = price(Thing::Module(ENGINE));
-        assert!(profile.stash.buy(Thing::Module(ENGINE)));
-        let fitted = profile.stash.fit(&profile.loadout, &hold, &modules);
-        assert_eq!(fitted, profile.loadout);
+    fn a_broken_part_makes_way_for_a_spare_or_the_free_one() {
+        for has_spare in [true, false] {
+            let mut profile = light_profile([100; 3]);
+            if has_spare {
+                profile.stash.put_things(Thing::Module(ENGINE), 1);
+            }
+            play(&mut profile, [None, Some(100), Some(50)]);
+            let mut expected = worn_light([100, 100, 50]).own_parts().clone();
+            if !has_spare {
+                expected.stern_engine = None;
+            }
+            assert_eq!(profile.loadout.fitting.own_parts(), &expected);
+            assert!(profile.stash.holds(&profile.loadout.gear()));
+            assert_eq!(
+                profile.stash.module_count(ENGINE),
+                u32::from(has_spare),
+                "the free engine isn't stashed"
+            );
+        }
     }
 
-    /// Not even its hull came back.
+    /// The free parts take the places of the lost ones, but for spares like them.
     #[test]
-    fn a_lost_ship_makes_way_for_the_free_one() {
+    fn a_lost_ship_is_the_free_one_with_the_spares_there_are() {
         let (hold, modules) = (HoldConfig::default(), ModuleConfig::default());
-        let mut profile = light_profile([60, 100, 100]);
-        profile.stash.put_things(Thing::Module(ENGINE), 1);
-        let taken = profile.take_loadout(&hold, &modules);
-        profile.settle(&ship_result(&taken, Gear::default()), &hold, &modules);
-        assert_eq!(profile.loadout, Loadout::default());
-        assert_eq!(profile.stash.module_count(ENGINE), 1, "the spare one");
+        for spares in [0, 1] {
+            let mut profile = light_profile([60, 100, 100]);
+            // The free ship's pod again, not the light ship.
+            let mut own = profile.loadout.fitting.own_parts().clone();
+            own.last_segment = LastSegment::FreePod;
+            profile.loadout.fitting = LoadoutFitting::new(own).unwrap();
+            let taken = profile.take_loadout(&hold, &modules);
+            profile.stash.put_things(Thing::Module(ENGINE), spares);
+            profile.settle(&ship_result(&taken, Gear::default()), &hold, &modules);
+            let spare = (spares == 1).then_some(own_part(Engine::Large));
+            let own = OwnParts {
+                stern_engine: spare,
+                ..OwnParts::default()
+            };
+            assert_eq!(profile.loadout.fitting.own_parts(), &own);
+            assert_eq!(profile.stash.module_count(ENGINE), spares);
+        }
     }
 
     /// Of a longer ship: it flies on without a pod and a flank engine.
@@ -1367,9 +1297,9 @@ mod tests {
         // Small engines left and right, two pods, the stern's engine, two pairs of jets.
         let percents = [70, 80, 40, 50, 90].map(ConditionPercent::new);
         let picked = Loadout {
-            fitting: LoadoutFitting::Owned(
-                StockFitting::Heavy.fitting(),
-                FittedConditions::new(percents),
+            fitting: LoadoutFitting::all_own(
+                &StockFitting::Heavy.fitting(),
+                &FittedConditions::new(percents),
             ),
             ..Loadout::default()
         };
@@ -1381,19 +1311,53 @@ mod tests {
             assert_eq!(stash.take_up_to(Thing::DamagedPart(part), 1), 1);
         }
         let fitted = stash.fit(&picked, &hold, &modules);
-        let mut spine = StockFitting::Heavy.fitting().spine().clone();
-        spine.fore = vec![Segment::Frame {
+        let mut own = picked.fitting.own_parts().clone();
+        own.fore = vec![OwnSegment::Frame {
             left: None,
-            right: Some(Engine::Small),
+            right: Some(OwnPart {
+                kind: Engine::Small,
+                condition: ConditionPercent::new(80),
+            }),
         }];
-        spine.aft.remove(0);
-        let left = [80, 50, 90].map(ConditionPercent::new);
-        assert_eq!(
-            fitted.fitting,
-            LoadoutFitting::Owned(Fitting::new(spine).unwrap(), FittedConditions::new(left))
-        );
+        own.aft.remove(0);
+        assert_eq!(fitted.fitting.own_parts(), &own);
         assert_eq!(stash.take(&fitted.gear()), Ok(()));
         assert_eq!(stash, Stash::default());
+    }
+
+    /// Whatever becomes of a ship with free parts, only the own ones are taken, lost or banked,
+    /// and nothing sells for more than before.
+    #[test]
+    fn free_parts_earn_nothing_and_cost_nothing() {
+        let (hold, modules) = (HoldConfig::default(), ModuleConfig::default());
+        let ram = Thing::Module(Module::Bow(Bow::Ram));
+        let picked = Loadout {
+            fitting: LoadoutFitting::new(OwnParts {
+                bow: Some(Bow::Ram),
+                ..OwnParts::default()
+            })
+            .unwrap(),
+            ..Loadout::default()
+        };
+        for (extracted, gained) in [
+            (counted(&[(ram, 1)]), 0),
+            (Gear::default(), -(sell_price(ram) as i64)),
+        ] {
+            let mut profile = Profile::default();
+            profile.stash.put_things(ram, 1);
+            profile.loadout = picked.clone();
+            let worth = profile.stash.worth() as i64;
+            let taken = profile.take_loadout(&hold, &modules);
+            assert_eq!(profile.stash, Stash::default(), "only the bow left it");
+            let ship = ship_result(&taken, extracted);
+            profile.settle(&ship, &hold, &modules);
+            assert_eq!(profile.stash.worth() as i64 - worth, gained);
+            assert_eq!(MatchBalance::of(&ship).value_gained(), gained);
+            for module in Module::ALL {
+                assert_eq!(profile.sell(Thing::Module(module), u32::MAX), 0);
+            }
+            assert_eq!(profile.stash.credits(), 0);
+        }
     }
 
     #[test]

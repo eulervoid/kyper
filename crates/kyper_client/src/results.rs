@@ -773,7 +773,7 @@ mod tests {
         let fitting = StockFitting::Light.fitting();
         let modules = fitting.spine().modules().len() as u32;
         let loadout = Loadout {
-            fitting: LoadoutFitting::whole(fitting),
+            fitting: LoadoutFitting::whole(&fitting),
             carried: Gear {
                 items: vec![ItemKind::RepairKit, ItemKind::Rocket, ItemKind::Rocket],
                 ..crystals(10)
@@ -825,9 +825,9 @@ mod tests {
         let jets = Module::Jets(Jets::Basic);
         let engine = Module::Engine(Engine::Large);
         let loadout = Loadout {
-            fitting: LoadoutFitting::Owned(
-                StockFitting::Light.fitting(),
-                FittedConditions::new([percent(100), percent(100), percent(40)]),
+            fitting: LoadoutFitting::all_own(
+                &StockFitting::Light.fitting(),
+                &FittedConditions::new([percent(100), percent(100), percent(40)]),
             ),
             ..default()
         };

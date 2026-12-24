@@ -148,8 +148,9 @@ impl Core {
     }
 }
 
-/// A kind of module. Every module a fitting is built from is owned: it comes out of the
-/// stash, and is lost with the ship or comes back when it extracts (`docs/PLAN.md` §11.4).
+/// A kind of module. On a player's ship each is the free ship's or their own
+/// ([`OwnParts`](crate::loadout::OwnParts)): an own one comes out of the stash, and is lost with the
+/// ship or comes back when it extracts (`docs/PLAN.md` §11.4).
 #[derive(
     Reflect, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
 )]

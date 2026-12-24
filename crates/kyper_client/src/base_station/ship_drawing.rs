@@ -1,9 +1,8 @@
 //! The ship on the LOADOUT tab (`docs/PLAN.md` §11.4): drawn from its modules' models on a
 //! drafting sheet, with its slots where the modules are ([`ShipDrawing`]).
 //!
-//! An own ship is pulled apart a little at its core while it has room for another segment, and
-//! the gaps are the places for one. Basic parts stand in for the empty slots' in the layout, so
-//! the slots don't jump about as they are filled, but only what is fitted is drawn.
+//! The ship is pulled apart a little at its core while it has room for another segment, and
+//! the gaps are the places for one. The free ship's parts are marked in bare grey.
 
 use bevy::{
     app::Propagate,
@@ -17,10 +16,10 @@ use bevy::{
 use kyper_sim::fitting::Engine;
 use kyper_sim::prelude::*;
 
-use super::RowThing;
-use super::loadout_draft::{DraftProblem, Flank, LoadoutDraft, Section, ShipChoice, ShipSlot};
+use super::loadout_draft::{DraftProblem, Fitted, Flank, LoadoutDraft, Section, ShipSlot};
 use super::loadout_tab::{LoadoutView, Picked};
 use super::{Description, icon};
+use super::{FreePart, RowThing};
 use crate::GameState;
 use crate::camera::PlayerView;
 use crate::icons::accent_color;
@@ -55,7 +54,7 @@ pub(super) struct DrawnSlot {
     pub(super) slot: ShipSlot,
     /// Ship-local (m), forward is `+Y`.
     pub(super) area: Rect,
-    pub(super) thing: Option<Thing>,
+    pub(super) fitted: Option<Fitted>,
 }
 
 /// Where everything of a ship is drawn, ship-local (m).
@@ -104,22 +103,15 @@ impl ShipDrawing {
             .unwrap_or_default();
 
         let mut slots = Vec::new();
-        let mut model = layout.clone();
-        if draft.ship == ShipChoice::Own {
-            model.modules.clear();
-        }
         let core_size = modules.spec(Module::Core(spine.core)).size;
         let engine_size = |engine| modules.spec(Module::Engine(engine)).size;
         // The slots' modules, in the order the sim lays them out, and the last section's area.
         let mut laid_out = layout.modules.iter();
         let mut section_area = Rect::default();
         for slot in draft_slots {
-            let thing = draft.thing_in(slot);
+            let fitted = draft.fitted_in(slot);
             let mut next_module = || {
                 let placed = laid_out.next().expect("each module has its slot");
-                if thing.is_some() {
-                    model.modules.push(placed.clone());
-                }
                 Rect::from_center_size(placed.centre, placed.size)
             };
             let areas = match slot {
@@ -127,9 +119,8 @@ impl ShipDrawing {
                     section_area = next_module();
                     vec![section_area]
                 }
-                ShipSlot::FlankEngine(..) | ShipSlot::SternEngine if thing.is_some() => {
-                    vec![next_module()]
-                }
+                ShipSlot::SternEngine => vec![next_module()],
+                ShipSlot::FlankEngine(..) if fitted.is_some() => vec![next_module()],
                 ShipSlot::FlankEngine(_, flank) => {
                     let size = engine_size(Engine::Small);
                     let out = (section_area.width() + size.x) / 2.0 + EMPTY_ENGINE_GAP;
@@ -138,12 +129,6 @@ impl ShipDrawing {
                         Flank::Right => out,
                     };
                     let centre = section_area.center() + Vec2::X * side;
-                    vec![Rect::from_center_size(centre, size)]
-                }
-                ShipSlot::SternEngine => {
-                    let size = engine_size(Engine::Large);
-                    let back = (section_area.height() + size.y) / 2.0;
-                    let centre = section_area.center() - Vec2::Y * back;
                     vec![Rect::from_center_size(centre, size)]
                 }
                 ShipSlot::BowJets | ShipSlot::SternJets => {
@@ -166,20 +151,12 @@ impl ShipDrawing {
             };
             for area in areas {
                 bounds = bounds.union(area);
-                slots.push(DrawnSlot { slot, area, thing });
+                slots.push(DrawnSlot { slot, area, fitted });
             }
-        }
-        if draft.ship == ShipChoice::Own {
-            let mounted =
-                [ShipSlot::BowJets, ShipSlot::SternJets].map(|slot| draft.thing_in(slot).is_some());
-            let mounts = model.jet_mounts.into_iter().zip(mounted);
-            model.jet_mounts = mounts
-                .filter_map(|(mount, mounted)| mounted.then_some(mount))
-                .collect();
         }
         Self {
             slots,
-            model,
+            model: layout,
             bounds,
         }
     }
@@ -285,7 +262,6 @@ pub(super) struct DraftingSheet(Option<SheetContent>);
 #[derive(Debug, Clone, PartialEq)]
 struct SheetContent {
     drawing: ShipDrawing,
-    ship: ShipChoice,
     color: ShipColor,
     problems: Vec<DraftProblem>,
 }
@@ -323,7 +299,6 @@ pub(super) fn draw_ship(
     let (hold_config, modules) = (&view.profiles.hold_config, &view.profiles.modules);
     let content = SheetContent {
         drawing: ShipDrawing::new(&draft, modules),
-        ship: draft.ship,
         color,
         problems: draft
             .loadout(hold_config, modules)
@@ -370,7 +345,6 @@ fn spawn_sheet(
 ) {
     let SheetContent {
         drawing,
-        ship,
         color,
         problems,
     } = content;
@@ -409,19 +383,6 @@ fn spawn_sheet(
         ImageNode::new(preview),
         at(Rect::from_corners(Vec2::ZERO, SHEET_SIZE)),
     ));
-    if *ship == ShipChoice::Free {
-        sheet.spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                right: px(0),
-                top: px(0),
-                padding: UiRect::axes(px(6), px(2)),
-                ..default()
-            },
-            BackgroundColor(colors::EMPHASIS),
-            children![font.text("FREE", TEXT_SIZE, colors::TEXT_ON_HIGHLIGHT)],
-        ));
-    }
     for drawn in &drawing.slots {
         let problem = problems
             .iter()
@@ -435,16 +396,11 @@ fn spawn_sheet(
             livery::paint(*color),
         );
     }
-    // Over all slots; a pair of jets gets one, at the right one.
+    // Over all slots.
     for &problem in problems {
-        let mut drawn = drawing.slots.iter().rev();
+        let mut drawn = drawing.slots.iter();
         if let Some(slot) = drawn.find(|drawn| problem.slot() == Some(drawn.slot)) {
-            let core = drawing
-                .slots
-                .iter()
-                .find(|drawn| drawn.slot == ShipSlot::Core)
-                .map(|core| drawing.on_sheet(core.area));
-            spawn_problem(sheet, font, problem, drawing.on_sheet(slot.area), core);
+            spawn_problem(sheet, font, problem, drawing.on_sheet(slot.area));
         }
     }
 }
@@ -471,7 +427,7 @@ fn spawn_slot(
     let mut node = sheet.spawn((
         SlotNode {
             slot: drawn.slot,
-            is_empty: drawn.thing.is_none(),
+            is_empty: drawn.fitted.is_none(),
             has_problem,
             at: focus_point(drawn),
         },
@@ -488,8 +444,9 @@ fn spawn_slot(
         BackgroundColor(Color::NONE),
         Outline::new(px(1), px(0), Color::NONE),
     ));
-    match drawn.thing {
-        Some(thing) => _ = node.insert(RowThing(thing)),
+    match drawn.fitted {
+        Some(Fitted::Free(thing)) => _ = node.insert((RowThing(thing), FreePart)),
+        Some(Fitted::Own(thing)) => _ = node.insert(RowThing(thing)),
         None => {
             _ = node.insert(Description {
                 name: drawn.slot.name(),
@@ -512,7 +469,8 @@ fn spawn_slot(
             });
         }
     }
-    node.with_children(|node| match (drawn.slot, drawn.thing) {
+    let is_free = matches!(drawn.fitted, Some(Fitted::Free(_)));
+    node.with_children(|node| match (drawn.slot, drawn.fitted.map(Fitted::thing)) {
         // The turret has no model of its own here.
         (ShipSlot::Weapon, Some(weapon)) => {
             node.spawn(icon(weapon))
@@ -535,46 +493,36 @@ fn spawn_slot(
                 Pickable::IGNORE,
             ));
         }
+        // Their mount says it for the jets, which are too small.
+        (ShipSlot::BowJets | ShipSlot::SternJets, _) => {}
+        (_, Some(_)) if is_free => {
+            node.spawn((
+                font.text("FREE", TEXT_SIZE, colors::SECONDARY_TEXT),
+                TextLayout::no_wrap(),
+                BackgroundColor(colors::MENU_BACKGROUND),
+                Pickable::IGNORE,
+            ));
+        }
         _ => {}
     });
 }
 
-/// How wide a character of the menus' font is, at [`TEXT_SIZE`] (px).
-const CHARACTER_WIDTH: f32 = 7.0;
-
-/// Says what is wrong with a slot: in it if there is room, else beside it. The turret's goes
-/// beside the core it sits on.
+/// Says what is wrong with a slot, beside it.
 fn spawn_problem(
     sheet: &mut ChildSpawnerCommands,
     font: &UiFont,
     problem: DraftProblem,
     slot: Rect,
-    core: Option<Rect>,
 ) {
     let text = match problem {
-        DraftProblem::Empty(ShipSlot::SternEngine) => "NO ENGINE".into(),
-        DraftProblem::Empty(ShipSlot::BowJets | ShipSlot::SternJets) => "NO JETS".into(),
-        DraftProblem::Empty(slot) => format!("NO {}", slot.name()),
         DraftProblem::OverPowerBudget { draw, budget } => format!("POWER {draw} / {budget}"),
         DraftProblem::TooLong { segments, max } => format!("SEGMENTS {segments} / {max}"),
         DraftProblem::HoldTooSmall => return,
     };
-    let width = text.chars().count() as f32 * CHARACTER_WIDTH;
-    let height = 14.0;
+    const HEIGHT: f32 = 14.0;
     const GAP: f32 = 5.0;
-    let left = match problem {
-        DraftProblem::Empty(ShipSlot::Weapon) => core.unwrap_or(slot).min.x - GAP - width,
-        DraftProblem::Empty(_) if width <= slot.width() => slot.center().x - width / 2.0,
-        DraftProblem::Empty(_)
-        | DraftProblem::OverPowerBudget { .. }
-        | DraftProblem::TooLong { .. }
-        | DraftProblem::HoldTooSmall => slot.max.x + GAP,
-    };
-    // Clear of the turret in the core's middle.
-    let top = match problem {
-        DraftProblem::Empty(ShipSlot::Core) => slot.min.y + 2.0,
-        _ => slot.center().y - height / 2.0,
-    };
+    let left = slot.max.x + GAP;
+    let top = slot.center().y - HEIGHT / 2.0;
     sheet.spawn((
         font.text(text, TEXT_SIZE, colors::REFUSAL),
         TextLayout::no_wrap(),
@@ -741,12 +689,12 @@ mod tests {
 
     use kyper_sim::fitting::{Core, Segment, Spine};
 
-    use super::super::loadout_draft::{SegmentSlot, tests::bare_draft};
+    use super::super::loadout_draft::SegmentSlot;
     use super::*;
 
     fn own(spine: Spine) -> LoadoutDraft {
         LoadoutDraft::of(&Loadout {
-            fitting: LoadoutFitting::whole(Fitting::new(spine).unwrap()),
+            fitting: LoadoutFitting::whole(&Fitting::new(spine).unwrap()),
             ..default()
         })
     }
@@ -761,19 +709,17 @@ mod tests {
     }
 
     fn drafts() -> Vec<LoadoutDraft> {
-        let mut drafts = vec![
-            LoadoutDraft::of(&Loadout::default()),
-            bare_draft(),
-            longest(),
-        ];
+        let mut drafts = vec![LoadoutDraft::of(&Loadout::default()), longest()];
         for stock in StockFitting::ALL {
             drafts.push(own(stock.fitting().spine().clone()));
         }
         // Three segments, and a place at either end for a fourth.
-        let (three, _) = longest().emptied(ShipSlot::Segment(SegmentSlot {
-            section: Section::Aft,
-            index: 0,
-        }));
+        let (three, _) = longest()
+            .taken_off(ShipSlot::Segment(SegmentSlot {
+                section: Section::Aft,
+                index: 0,
+            }))
+            .unwrap();
         drafts.push(three);
         drafts
     }
@@ -803,7 +749,7 @@ mod tests {
         for draft in drafts() {
             let drawing = drawing(&draft);
             for drawn in &drawing.slots {
-                let module = match drawn.thing {
+                let module = match drawn.fitted.map(Fitted::thing) {
                     Some(Thing::Module(Module::Jets(_))) => continue,
                     Some(Thing::Module(module)) => module,
                     Some(Thing::DamagedPart(part)) => part.module,
@@ -815,8 +761,6 @@ mod tests {
                 assert_eq!(drawing.model.modules.iter().filter(on_it).count(), 1);
             }
         }
-        assert!(drawing(&bare_draft()).model.modules.is_empty());
-        assert!(drawing(&bare_draft()).model.jet_mounts.is_empty());
     }
 
     /// The focus gets from any slot to every other one.

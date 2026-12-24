@@ -63,7 +63,7 @@ use bevy::{
 use kyper_sim::prelude::*;
 
 use super::fog_material::{FOG_TOP, FogLooks};
-use super::haze::HazeLooks;
+use super::haze::{HAZE_HEIGHTS, HazeLooks};
 use super::slice_rows::{ExtractedSliceLamp, GpuSliceLamps};
 use super::{MediaSystems, SceneBuffers, slice_rows::MAX_LAMPS};
 use crate::camera::{FollowCamera, MAX_VIEWS, seen_from};
@@ -400,7 +400,7 @@ struct GpuMediaGridView {
     first_workgroup: UVec2,
     camera: Vec3,
     haze_thickness: f32,
-    haze_focus: f32,
+    haze_weights: [Vec4; HAZE_HEIGHTS / 4],
 }
 
 /// Must match `MediaLamp` in `media_grid.wesl`.
@@ -572,7 +572,7 @@ fn write_media_buffers(
             first_workgroup: frame.lit_workgroups(index).min,
             camera: view.camera_position,
             haze_thickness: frame.haze.thickness,
-            haze_focus: frame.haze.focus,
+            haze_weights: frame.haze.weights(),
         });
         buffers.views[index].write_buffer(&render_device, &render_queue);
         buffers.lamps[index].set(view_lamps);
@@ -887,6 +887,11 @@ mod tests {
         assert_eq!(
             constant("MEDIA_GRID_LAYERS_PER_VIEW").parse(),
             Ok(GRID_LAYERS_PER_VIEW)
+        );
+        let pass = include_str!("media_grid.wesl");
+        assert_eq!(
+            wgsl_constant(pass, "HAZE_HEIGHTS").parse(),
+            Ok(HAZE_HEIGHTS)
         );
         let fog_shade = include_str!("fog_shade.wesl");
         assert!(fog_shade.contains(&format!("array<FogCloudShade, {MAX_FOG_CLOUDS}>")));

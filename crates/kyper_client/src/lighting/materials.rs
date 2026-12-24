@@ -70,8 +70,8 @@ fn update_glow_materials(looks: Res<GlimpseLooks>, mut materials: ResMut<Assets<
 
 /// Faint additive surfaces and specks (the dust, its motes, the grid, explosion glows):
 /// glow where light reaches them, and fade in sight shadow. Lit like the media
-/// (`media.wesl`): the lamps' light and the star's in the haze (`HazeLooks`), both
-/// from the media grid.
+/// (`media.wesl`): the lamps' light and the star's in the haze (`HazeLooks`), both from
+/// the media grid.
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
 pub struct GlowMaterial {
     #[uniform(0)]

@@ -5,6 +5,9 @@ import super::slice_visibility::{lamp_shown, lamp_clear, lamp_spill, in_sight};
 import super::media::drawn_over;
 import super::fog_shade::{fog_transmittance, star_through_fog};
 
+/// Heights the haze's starlight is averaged over (`haze.rs`).
+const HAZE_HEIGHTS: u32 = 20u;
+
 /// `GpuMediaGridView` in `media_grid.rs`.
 struct MediaGridView {
     /// World texel coordinate of the grid's lower-left texel.
@@ -28,9 +31,10 @@ struct MediaGridView {
     first_workgroup: vec2<u32>,
     /// The view's camera.
     camera: vec3<f32>,
-    /// `HazeLooks`.
+    /// `HazeLooks`: the slab's thickness (m), and how much each height counts, from the lowest
+    /// up, 1 all together.
     haze_thickness: f32,
-    haze_focus: f32,
+    haze_weights: array<vec4<f32>, HAZE_HEIGHTS / 4>,
 }
 
 /// `GpuMediaLamp` in `media_grid.rs`: a Bevy point or spot light of ours.
@@ -165,43 +169,51 @@ fn star_unshadowed(point: vec3<f32>) -> f32 {
 
 /// As `star_unshadowed`, from one tap at `point`, for a star that casts shadows.
 fn star_unshadowed_tap(point: vec3<f32>) -> f32 {
-    let tap = point + star.shadow_depth_bias * star.direction_to_light;
-    let clip = star.cascades[0].clip_from_world * vec4(tap, 1.0);
-    let ndc = clip.xyz / clip.w;
-    if clip.w <= 0.0 || any(ndc.xy < vec2(-1.0)) || any(ndc > vec3(1.0)) || ndc.z < 0.0 {
-        return 1.0;
-    }
-    let uv = ndc.xy * vec2(0.5, -0.5) + vec2(0.5);
-    let layer = i32(star.depth_texture_base_index);
-    return textureSampleCompareLevel(star_shadow_map, star_shadow_sampler, uv, layer, ndc.z);
+    return star_unshadowed_at(star_shadow_position(point));
 }
 
-/// Heights the haze's starlight is averaged over. In a slab 3 m thick, each shifts a shadow by
-/// about 1.2 m against the next, which the shadow map's filtering (a texel of 5 cm, stretched
-/// 8 times by the low star) and the spread of the taps blend into one fade.
-const HAZE_HEIGHTS: u32 = 20u;
+/// Where the star shadow map holds `point`: xy its place in the map (-1..1), z its depth. The
+/// star's rays are parallel, so this is linear in `point`.
+fn star_shadow_position(point: vec3<f32>) -> vec3<f32> {
+    let biased = point + star.shadow_depth_bias * star.direction_to_light;
+    return (star.cascades[0].clip_from_world * vec4(biased, 1.0)).xyz;
+}
+
+/// As `star_unshadowed_tap`, at a `star_shadow_position`.
+fn star_unshadowed_at(position: vec3<f32>) -> f32 {
+    if any(abs(position.xy) > vec2(1.0)) || position.z < 0.0 || position.z > 1.0 {
+        return 1.0;
+    }
+    let uv = position.xy * vec2(0.5, -0.5) + vec2(0.5);
+    let layer = i32(star.depth_texture_base_index);
+    return textureSampleCompareLevel(star_shadow_map, star_shadow_sampler, uv, layer, position.z);
+}
 
 /// The star's light in the haze where the view draws it over `point` of the plane (0..1):
-/// the average over the heights of its slab that the view ray
-/// crosses, those near the plane counting most (`HazeLooks`), dimmed by the fog.
+/// the average over the heights of its slab that the view ray crosses, by their weights
+/// (`HazeLooks`), dimmed by the fog.
+///
+/// In a slab 3 m thick, each height shifts a shadow by about 1.2 m against the next, which the
+/// shadow map's filtering (a texel of 5 cm, stretched 8 times by the low star) and the spread
+/// of the taps blend into one fade.
 fn haze_starlight(point: vec2<f32>) -> f32 {
     let on_plane = vec3(point, 0.0);
     var lit = 1.0;
     if (star.flags & SHADOWS_ENABLED) != 0u && star.num_cascades != 0u {
-        var total = 0.0;
-        var weights = 0.0;
+        // The slab's upper face and a texel's sides in the shadow map, from the point.
+        let middle = star_shadow_position(on_plane);
+        let to_top = star_shadow_position(drawn_over(grid.camera, on_plane, 0.5 * grid.haze_thickness)) - middle;
+        let texel_x = star_shadow_position(on_plane + vec3(grid.texel_size, 0.0, 0.0)) - middle;
+        let texel_y = star_shadow_position(on_plane + vec3(0.0, grid.texel_size, 0.0)) - middle;
+        lit = 0.0;
         for (var i = 0u; i < HAZE_HEIGHTS; i++) {
             // From the slab's lower face (-1) to its upper one (1).
-            let share = (2.0 * f32(i) + 1.0) / f32(HAZE_HEIGHTS) - 1.0;
-            let weight = pow(1.0 - abs(share), grid.haze_focus);
+            let height = (2.0 * f32(i) + 1.0) / f32(HAZE_HEIGHTS) - 1.0;
             // Spread over the texel (the R2 sequence), so it holds its average.
             let spread = fract(f32(i) * vec2(0.7548777, 0.5698403)) - 0.5;
-            let height = 0.5 * grid.haze_thickness * share;
-            let tap = drawn_over(grid.camera, on_plane, height) + vec3(spread * grid.texel_size, 0.0);
-            total += weight * star_unshadowed_tap(tap);
-            weights += weight;
+            let position = middle + height * to_top + spread.x * texel_x + spread.y * texel_y;
+            lit += grid.haze_weights[i / 4u][i % 4u] * star_unshadowed_at(position);
         }
-        lit = total / weights;
     }
     return lit * star_through_fog(on_plane, star.direction_to_light);
 }

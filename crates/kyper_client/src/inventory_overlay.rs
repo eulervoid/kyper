@@ -51,9 +51,9 @@ use crate::units;
 /// kind; a press throws out a batch.
 pub const THROW_ALL_SECS: f32 = 0.5;
 
-/// Width (logical px) of a column's rows, beside which its scrollbar has room, and the height of
-/// a row or a heading.
-const LIST_WIDTH: f32 = 200.0;
+/// Width (logical px) of a column's rows, enough for `LEGENDARY DATA CORE`, beside which its
+/// scrollbar has room, and the height of a row or a heading.
+const LIST_WIDTH: f32 = 224.0;
 const COLUMN_WIDTH: f32 = LIST_WIDTH + SCROLLBAR_SPACE;
 const ROW_HEIGHT: f32 = 18.0;
 const COLUMNS_GAP: f32 = hud::COLUMN_GAP * 2.0;
@@ -1913,6 +1913,7 @@ fn spawn_row(commands: &mut Commands, font: &UiFont, row: &RowLook) -> Entity {
             TextLayout::no_wrap(),
             Node {
                 flex_grow: 1.0,
+                min_width: px(0),
                 overflow: Overflow::clip_x(),
                 ..default()
             },

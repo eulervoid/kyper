@@ -10,7 +10,7 @@
 
 use std::time::Duration;
 
-use bevy::{camera::visibility::RenderLayers, prelude::*};
+use bevy::{app::Propagate, camera::visibility::RenderLayers, prelude::*};
 use kyper_sim::TICK_HZ;
 use kyper_sim::prelude::*;
 use kyper_sim::salvage::HatchContents;
@@ -276,7 +276,6 @@ fn spawn_glints(
                 Mesh3d(assets.glow.clone()),
                 MeshMaterial3d(material.clone()),
                 Transform::from_scale(Vec3::new(width, length, 1.0)),
-                layers.clone(),
             )
         };
         commands.spawn((
@@ -298,7 +297,8 @@ fn spawn_glints(
                 age: 0.0,
                 duration: GLINT_SECS,
             },
-            layers.clone(),
+            // The rays and the pool's light, too.
+            Propagate(layers),
             ExpiresAfter(Timer::from_seconds(GLINT_SECS, TimerMode::Once)),
             ChildOf(discovered.derelict),
             // Four rays, and a glow in their middle.

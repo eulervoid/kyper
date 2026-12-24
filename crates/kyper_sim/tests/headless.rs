@@ -13858,7 +13858,8 @@ fn ai_avoids_a_ships_sentry_only_while_it_is_hostile() {
         app.world_mut().flush();
         let ai = spawn_test_ai(&mut app, Vec2::new(-19.0, 31.5));
         app.world_mut().entity_mut(ai).insert(Name::new("Pilot"));
-        spawn_test_pickup(&mut app, Vec2::new(-4.0, 20.0), test_crystals(5));
+        // Too far to beam before the pilot has seen the sentry.
+        spawn_test_pickup(&mut app, Vec2::new(-2.0, 18.0), test_crystals(5));
         spawn_test_pickup(&mut app, Vec2::new(20.0, 33.5), test_crystals(3));
         if hostile {
             app.world_mut().write_message(kyper_sim::health::Damage {
@@ -14490,6 +14491,27 @@ fn held_crystals(app: &App, ship: Entity) -> u32 {
     app.world().get::<Hold>(ship).unwrap().crystals().units()
 }
 
+/// A pilot beams crystals it wants from afar instead of flying onto them, takes as many as it has
+/// room for, and leaves the rest alone.
+#[test]
+fn ai_beams_the_crystals_it_has_room_for() {
+    let mut app = empty_app();
+    let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+    let chunk = spawn_test_pickup(&mut app, Vec2::new(0.0, 30.0), test_crystals(10));
+    app.update();
+    let capacity = crystal_capacity(&app, ai);
+    // It would leave with a hold this full otherwise.
+    app.world_mut().resource_mut::<AiConfig>().evacuate_fill = 2.0;
+    load_crystals(&mut app, ai, capacity - 4);
+    run_until(&mut app, 64 * 10, |app| units_in(app, chunk) < 10);
+    assert_eq!(units_in(&app, chunk), 6);
+    assert_eq!(held_crystals(&app, ai), capacity);
+    let distance = pos(&app, ai).distance(Vec2::new(0.0, 30.0));
+    assert!(distance > 10.0, "it flew up to them: {distance} m");
+    run_ticks(&mut app, 32);
+    assert_ne!(ai_goal(&app, ai), AiGoal::Collect { pickup: chunk });
+}
+
 /// Rocks lie, and drift, across the way to a pickup, too close together to miss by luck. The
 /// pilot gets there without a hit.
 #[test]
@@ -14554,7 +14576,8 @@ fn ai_keeps_out_of_a_sentrys_reach() {
     let mount = spawn_test_asteroid(&mut app, Vec2::ZERO, 4.0);
     let sentry = spawn_test_sentry(&mut app, mount, Vec2::Y);
     let ai = spawn_test_ai(&mut app, Vec2::new(-19.0, 31.5));
-    spawn_test_pickup(&mut app, Vec2::new(-4.0, 20.0), test_crystals(5));
+    // Too far to beam before the pilot has seen the sentry.
+    spawn_test_pickup(&mut app, Vec2::new(-2.0, 18.0), test_crystals(5));
     spawn_test_pickup(&mut app, Vec2::new(20.0, 33.5), test_crystals(3));
     run_until(&mut app, 64 * 20, |app| {
         assert_eq!(sentry_target(app, sentry), None, "at {}", pos(app, ai));

@@ -1234,6 +1234,76 @@ mod tests {
         assert_eq!(kits(server.world(), ship), 1);
     }
 
+    /// A client with room for a part of a chunk of crystals takes that part: the hold fills up at
+    /// once and stays full, and the rest stays loose on both sides.
+    #[test]
+    fn a_client_takes_a_part_of_a_chunk_of_crystals() {
+        use kyper_sim::hold::Hold;
+        use kyper_sim::input::InventoryAction;
+        use kyper_sim::pickup::pickup_physics;
+        use lightyear::prelude::input::native::ActionState;
+
+        let (mut server, mut client, ship) = joined_match_with(None);
+        let config = server.world().resource::<PickupConfig>().clone();
+        let chunk = server
+            .world_mut()
+            .spawn((
+                Pickup::Crystals {
+                    kind: CrystalKind::Rare,
+                    units: 10,
+                },
+                pickup_physics(&config),
+                Position(Vec2::new(0.0, 25.0)),
+            ))
+            .id();
+        let hold_config = server.world().resource::<HoldConfig>().clone();
+        let capacity = {
+            let mut hold = server.world_mut().get_mut::<Hold>(ship).unwrap();
+            let room = hold.room_for_crystals(&hold_config);
+            hold.add_up_to(Thing::Crystal(CrystalKind::Common), room - 4, &hold_config);
+            hold.crystals().units() + 4
+        };
+        let held =
+            |world: &World, ship: Entity| world.get::<Hold>(ship).unwrap().crystals().units();
+        update_until(&mut server, &mut client, "the chunk", |_, client| {
+            on_client(client, chunk).is_some()
+                && on_client(client, ship).is_some_and(|own| {
+                    client.get::<ActionState<ShipInput>>(own).is_some()
+                        && held(client, own) == capacity - 4
+                })
+        });
+        let own = on_client(client.world(), ship).unwrap();
+        let shown = on_client(client.world(), chunk).unwrap();
+        let press = |client: &mut World, inventory: Option<InventoryAction>| {
+            client.get_mut::<ActionState<ShipInput>>(own).unwrap().0 = ShipInput {
+                aim: Vec2::Y,
+                beam: true,
+                inventory,
+                ..default()
+            };
+        };
+        press(client.world_mut(), None);
+        update_until(&mut server, &mut client, "both beams", |server, client| {
+            client.get::<TractorBeam>(own).unwrap().target() == Some(shown)
+                && server.get::<TractorBeam>(ship).unwrap().target() == Some(chunk)
+        });
+        press(client.world_mut(), Some(InventoryAction::Take(shown)));
+        let units = |world: &World, chunk: Entity| world.get::<Pickup>(chunk).unwrap().units();
+        update_until(&mut server, &mut client, "a part", |_, client| {
+            units(client, shown) == 6
+        });
+        let mut updates = 0;
+        update_until(&mut server, &mut client, "a while", |_, client| {
+            assert_eq!(held(client, own), capacity);
+            let state = client.get::<PickupState>(shown);
+            assert_eq!(state, Some(&PickupState::Loose));
+            updates += 1;
+            updates > 100
+        });
+        assert_eq!(held(server.world(), ship), capacity);
+        assert_eq!(units(server.world(), chunk), 6);
+    }
+
     /// A client steals the rig of a rival it can't see: it knows whose it is, sees itself pack
     /// it up, and gets it once. Only the owner is told, however far off.
     #[test]

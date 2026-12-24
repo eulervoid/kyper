@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use crate::arena::{ArenaConfig, ArenaPart};
 use crate::asteroid_model::{AsteroidModel, AsteroidModelId, AsteroidModels};
 use crate::crystal::{
-    CrystalConfig, CrystalDeposit, Spill, choose_deposit_rocks, spawn_crystal_pickups,
+    CrystalConfig, CrystalDeposit, HiddenVein, RockContents, Spill, choose_deposit_rocks,
+    spawn_crystal_pickups,
 };
 use crate::drill::DrillConfig;
 use crate::extraction_zone::{ExtractionZone, clear_of_zones};
@@ -702,12 +703,28 @@ pub(crate) fn spawn_asteroid_field(
         *deposit = Some(CrystalDeposit::feeding(kind, drills, &drill_config));
     }
     let others = &placed[motherlodes..];
-    for (index, kind) in choose_deposit_rocks(&mut rng, others, &arena, &crystal_config) {
+    let showing = choose_deposit_rocks(&mut rng, others, &arena, &crystal_config, &[], |kind| {
+        crystal_config.deposits(kind)
+    });
+    for &(index, kind) in &showing {
         let drills = rng.random_range(crystal_config.drills_fed.clone());
         let deposit = CrystalDeposit::feeding(kind, drills, &drill_config);
         deposits[motherlodes + index] = Some(deposit);
     }
-    for ((shape, pos, velocity, spin), deposit) in rocks.into_iter().zip(deposits) {
+    // And a few rich ones look bare.
+    let mut veins: Vec<Option<HiddenVein>> = vec![None; rocks.len()];
+    let taken: Vec<usize> = showing.iter().map(|&(index, _)| index).collect();
+    let hiding = choose_deposit_rocks(&mut rng, others, &arena, &crystal_config, &taken, |kind| {
+        crystal_config.hidden_veins(kind)
+    });
+    for (index, kind) in hiding {
+        let drills = rng.random_range(crystal_config.drills_fed_by_hidden_vein.clone());
+        let deposit = CrystalDeposit::feeding(kind, drills, &drill_config);
+        veins[motherlodes + index] = Some(HiddenVein(deposit));
+    }
+    for (((shape, pos, velocity, spin), deposit), vein) in
+        rocks.into_iter().zip(deposits).zip(veins)
+    {
         let mut rock = commands.spawn((
             asteroid_bundle(shape, &field, pos, 0.0),
             LinearVelocity(velocity),
@@ -715,6 +732,9 @@ pub(crate) fn spawn_asteroid_field(
         ));
         if let Some(deposit) = deposit {
             rock.insert(deposit);
+        }
+        if let Some(vein) = vein {
+            rock.insert(vein);
         }
     }
 }
@@ -727,7 +747,8 @@ const CHIP_SHOT_SHARE: f32 = 0.5;
 /// [`AsteroidFieldConfig::chip_line`]). The rock keeps its frame and its health per
 /// area. Of a deposit the chip takes its share of the richness by area. A chip big enough to be
 /// a fragment flies off with it as a small asteroid; anything smaller is dust, which spills a
-/// few crystals ([`CrystalConfig::blasted_secs`]).
+/// few crystals ([`CrystalConfig::blasted_secs`]). A chip big enough to fly off lays a
+/// [`HiddenVein`] bare; dust off one gives nothing away.
 ///
 /// Hits that would leave too little of the rock don't chip; it breaks once its health is
 /// gone (see [`split_asteroids`]).
@@ -743,6 +764,7 @@ pub(crate) fn chip_asteroids(
         (
             &AsteroidShape,
             Option<&mut CrystalDeposit>,
+            Option<&mut HiddenVein>,
             &mut Health,
             &Position,
             &Rotation,
@@ -755,7 +777,7 @@ pub(crate) fn chip_asteroids(
     // Shapes are inserted at the end: a rock hit twice in one tick is chipped twice.
     let mut chipped: EntityHashMap<AsteroidShape> = EntityHashMap::default();
     for hit in hits.read() {
-        let Ok((shape, mut deposit, mut health, position, rotation, lin_vel, ang_vel)) =
+        let Ok((shape, mut deposit, mut vein, mut health, position, rotation, lin_vel, ang_vel)) =
             asteroids.get_mut(hit.target)
         else {
             continue;
@@ -779,6 +801,8 @@ pub(crate) fn chip_asteroids(
         health.max = (rest.area() * config.health_per_area).max(1.0);
         health.current *= rest.area() / area;
 
+        let cut_open = chips.iter().any(|chip| config.is_fragment(&chip.shape));
+        let shows = vein.is_none() || cut_open;
         let normal = *rotation * -cut_normal;
         let shot = hit.direction.normalize_or_zero();
         let along_surface = shot - normal * shot.dot(normal);
@@ -791,9 +815,11 @@ pub(crate) fn chip_asteroids(
             // Of what the pieces before it left.
             let share = (chip.area() / area_left).min(1.0);
             area_left = (area_left - chip.area()).max(1e-6);
-            let chip_deposit = deposit
-                .as_deref_mut()
-                .map(|deposit| deposit.split_off(share));
+            let chip_deposit = match (&mut deposit, &mut vein) {
+                (Some(deposit), _) => Some(deposit.split_off(share)),
+                (None, Some(vein)) => Some(vein.0.split_off(share)),
+                (None, None) => None,
+            };
             let offset = *rotation * (chip_centroid - shape.centroid());
             let surface_velocity = lin_vel.0 + ang_vel.0 * offset.perp();
             let chip_velocity =
@@ -814,7 +840,7 @@ pub(crate) fn chip_asteroids(
                 if let Some(chip_deposit) = chip_deposit {
                     fragment.insert(chip_deposit);
                 }
-            } else if let Some(chip_deposit) = chip_deposit {
+            } else if let Some(chip_deposit) = chip_deposit.filter(|_| shows) {
                 let crystals = chip_deposit.blasted(&mut rng, &crystal_config);
                 spawn_crystal_pickups(
                     &mut commands,
@@ -829,6 +855,11 @@ pub(crate) fn chip_asteroids(
                     },
                 );
             }
+        }
+        if let Some(vein) = vein
+            && cut_open
+        {
+            vein.open(&mut commands.entity(hit.target));
         }
         chipped.insert(hit.target, rest);
     }
@@ -854,7 +885,7 @@ pub(crate) fn split_asteroids(
     asteroids: Query<
         (
             &AsteroidShape,
-            Option<&CrystalDeposit>,
+            RockContents,
             &Position,
             &Rotation,
             &LinearVelocity,
@@ -865,13 +896,15 @@ pub(crate) fn split_asteroids(
 ) {
     for event in destroyed.read() {
         let models = &*models;
-        let Ok((shape, deposit, position, rotation, lin_vel, ang_vel)) =
+        let Ok((shape, contents, position, rotation, lin_vel, ang_vel)) =
             asteroids.get(event.entity)
         else {
             continue;
         };
         let parent_area = shape.area().max(1e-6);
-        let kept_deposit = deposit.map(|deposit| deposit.broken(&crystal_config).kept);
+        let kept_deposit = contents
+            .deposit()
+            .map(|deposit| deposit.broken(&crystal_config).kept);
         commands.entity(event.entity).despawn();
 
         let inverse = rotation.inverse();

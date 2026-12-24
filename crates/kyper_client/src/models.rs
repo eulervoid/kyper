@@ -79,6 +79,7 @@ pub enum Model {
     Nest,
     BasicProbe,
     DroneProbe,
+    Prospector,
     Decoy,
     /// The Guards' small machines, both built 1 m in size (`guards.rs` scales them).
     GuardScout,
@@ -124,7 +125,7 @@ pub const DOCKING_UPPER_ARM_LENGTH: f32 = 2.0;
 pub const DOCKING_FOREARM_LENGTH: f32 = 1.9;
 
 impl Model {
-    const ALL: [Model; 40] = [
+    const ALL: [Model; 41] = [
         Model::MiningLaserTurret,
         Model::CannonTurret,
         Model::ChargeCannonTurret,
@@ -150,6 +151,7 @@ impl Model {
         Model::Nest,
         Model::BasicProbe,
         Model::DroneProbe,
+        Model::Prospector,
         Model::Decoy,
         Model::GuardScout,
         Model::GuardProbe,
@@ -194,6 +196,7 @@ impl Model {
             Model::Nest => "nest.glb",
             Model::BasicProbe => "probe_basic.glb",
             Model::DroneProbe => "probe_drone.glb",
+            Model::Prospector => "prospector.glb",
             Model::Decoy => "decoy.glb",
             Model::GuardScout => "guard_scout.glb",
             Model::GuardProbe => "guard_probe.glb",
@@ -239,6 +242,7 @@ impl Model {
             | Model::Nest
             | Model::BasicProbe
             | Model::DroneProbe
+            | Model::Prospector
             | Model::Decoy
             | Model::GuardScout
             | Model::GuardProbe
@@ -318,6 +322,7 @@ impl Model {
                 | Model::Nest
                 | Model::BasicProbe
                 | Model::DroneProbe
+                | Model::Prospector
                 | Model::Decoy
                 | Model::GuardScout
                 | Model::GuardProbe
@@ -1425,6 +1430,7 @@ mod tests {
                     | Model::GrenadeLauncherTurret
                     | Model::BasicProbe
                     | Model::DroneProbe
+                    | Model::Prospector
                     | Model::Decoy
                     | Model::GuardProbe
                     | Model::PickupBracket

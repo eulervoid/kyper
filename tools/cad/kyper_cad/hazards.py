@@ -1,5 +1,5 @@
 """Small machines adrift in the arena (`kyper_sim`): the mine, the seeker, the grappler,
-the scavengers and their nest, the probes and the decoy, and the Guards' ships, scouts and
+the scavengers and their nest, the probes, the prospector and the decoy, and the Guards' ships, scouts and
 probes.
 
 Each is built to its sim body's radius in millimetres (noted at each), lying in the plane,
@@ -210,6 +210,32 @@ def drone_probe():
     pieces += _around(4, duct)
     pieces += _around(4, lambda turn: [paint(turn * rod((r * 0.7, 0, 30), (r * 1.25, 0, 90), 11), style.PLATE, "aerial")], 45)
     return Compound(children=pieces, label="probe_drone")
+
+
+def prospector():
+    """A drone that looks for crystals: a round body between four ducted thrusters, like the
+    drone probe, under a wide detector hoop with coils on it."""
+    r = PROBE_RADIUS
+    pieces = [paint(half, style.PANEL, "body") for half in _prism(_regular(r * 0.78, 12), -r * 0.34, r * 0.34, 30)]
+    pieces.append(paint(ring(r * 0.56, r * 0.36, 60, r * 0.32), style.DARK, "lamp_ring"))
+    pieces.append(paint(ring(r * 1.72, r * 1.52, r * 0.16, r * 0.42), style.HULL, "hoop"))
+
+    def duct(turn):
+        return [
+            paint(turn * Pos(r * 0.66, 0, 0) * Rot(0, 90, 0) * Cylinder(r * 0.28, r * 0.4, align=MIN_Z), style.PLATE, "duct"),
+            paint(turn * Pos(r * 1.04, 0, 0) * Rot(0, 90, 0) * ring(r * 0.34, r * 0.2, r * 0.16), style.DARK, "duct_mouth"),
+        ]
+
+    def coil(turn):
+        return [
+            paint(turn * rod((r * 0.62, 0, r * 0.2), (r * 1.58, 0, r * 0.5), 14), style.PLATE, "strut"),
+            paint(turn * Pos(r * 1.62, 0, r * 0.38) * Box(r * 0.3, r * 0.5, r * 0.26, align=MIN_Z), style.DARK, "coil"),
+            paint(turn * Pos(r * 1.62, 0, r * 0.64) * Box(r * 0.16, r * 0.34, 12, align=MIN_Z), style.TEAM, "coil_light"),
+        ]
+
+    pieces += _around(4, duct)
+    pieces += _around(4, coil, 45)
+    return Compound(children=pieces, label="prospector")
 
 
 DECOY_RADIUS = 300

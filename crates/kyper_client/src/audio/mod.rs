@@ -24,7 +24,7 @@ use std::num::NonZeroUsize;
 
 use avian2d::prelude::{Collisions, PhysicsSystems, Position};
 use bevy::{
-    ecs::{query::QueryData, system::SystemParam},
+    ecs::{entity::EntityHashMap, query::QueryData, system::SystemParam},
     prelude::*,
 };
 use bevy_seedling::{
@@ -49,6 +49,7 @@ use crate::{
     discovery::{HatchDiscovered, detect_discoveries},
     docking::{DockingStep, DockingStepped},
     hit::{DamageLayer, ShotLanded, UnseenBoltDamage, detect_landed_shots},
+    prospecting::{ProspectorFound, tell_finds},
     ram::RamHit,
     rock_dust::CrumbledRock,
     shield::ShieldImpact,
@@ -93,7 +94,12 @@ pub fn plugin(app: &mut App) {
                         .run_if(in_state(MatchState::Running))
                         .run_if(any_with_component::<LocalShip>),
                 ),
-                (play_mine_arming, play_discoveries.after(detect_discoveries)),
+                (
+                    play_mine_arming,
+                    play_discoveries.after(detect_discoveries).after(tell_finds),
+                    play_common_finds.after(tell_finds),
+                    play_prospector_scans,
+                ),
                 play_scavenger_spotting,
                 play_track_chirps,
                 (
@@ -563,25 +569,31 @@ const DISCOVERY_PAN: f32 = 0.6;
 /// Plays what a local player discovered, for them: as loud wherever their ship flies meanwhile.
 /// Silent without an audio output.
 fn play_discoveries(
-    mut discoveries: MessageReader<HatchDiscovered>,
+    mut hatches: MessageReader<HatchDiscovered>,
+    mut prospector_finds: MessageReader<ProspectorFound>,
     sounds: Res<DiscoverySounds>,
     output: Option<Res<SampleRate>>,
     views: Query<&PlayerView>,
     mut commands: Commands,
 ) {
     if output.is_none() {
-        discoveries.clear();
+        hatches.clear();
+        prospector_finds.clear();
         return;
     }
-    for discovered in discoveries.read() {
-        let sample = match discovered.class {
-            // Never told.
+    let in_hatches = hatches.read().map(|hatch| (hatch.ship, hatch.class));
+    let in_rocks = prospector_finds
+        .read()
+        .map(|find| (find.ship, Thing::Crystal(find.kind).rarity()));
+    for (ship, class) in in_hatches.chain(in_rocks) {
+        let sample = match class {
+            // In a hatch never told, in a rock it chirps ([`play_common_finds`]).
             Rarity::Common => continue,
             Rarity::Rare => &sounds.rare,
             Rarity::Exotic => &sounds.exotic,
             Rarity::Legendary => &sounds.legendary,
         };
-        let Some(view) = views.iter().find(|view| view.ship == discovered.ship) else {
+        let Some(view) = views.iter().find(|view| view.ship == ship) else {
             continue;
         };
         let pan = match (views.iter().len(), view.index) {
@@ -1452,6 +1464,45 @@ fn play_track_chirps(
             track.observer_position,
             Playing::new(0).speed(1.35),
         );
+    }
+}
+
+/// A prospector found common crystals for a local player: a quiet chirp, higher than a track's.
+/// Better ones are discoveries ([`play_discoveries`]).
+fn play_common_finds(mut found: MessageReader<ProspectorFound>, mut sounds: OneShots) {
+    for find in found.read() {
+        if Thing::Crystal(find.kind).rarity() == Rarity::Common {
+            sounds.play(
+                SoundFile::ScavengerSpots,
+                find.ship_position,
+                Playing::new(0).speed(1.7).level(0.6),
+            );
+        }
+    }
+}
+
+/// A prospector chirps softly as it starts on a rock, for all in earshot.
+fn play_prospector_scans(
+    probes: Query<(Entity, &Probe, &Transform), Changed<Probe>>,
+    mut scanned: Local<EntityHashMap<Entity>>,
+    mut gone: RemovedComponents<Probe>,
+    mut sounds: OneShots,
+) {
+    for drone in gone.read() {
+        scanned.remove(&drone);
+    }
+    for (drone, probe, transform) in &probes {
+        if let ProbeKind::Prospector {
+            task: ProspectorTask::Scanning { rock, .. },
+        } = probe.kind
+            && scanned.insert(drone, rock) != Some(rock)
+        {
+            sounds.play(
+                SoundFile::ScavengerSpots,
+                transform.translation.truncate(),
+                Playing::new(0).speed(2.2).level(0.35),
+            );
+        }
     }
 }
 

@@ -36,6 +36,7 @@ pub fn price(thing: Thing) -> u64 {
         Thing::Item(ItemKind::RepairKit) => 75,
         Thing::Item(ItemKind::BasicProbe) => 25,
         Thing::Item(ItemKind::DroneProbe) => 110,
+        Thing::Item(ItemKind::Prospector) => 250,
         Thing::Item(ItemKind::Rocket) => 75,
         Thing::Item(ItemKind::Mine) => 60,
         Thing::Item(ItemKind::EmpRocket) => 90,

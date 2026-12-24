@@ -10,6 +10,11 @@
 //! - A **drone probe** flies itself: out along the aim to a point at its range, round the
 //!   rocks in its way, then holds there until its battery dies.
 //!
+//! - A **prospector** flies the same way, from rock to rock, and scans each for crystals
+//!   instead of looking for ships ([`ProspectorTask`]). What it finds goes into its owner's
+//!   [`Survey`]. After a while it flies back to its owner, where it switches off and is an
+//!   ordinary pickup again, as it is wherever its battery dies.
+//!
 //! Launching exposes the ship like firing. A probe is a small body others can see (it is
 //! [`Observable`]), shoot down or grab with the beam. Probes are spawned and retired by the
 //! authority; clients predict their flight.
@@ -18,8 +23,9 @@ use avian2d::prelude::*;
 use bevy::{ecs::entity::MapEntities, prelude::*};
 use serde::{Deserialize, Serialize};
 
-use crate::asteroid::Asteroid;
+use crate::asteroid::{Asteroid, AsteroidShape};
 use crate::breakup::Breakable;
+use crate::crystal::RockContents;
 use crate::decoy::Decoy;
 use crate::health::{Destroyed, Health};
 use crate::hold::Hold;
@@ -27,9 +33,12 @@ use crate::input::{PreviousShipInput, ShipInput};
 use crate::item::{ItemKind, pressed_item};
 use crate::light::{Contact, ContactKind, Exposure, LightConfig, Observable, Sight};
 use crate::match_loop::MatchState;
+use crate::megastructure::MegastructureSegment;
+use crate::pickup::{Pickup, PickupConfig, spawn_pickup};
 use crate::ship::{Propulsion, Ship, ShipInactive, Turret};
 use crate::ship_stats::ShipStats;
 use crate::slice::CrossSection;
+use crate::survey::Survey;
 use crate::{SimSet, SimTick, TICK_HZ, is_authoritative};
 
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -64,6 +73,22 @@ pub struct ProbeConfig {
     pub drone_lookahead_secs: f32,
     pub drone_clearance: f32,
     pub drone_battery_ticks: u32,
+    /// How long (ticks) a prospector goes from rock to rock before it flies back, and how long
+    /// its battery lasts, the way back included.
+    pub prospector_search_ticks: u32,
+    pub prospector_battery_ticks: u32,
+    /// The first rock it scans is the one nearest to this far (m) along the aim, then always
+    /// the one nearest to itself.
+    pub prospector_first_reach: f32,
+    /// How far (m) off a rock it hovers to scan it, and how long (ticks) that takes.
+    pub prospector_hover_gap: f32,
+    pub prospector_scan_ticks: u32,
+    /// After this long (ticks) on the way to a rock it gives that rock up.
+    pub prospector_leg_ticks: u32,
+    /// It leaves out rocks smaller than this (m²), which hold too little.
+    pub prospector_min_rock_area: f32,
+    /// How close (m) to its owner's hull it comes before it switches off.
+    pub prospector_return_gap: f32,
 }
 
 impl Default for ProbeConfig {
@@ -87,6 +112,15 @@ impl Default for ProbeConfig {
             drone_lookahead_secs: 0.8,
             drone_clearance: 0.8,
             drone_battery_ticks: 25 * TICK_HZ as u32,
+            prospector_search_ticks: 60 * TICK_HZ as u32,
+            prospector_battery_ticks: 90 * TICK_HZ as u32,
+            prospector_first_reach: 25.0,
+            prospector_hover_gap: 2.5,
+            prospector_scan_ticks: 3 * TICK_HZ as u32 / 2,
+            prospector_leg_ticks: 12 * TICK_HZ as u32,
+            // The smallest rocks that hold a deposit (radius 4 m) come down to 22 m².
+            prospector_min_rock_area: 20.0,
+            prospector_return_gap: 1.5,
         }
     }
 }
@@ -96,6 +130,7 @@ impl ProbeConfig {
         match kind {
             ProbeKind::Basic => self.basic_battery_ticks,
             ProbeKind::Drone { .. } => self.drone_battery_ticks,
+            ProbeKind::Prospector { .. } => self.prospector_battery_ticks,
         }
     }
 }
@@ -119,29 +154,81 @@ pub enum ProbeKind {
     Drone {
         goal: Vec2,
     },
+    /// Flies from rock to rock and scans them for crystals.
+    Prospector {
+        task: ProspectorTask,
+    },
+}
+
+/// What a prospector is at. The authority sends it on; its flight is predicted.
+#[derive(Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum ProspectorTask {
+    FlyingTo {
+        rock: Entity,
+        give_up_tick: u64,
+    },
+    /// Hovers beside the rock.
+    Scanning {
+        rock: Entity,
+        done_tick: u64,
+    },
+    /// To its owner, to be picked up.
+    Returning,
+}
+
+impl ProspectorTask {
+    /// The rock it is at or on its way to.
+    pub fn rock(&self) -> Option<Entity> {
+        match *self {
+            ProspectorTask::FlyingTo { rock, .. } | ProspectorTask::Scanning { rock, .. } => {
+                Some(rock)
+            }
+            ProspectorTask::Returning => None,
+        }
+    }
 }
 
 impl ProbeKind {
+    /// The rock a prospector is at or on its way to.
+    pub fn prospected_rock(&self) -> Option<Entity> {
+        match self {
+            ProbeKind::Basic | ProbeKind::Drone { .. } => None,
+            ProbeKind::Prospector { task } => task.rock(),
+        }
+    }
+
     /// The item a probe of this kind is launched from.
     pub fn item(&self) -> ItemKind {
         match self {
             ProbeKind::Basic => ItemKind::BasicProbe,
             ProbeKind::Drone { .. } => ItemKind::DroneProbe,
+            ProbeKind::Prospector { .. } => ItemKind::Prospector,
         }
     }
 }
 
-/// The owner is an entity reference, which differs between server and client worlds.
+/// The owner and a prospector's rock are entity references, which differ between server and client worlds.
 impl MapEntities for Probe {
     fn map_entities<M: EntityMapper>(&mut self, mapper: &mut M) {
         self.owner = mapper.get_mapped(self.owner);
+        if let ProbeKind::Prospector {
+            task: ProspectorTask::FlyingTo { rock, .. } | ProspectorTask::Scanning { rock, .. },
+        } = &mut self.kind
+        {
+            *rock = mapper.get_mapped(*rock);
+        }
     }
 }
 
 impl Probe {
-    /// Whether the scan runs this tick.
+    /// Whether it scans for ships this tick.
     fn scans(&self, tick: u64, config: &ProbeConfig) -> bool {
-        (tick - self.launched_tick).is_multiple_of(config.scan_interval_ticks.max(1) as u64)
+        let looks_for_ships = match self.kind {
+            ProbeKind::Basic | ProbeKind::Drone { .. } => true,
+            ProbeKind::Prospector { .. } => false,
+        };
+        looks_for_ships
+            && (tick - self.launched_tick).is_multiple_of(config.scan_interval_ticks.max(1) as u64)
     }
 }
 
@@ -151,7 +238,12 @@ pub(crate) fn plugin(app: &mut App) {
         .init_resource::<ProbeConfig>()
         .add_systems(
             FixedUpdate,
-            (launch_probes.run_if(is_authoritative), fly_drone_probes)
+            (
+                (launch_probes, direct_prospectors)
+                    .chain()
+                    .run_if(is_authoritative),
+                fly_drone_probes,
+            )
                 .chain()
                 .in_set(SimSet::Control)
                 .after(crate::item::use_items)
@@ -161,6 +253,8 @@ pub(crate) fn plugin(app: &mut App) {
             FixedUpdate,
             retire_probes
                 .in_set(SimSet::Destruction)
+                .after(crate::explosion::apply_blasts)
+                .before(crate::ship_end::destroy_ships)
                 .run_if(is_authoritative),
         )
         // After sight, so a ping skips ships the owner already sees.
@@ -186,12 +280,14 @@ pub fn probe_physics(config: &ProbeConfig) -> impl Bundle + use<> {
 }
 
 /// Pressing a probe's use button launches one from the hold along the turret, if the ship
-/// carries one.
+/// carries one. A prospector stays in the hold when there is no rock left for it to scan.
 pub(crate) fn launch_probes(
     mut commands: Commands,
     tick: Res<SimTick>,
     config: Res<ProbeConfig>,
     light: Res<LightConfig>,
+    rocks: ScannableRocks,
+    probes: Query<&Probe>,
     mut ships: Query<
         (
             Entity,
@@ -203,12 +299,23 @@ pub(crate) fn launch_probes(
             &ShipStats,
             &mut Hold,
             &mut Exposure,
+            &Survey,
         ),
         (With<Ship>, Without<ShipInactive>),
     >,
 ) {
-    for (ship, input, previous, position, velocity, turret, stats, mut hold, mut exposure) in
-        &mut ships
+    for (
+        ship,
+        input,
+        previous,
+        position,
+        velocity,
+        turret,
+        stats,
+        mut hold,
+        mut exposure,
+        survey,
+    ) in &mut ships
     {
         let Some(item) = pressed_item(input, previous) else {
             continue;
@@ -222,6 +329,15 @@ pub(crate) fn launch_probes(
                 },
                 config.drone_launch_speed,
             ),
+            ItemKind::Prospector => {
+                let from = position.0 + direction * config.prospector_first_reach;
+                let Some(task) =
+                    next_rock(from, tick.0, ship, survey, &rocks, probes.iter(), &config)
+                else {
+                    continue;
+                };
+                (ProbeKind::Prospector { task }, config.drone_launch_speed)
+            }
             ItemKind::ShieldCharge
             | ItemKind::RepairKit
             | ItemKind::Rocket
@@ -258,14 +374,178 @@ pub(crate) fn launch_probes(
     }
 }
 
-/// Drone probes steer towards their goal, round the rocks in their way, and hold there.
+/// The rocks prospectors scan, with what is in them.
+type ScannableRocks<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static AsteroidShape,
+        &'static Position,
+        RockContents,
+    ),
+    (With<Asteroid>, Without<Ship>),
+>;
+
+/// On to the rock a prospector of `owner` scans next: the nearest to `from` that is neither in
+/// the owner's survey nor another of its drones' next. `None` when none is left.
+fn next_rock<'a>(
+    from: Vec2,
+    tick: u64,
+    owner: Entity,
+    survey: &Survey,
+    rocks: &ScannableRocks,
+    probes: impl Iterator<Item = &'a Probe> + Clone,
+    config: &ProbeConfig,
+) -> Option<ProspectorTask> {
+    rocks
+        .iter()
+        .filter(|(rock, shape, ..)| {
+            let is_taken = probes
+                .clone()
+                .any(|probe| probe.owner == owner && probe.kind.prospected_rock() == Some(*rock));
+            shape.area() >= config.prospector_min_rock_area && !survey.covers(*rock) && !is_taken
+        })
+        .map(|(rock, shape, position, _)| (rock, position.distance(from) - shape.reach()))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(rock, _)| ProspectorTask::FlyingTo {
+            rock,
+            give_up_tick: tick + config.prospector_leg_ticks as u64,
+        })
+}
+
+/// Sends prospectors from rock to rock, notes what they find in their owner's [`Survey`], and
+/// switches those off that are back at their owner.
+fn direct_prospectors(
+    mut commands: Commands,
+    tick: Res<SimTick>,
+    config: Res<ProbeConfig>,
+    pickup_config: Res<PickupConfig>,
+    rocks: ScannableRocks,
+    mut owners: Query<
+        (&Position, &LinearVelocity, &ShipStats, &mut Survey),
+        (With<Ship>, Without<ShipInactive>),
+    >,
+    mut probes: Query<(Entity, &mut Probe, &Position), Without<Ship>>,
+) {
+    let mut under_way: Vec<Probe> = probes.iter().map(|(_, probe, _)| *probe).collect();
+    for (entity, mut probe, here) in &mut probes {
+        let ProbeKind::Prospector { task } = probe.kind else {
+            continue;
+        };
+        let Ok((owner_position, owner_velocity, stats, mut survey)) = owners.get_mut(probe.owner)
+        else {
+            // Nobody to report to or to come back to: it stays put until its battery dies.
+            probe.set_if_neq(Probe {
+                kind: ProbeKind::Prospector {
+                    task: ProspectorTask::Returning,
+                },
+                ..*probe
+            });
+            continue;
+        };
+        // Whether it needs something new to do.
+        let is_done = match task {
+            ProspectorTask::FlyingTo { rock, give_up_tick } => match rocks.get(rock) {
+                Ok((_, shape, position, _)) => {
+                    let gap = position.distance(here.0) - shape.reach();
+                    if gap <= config.prospector_hover_gap + config.drone_arrival_radius {
+                        probe.kind = ProbeKind::Prospector {
+                            task: ProspectorTask::Scanning {
+                                rock,
+                                done_tick: tick.0 + config.prospector_scan_ticks as u64,
+                            },
+                        };
+                        false
+                    } else if tick.0 >= give_up_tick {
+                        survey.record(rock, None);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                Err(_) => true,
+            },
+            ProspectorTask::Scanning { rock, done_tick } => match rocks.get(rock) {
+                Ok((.., contents)) => {
+                    let done = tick.0 >= done_tick;
+                    if done {
+                        survey.record(rock, contents.deposit());
+                    }
+                    done
+                }
+                Err(_) => true,
+            },
+            ProspectorTask::Returning => {
+                let gap = owner_position.distance(here.0) - stats.hull_reach();
+                if gap <= config.prospector_return_gap {
+                    commands.entity(entity).despawn();
+                    let pickup = Pickup::Item(ItemKind::Prospector);
+                    let velocity = owner_velocity.0;
+                    spawn_pickup(&mut commands, &pickup_config, pickup, here.0, velocity);
+                }
+                continue;
+            }
+        };
+        let search_over = tick.0 >= probe.launched_tick + config.prospector_search_ticks as u64;
+        // It finishes the scan it is at.
+        let turns_back = search_over && matches!(task, ProspectorTask::FlyingTo { .. });
+        if turns_back || is_done {
+            let task = if search_over {
+                ProspectorTask::Returning
+            } else {
+                next_rock(
+                    here.0,
+                    tick.0,
+                    probe.owner,
+                    &survey,
+                    &rocks,
+                    under_way.iter(),
+                    &config,
+                )
+                .unwrap_or(ProspectorTask::Returning)
+            };
+            probe.kind = ProbeKind::Prospector { task };
+            under_way.push(*probe);
+        }
+    }
+}
+
+/// Where a drone flies to: a drone probe to its point, a prospector to beside its rock or its
+/// owner. `None` with nowhere to go: it holds where it is.
+fn drone_goal(
+    kind: &ProbeKind,
+    owner: Entity,
+    here: Vec2,
+    rocks: &Query<(&AsteroidShape, &Position), With<Asteroid>>,
+    ships: &Query<&Position, (With<Ship>, Without<ShipInactive>)>,
+    config: &ProbeConfig,
+) -> Option<Vec2> {
+    match kind {
+        ProbeKind::Basic => None,
+        ProbeKind::Drone { goal } => Some(*goal),
+        ProbeKind::Prospector { task } => match task.rock() {
+            Some(rock) => {
+                let (shape, position) = rocks.get(rock).ok()?;
+                let outwards = (here - position.0).normalize_or(Vec2::Y);
+                Some(position.0 + outwards * (shape.reach() + config.prospector_hover_gap))
+            }
+            None => ships.get(owner).ok().map(|position| position.0),
+        },
+    }
+}
+
+/// Drones steer towards their goal ([`drone_goal`]), round the rocks and the megastructure in
+/// their way, and hold there.
 /// Each looks along the way it wants to go; if a rock is in the way, it tries ever wider
 /// angles to either side, and takes the first clear one, on the side it is already moving
 /// towards. With no way clear, it stops.
 pub(crate) fn fly_drone_probes(
     config: Res<ProbeConfig>,
     spatial: SpatialQuery,
-    asteroids: Query<(), With<Asteroid>>,
+    obstacles: Query<(), Or<(With<Asteroid>, With<MegastructureSegment>)>>,
+    rocks: Query<(&AsteroidShape, &Position), With<Asteroid>>,
+    ships: Query<&Position, (With<Ship>, Without<ShipInactive>)>,
     mut probes: Query<(
         Entity,
         &Probe,
@@ -278,10 +558,20 @@ pub(crate) fn fly_drone_probes(
     const ANGLES: [f32; 7] = [0.0, 0.35, 0.7, 1.05, 1.4, 1.75, 2.1];
     let probe_shape = Collider::circle(config.radius + config.drone_clearance);
     for (entity, probe, position, mass, mut propulsion, mut forces) in &mut probes {
-        let ProbeKind::Drone { goal } = probe.kind else {
-            continue;
-        };
+        match probe.kind {
+            ProbeKind::Basic => continue,
+            ProbeKind::Drone { .. } | ProbeKind::Prospector { .. } => {}
+        }
         let velocity = forces.linear_velocity();
+        let goal = drone_goal(
+            &probe.kind,
+            probe.owner,
+            position.0,
+            &rocks,
+            &ships,
+            &config,
+        )
+        .unwrap_or(position.0);
         let to_goal = goal - position.0;
         let distance = to_goal.length();
         let wanted = match Dir2::new(to_goal) {
@@ -310,7 +600,7 @@ pub(crate) fn fly_drone_probes(
                             direction,
                             &cast,
                             &filter,
-                            &|hit| asteroids.contains(hit),
+                            &|hit| obstacles.contains(hit),
                         )
                         .is_none()
                 };
@@ -422,19 +712,35 @@ pub(crate) fn follow_tracks(
     }
 }
 
-/// Probes whose battery is flat or that were shot down are gone.
+/// Probes whose battery is flat or that were shot down are gone. A prospector with a flat
+/// battery is a pickup from then on.
 fn retire_probes(
     mut commands: Commands,
     tick: Res<SimTick>,
     config: Res<ProbeConfig>,
+    pickup_config: Res<PickupConfig>,
     mut destroyed: MessageReader<Destroyed>,
-    probes: Query<(Entity, &Probe)>,
+    probes: Query<(Entity, &Probe, &Position, &LinearVelocity)>,
 ) {
     let shot: Vec<Entity> = destroyed.read().map(|event| event.entity).collect();
-    for (entity, probe) in &probes {
+    for (entity, probe, position, velocity) in &probes {
         let flat = tick.0 >= probe.launched_tick + config.battery_ticks(&probe.kind) as u64;
-        if flat || shot.contains(&entity) {
-            commands.entity(entity).despawn();
+        let is_shot = shot.contains(&entity);
+        if !flat && !is_shot {
+            continue;
+        }
+        commands.entity(entity).despawn();
+        if let ProbeKind::Prospector { .. } = probe.kind
+            && !is_shot
+        {
+            let pickup = Pickup::Item(ItemKind::Prospector);
+            spawn_pickup(
+                &mut commands,
+                &pickup_config,
+                pickup,
+                position.0,
+                velocity.0,
+            );
         }
     }
 }

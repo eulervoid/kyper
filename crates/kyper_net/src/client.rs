@@ -49,6 +49,7 @@ impl Plugin for NetClientPlugin {
         .add_plugins(shots::client_plugin)
         .add_plugins(correction::plugin)
         .add_plugins(drift::client_plugin)
+        .add_plugins(crate::finds::client_plugin)
         .add_systems(
             Update,
             (

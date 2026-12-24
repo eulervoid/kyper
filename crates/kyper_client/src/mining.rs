@@ -156,17 +156,17 @@ fn explain_refused_rigs(
     config: Res<RigConfig>,
     spatial: SpatialQuery,
     rocks: RigRocks,
-    ships: Query<(&Position, &Turret, &Hold), Without<ShipInactive>>,
+    ships: Query<(&Position, &Turret, &Hold, &Survey), Without<ShipInactive>>,
 ) {
     for used in uses.read() {
         if used.kind != ItemKind::MiningRig {
             continue;
         }
-        let Ok((position, turret, hold)) = ships.get(used.ship) else {
+        let Ok((position, turret, hold, survey)) = ships.get(used.ship) else {
             continue;
         };
         let refusal = rig_spot(
-            &config, &spatial, &rocks, used.ship, position.0, turret, hold,
+            &config, &spatial, &rocks, used.ship, position.0, turret, hold, survey,
         )
         .err();
         let text = match refusal {

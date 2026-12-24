@@ -6037,6 +6037,239 @@ fn a_drone_probe_flies_round_a_rock_and_holds_at_its_goal() {
     assert!(probes(&mut app).is_empty(), "battery flat");
 }
 
+// --- Hidden veins and prospectors ------------------------------------------------------
+
+/// Hides crystals of `kind` in `rock`.
+fn hide_vein(app: &mut App, rock: Entity, kind: CrystalKind) {
+    let deposit = CrystalDeposit::feeding(kind, 1.3, app.world().resource::<DrillConfig>());
+    app.world_mut().entity_mut(rock).insert(HiddenVein(deposit));
+}
+
+fn shows_crystals(app: &App, rock: Entity) -> bool {
+    app.world().get::<CrystalDeposit>(rock).is_some()
+}
+
+fn finds(app: &App, ship: Entity) -> Vec<(Entity, CrystalKind)> {
+    let survey = app.world().get::<Survey>(ship).unwrap();
+    let find = |find: &Find| (find.rock, find.deposit.kind);
+    survey.finds.iter().map(find).collect()
+}
+
+/// Every match hides a few rare and exotic veins, richer than what shows, in rocks without a
+/// deposit to see.
+#[test]
+fn every_match_hides_rich_veins() {
+    on_several_seeds(|seed| {
+        let mut app = match_app(MatchSettings {
+            seed: Some(seed),
+            ..default()
+        });
+        app.update();
+        let drill = app.world().resource::<DrillConfig>().clone();
+        let config = app.world().resource::<CrystalConfig>().clone();
+        let mut veins = app
+            .world_mut()
+            .query::<(&HiddenVein, Has<CrystalDeposit>)>();
+        let veins: Vec<_> = veins.iter(app.world()).collect();
+        for kind in CrystalKind::BY_WORTH {
+            let count = veins.iter().filter(|(vein, _)| vein.0.kind == kind).count();
+            assert_eq!(count, config.hidden_veins(kind), "seed {seed}: {kind:?}");
+        }
+        for (vein, shows) in veins {
+            assert!(!shows);
+            assert!(vein.0.drills_fed(&drill) >= *config.drills_fed.end());
+            assert!(!config.is_motherlode(&vein.0, &drill));
+        }
+    });
+}
+
+/// Chips that are dust give a hidden vein away neither by its glow nor by crystals; breaking
+/// the rock lays it bare in the pieces.
+#[test]
+fn a_hidden_vein_shows_once_the_rock_is_cut_open() {
+    let mut app = empty_app();
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 10.0), 6.0);
+    app.update();
+    hide_vein(&mut app, rock, CrystalKind::Exotic);
+    let area = app.world().get::<AsteroidShape>(rock).unwrap().area();
+    for _ in 0..5 {
+        hit_surface(&mut app, rock, 10.0);
+        run_ticks(&mut app, 2);
+    }
+    assert!(app.world().get::<AsteroidShape>(rock).unwrap().area() < area);
+    assert!(!shows_crystals(&app, rock));
+    assert_eq!(loose_units(&mut app), 0);
+    assert_eq!(total_richness(&mut app), 0.0);
+
+    hit_surface(&mut app, rock, 10_000.0);
+    run_ticks(&mut app, 3);
+    let mut pieces = app
+        .world_mut()
+        .query::<(&CrystalDeposit, Has<HiddenVein>)>();
+    let pieces: Vec<_> = pieces.iter(app.world()).collect();
+    assert!(pieces.len() > 1);
+    assert!(
+        pieces
+            .iter()
+            .all(|(deposit, hidden)| deposit.kind == CrystalKind::Exotic && !hidden)
+    );
+}
+
+/// A ship at the origin that carries a prospector, a bare rock ahead of it, one with a hidden
+/// vein behind that and one whose crystals show; far off, a rival.
+struct ProspectorScene {
+    app: App,
+    ship: Entity,
+    rival: Entity,
+    hidden: Entity,
+    showing: Entity,
+}
+
+fn prospector_scene() -> ProspectorScene {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let rival = spawn_test_ship(&mut app, Vec2::new(-60.0, -60.0));
+    spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 4.0);
+    let hidden = spawn_test_asteroid(&mut app, Vec2::new(0.0, 40.0), 4.0);
+    let showing = spawn_test_asteroid(&mut app, Vec2::new(18.0, 40.0), 4.0);
+    app.update();
+    hide_vein(&mut app, hidden, CrystalKind::Rare);
+    set_deposit(&mut app, showing, CrystalKind::Common);
+    give_items(&mut app, ship, ItemKind::Prospector, 1);
+    ProspectorScene {
+        app,
+        ship,
+        rival,
+        hidden,
+        showing,
+    }
+}
+
+/// A prospector scans one rock after the other and marks those with crystals for its owner
+/// alone; the hidden vein stays hidden to everyone else. Then it flies back and is picked up.
+#[test]
+fn a_prospector_finds_crystals_for_its_owner_and_comes_back() {
+    let ProspectorScene {
+        mut app,
+        ship,
+        rival,
+        hidden,
+        showing,
+        ..
+    } = prospector_scene();
+    launch_item(&mut app, ship, ItemKind::Prospector, Vec2::Y);
+    assert_eq!(item_count(&app, ship, ItemKind::Prospector), 0);
+    let [(_, probe, _)] = probes(&mut app)[..] else {
+        panic!("one drone");
+    };
+    assert!(probe.kind.prospected_rock().is_some(), "{probe:?}");
+
+    run_until(&mut app, 64 * 20, |app| finds(app, ship).len() == 2);
+    assert_eq!(
+        finds(&app, ship),
+        [(hidden, CrystalKind::Rare), (showing, CrystalKind::Common)]
+    );
+    assert!(finds(&app, rival).is_empty());
+    assert!(!shows_crystals(&app, hidden));
+
+    // Nothing left to scan.
+    run_until(&mut app, 64 * 20, |app| probes(app).is_empty());
+    let mut pickups = app.world_mut().query_filtered::<Entity, With<Pickup>>();
+    let pickup = pickups.single(app.world()).expect("it switched off");
+    let gap = pos(&app, pickup).distance(pos(&app, ship));
+    let take_radius = app.world().resource::<InventoryConfig>().take_radius;
+    assert!(gap <= take_radius, "{gap} m off");
+    tap_take(&mut app, ship, pickup);
+    run_ticks(&mut app, 4);
+    assert_eq!(item_count(&app, ship, ItemKind::Prospector), 1);
+
+    // With every rock scanned, it stays in the hold.
+    launch_item(&mut app, ship, ItemKind::Prospector, Vec2::Y);
+    assert!(probes(&mut app).is_empty());
+    assert_eq!(item_count(&app, ship, ItemKind::Prospector), 1);
+}
+
+/// It searches for a while only, and wherever its battery dies it is a pickup. Shot, it is gone.
+#[test]
+fn a_prospector_runs_flat_or_is_shot() {
+    let scene = prospector_scene();
+    let (mut app, ship) = (scene.app, scene.ship);
+    app.world_mut()
+        .resource_mut::<ProbeConfig>()
+        .prospector_battery_ticks = 64 * 2;
+    launch_item(&mut app, ship, ItemKind::Prospector, Vec2::Y);
+    run_ticks(&mut app, 64 * 2 + 2);
+    assert!(probes(&mut app).is_empty());
+    let mut pickups = app.world_mut().query::<&Pickup>();
+    let left: Vec<_> = pickups.iter(app.world()).collect();
+    assert_eq!(left, [&Pickup::Item(ItemKind::Prospector)]);
+
+    let scene = prospector_scene();
+    let (mut app, ship) = (scene.app, scene.ship);
+    launch_item(&mut app, ship, ItemKind::Prospector, Vec2::Y);
+    run_ticks(&mut app, 32);
+    let [(drone, ..)] = probes(&mut app)[..] else {
+        panic!("one drone");
+    };
+    hit(&mut app, drone, 100.0);
+    run_ticks(&mut app, 2);
+    assert!(probes(&mut app).is_empty());
+    let mut pickups = app.world_mut().query::<&Pickup>();
+    assert_eq!(pickups.iter(app.world()).count(), 0);
+}
+
+/// To a ship that doesn't know of a hidden vein, its rock is bare: clamped on, it doesn't
+/// drill. One whose prospector found it does, and lays it bare for all.
+#[test]
+fn a_ship_drills_a_hidden_vein_only_if_it_knows_of_it() {
+    for knows in [false, true] {
+        let (mut app, ship, rock) = drilling_setup(CrystalKind::Rare);
+        let deposit = *app.world().get::<CrystalDeposit>(rock).unwrap();
+        app.world_mut()
+            .entity_mut(rock)
+            .remove::<CrystalDeposit>()
+            .insert(HiddenVein(deposit));
+        if knows {
+            let mut survey = app.world_mut().get_mut::<Survey>(ship).unwrap();
+            survey.finds.push(Find { rock, deposit });
+        }
+        beam_and_press_drill(&mut app, ship, Steering::default());
+        approach_until_clamped(&mut app, ship);
+        run_ticks(&mut app, 64 * 6);
+        assert_eq!(shows_crystals(&app, rock), knows);
+        let drilled = app.world().get::<Hold>(ship).unwrap().crystals();
+        assert_eq!(
+            drilled.units_of(CrystalKind::Rare) > 0,
+            knows,
+            "{drilled:?}"
+        );
+        assert_eq!(is_clamped_without_drilling(&app, ship), !knows);
+    }
+}
+
+/// A pilot with a prospector sends it out where nothing shows, and drills what it found.
+#[test]
+fn ai_prospects_and_drills_the_vein_it_found() {
+    let mut app = empty_app();
+    let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 22.0), 4.0);
+    app.update();
+    hide_vein(&mut app, rock, CrystalKind::Exotic);
+    run_ticks(&mut app, 64 * 3);
+    assert_ne!(ai_goal(&app, ai), AiGoal::Mine { asteroid: rock });
+    give_items(&mut app, ai, ItemKind::Prospector, 1);
+    assert!(uses_item(&mut app, ai, ItemKind::Prospector, 64 * 5));
+    run_until(&mut app, 64 * 60, |app| {
+        !app.world().get::<Hold>(ai).unwrap().crystals().is_empty()
+    });
+    let drilled = app.world().get::<Hold>(ai).unwrap().crystals();
+    assert!(
+        drilled.units_of(CrystalKind::Exotic) > 0,
+        "{:?}",
+        ai_goal(&app, ai)
+    );
+}
+
 // --- AI --------------------------------------------------------------------------------
 
 /// Crystals that make a pilot's hold heavy enough to evacuate (`AiConfig::evacuate_fill`).
@@ -14300,6 +14533,7 @@ fn an_ai_ship_starts_with_gear_of_its_own_and_drops_it() {
                 shapes: vec![(1.0, StockFitting::Light)],
                 bows: vec![(1.0, Bow::Ram)],
                 mining_rig_chance: 1.0,
+                prospector_chance: 1.0,
                 ..default()
             },
             ..default()
@@ -14323,8 +14557,12 @@ fn an_ai_ship_starts_with_gear_of_its_own_and_drops_it() {
     assert_eq!(fitting.spine().bow, Bow::Ram);
     assert_eq!(fitting.spine().segment_count(), 0, "the light shape");
     assert_eq!(loadout.fitting, LoadoutFitting::whole(&fitting));
-    assert_eq!(loadout.carried.items, [ItemKind::MiningRig]);
+    assert_eq!(
+        loadout.carried.items,
+        [ItemKind::MiningRig, ItemKind::Prospector]
+    );
     assert_eq!(item_count(&app, ship, ItemKind::MiningRig), 1);
+    assert_eq!(item_count(&app, ship, ItemKind::Prospector), 1);
     assert_eq!(taken_in(&app, ship), loadout.gear());
     // The spare goes into the hold the fitting sized, not one without room.
     let hold_config = app.world().resource::<HoldConfig>().clone();
@@ -14352,7 +14590,10 @@ fn an_ai_ship_starts_with_gear_of_its_own_and_drops_it() {
         dropped_weapons,
         [WeaponKind::Cannon, WeaponKind::ChargeCannon]
     );
-    assert_eq!(dropped_items, [ItemKind::MiningRig]);
+    dropped_items.sort_by_key(|kind| *kind as usize);
+    let mut carried_items = loadout.carried.items.clone();
+    carried_items.sort_by_key(|kind| *kind as usize);
+    assert_eq!(dropped_items, carried_items);
     let mut own_modules = fitting.spine().modules();
     own_modules.sort();
     dropped_modules.sort();

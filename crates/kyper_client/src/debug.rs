@@ -64,7 +64,7 @@
 //! the turret that way meanwhile (a world direction, `0,1` up), so the beam can catch
 //! something beside the ship (e.g. `KYPER_DROP`'s canister, at `-1,0.2`).
 //! `KYPER_ITEMS=probe,probe,rocket` fills a quickstart's local holds with those items
-//! (`shield_charge`, `repair_kit`, `probe`, `drone_probe`, `rocket`, `mine`, `emp_rocket`,
+//! (`shield_charge`, `repair_kit`, `probe`, `drone_probe`, `prospector`, `rocket`, `mine`, `emp_rocket`,
 //! `emp_mine`, `flare`, `smoke`, `decoy`, `mining_rig`, `warp_beacon`), the first of them ready to use
 //! (`KYPER_HOLD=item@1-1.05`), and `KYPER_WEAPON=cannon` fits that
 //! weapon (`mining_laser`, `cannon`, `charge_cannon`, `grenade_launcher`).
@@ -82,7 +82,7 @@
 //! rows of five, to compare the liveries in starlight, shadow or a headlight (local matches only).
 //! `KYPER_ROCKS=<x>,<y>,<radius>[,<crystals>[,<family>[,<drills>]]][;...]` adds rocks at rest there, to
 //! shoot at or to compare (local matches only), with `common`, `rare` or `exotic` crystals in
-//! them or nothing (empty), and of a family (`boulder` unless given, `splinter`,
+//! them (`hidden_rare`: a hidden vein) or nothing (empty), and of a family (`boulder` unless given, `splinter`,
 //! `slab`, `block`, `twin`, `bitten`), so rich that they keep `drills` ships' drills busy (1
 //! unless given; a motherlode from 1.6). Screenshot runs log where the
 //! biggest rocks, the derelicts, the mines, the rocks with crystals and the extraction zones lie, to put the ship next to one. `KYPER_RIG=1` then sets a
@@ -549,12 +549,17 @@ fn spawn_rocks(
             .and_then(|number| number.parse().ok())
             .unwrap_or(1.0);
         let crystals = |kind| Some(CrystalDeposit::feeding(kind, drills, &drill_config));
-        let deposit = match fields.get(3).copied() {
-            None | Some("") => None,
-            Some("common") => crystals(CrystalKind::Common),
-            Some("rare") => crystals(CrystalKind::Rare),
-            Some("exotic") => crystals(CrystalKind::Exotic),
-            Some(other) => {
+        let crystals_name = fields.get(3).copied().unwrap_or_default();
+        let (is_hidden, kind_name) = match crystals_name.strip_prefix("hidden_") {
+            Some(kind_name) => (true, kind_name),
+            None => (false, crystals_name),
+        };
+        let deposit = match kind_name {
+            "" => None,
+            "common" => crystals(CrystalKind::Common),
+            "rare" => crystals(CrystalKind::Rare),
+            "exotic" => crystals(CrystalKind::Exotic),
+            other => {
                 warn!("KYPER_ROCKS: {other:?} is no kind of crystal");
                 None
             }
@@ -578,8 +583,14 @@ fn spawn_rocks(
         };
         let shape = AsteroidShape::procedural(family, index as u64, radius);
         let mut rock = commands.spawn(asteroid_bundle(shape, &config, Vec2::new(x, y), 0.0));
-        if let Some(deposit) = deposit {
-            rock.insert(deposit);
+        match deposit {
+            Some(deposit) if is_hidden => {
+                rock.insert(HiddenVein(deposit));
+            }
+            Some(deposit) => {
+                rock.insert(deposit);
+            }
+            None => {}
         }
     }
 }
@@ -988,6 +999,7 @@ fn item_named(name: &str) -> Option<ItemKind> {
         "repair_kit" => Some(ItemKind::RepairKit),
         "probe" => Some(ItemKind::BasicProbe),
         "drone_probe" => Some(ItemKind::DroneProbe),
+        "prospector" => Some(ItemKind::Prospector),
         "rocket" => Some(ItemKind::Rocket),
         "mine" => Some(ItemKind::Mine),
         "emp_rocket" => Some(ItemKind::EmpRocket),
@@ -1159,6 +1171,7 @@ fn log_big_rocks(
     mut logged: Local<bool>,
     rocks: Query<(&AsteroidShape, &Position)>,
     deposits: Query<(&CrystalDeposit, &AsteroidShape, &Position)>,
+    veins: Query<(&HiddenVein, &Position)>,
     derelicts: Query<(&Derelict, &Position)>,
     mines: Query<&Position, With<Mine>>,
 ) {
@@ -1190,6 +1203,12 @@ fn log_big_rocks(
             position.0,
             shape.area(),
             deposit.richness
+        );
+    }
+    for (vein, position) in &veins {
+        info!(
+            "hidden {:?} vein in the rock at {}",
+            vein.0.kind, position.0
         );
     }
 }

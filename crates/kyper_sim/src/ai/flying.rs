@@ -23,7 +23,6 @@ use crate::beam::{BeamConfig, TractorBeam};
 use crate::canister::Canister;
 use crate::canister_mount::CanisterMounts;
 use crate::clamp::Clamp;
-use crate::crystal::CrystalDeposit;
 use crate::docking::dock_spot;
 use crate::drill::Drill;
 use crate::extraction_zone::ExtractionZone;
@@ -84,7 +83,7 @@ pub(super) struct FlightWorld<'w, 's> {
         'w,
         's,
         (&'static Position, &'static Rotation, &'static CrossSection),
-        (With<Asteroid>, With<CrystalDeposit>),
+        With<Asteroid>,
     >,
     derelicts: Query<
         'w,

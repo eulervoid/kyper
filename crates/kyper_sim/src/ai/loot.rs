@@ -21,6 +21,7 @@ fn worth(thing: Thing) -> Option<u32> {
         Thing::Item(ItemKind::Smoke) => Some(50),
         Thing::Item(ItemKind::BasicProbe) => Some(25),
         Thing::Item(ItemKind::DroneProbe) => Some(110),
+        Thing::Item(ItemKind::Prospector) => Some(250),
         Thing::Item(ItemKind::Rocket) => Some(75),
         Thing::Item(ItemKind::EmpRocket) => Some(90),
         Thing::Item(ItemKind::EmpMine) => Some(75),

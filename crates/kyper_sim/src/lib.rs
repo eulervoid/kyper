@@ -75,6 +75,7 @@ pub mod ship_end;
 pub mod ship_stats;
 pub mod slice;
 pub mod smoke;
+pub mod survey;
 pub mod tally;
 pub mod transport;
 pub mod turn_assist;
@@ -101,7 +102,7 @@ pub mod prelude {
     pub use crate::clamp::{Clamp, ClampConfig, ClampRefusal, ClampRocks, ClampStage, clamp_spot};
     pub use crate::collision_assist::{CollisionAssist, CollisionAssistConfig};
     pub use crate::concealment::{ConcealmentConfig, Cover, Optics, Surroundings};
-    pub use crate::crystal::{CrystalConfig, CrystalDeposit, CrystalKind, Crystals};
+    pub use crate::crystal::{CrystalConfig, CrystalDeposit, CrystalKind, Crystals, HiddenVein};
     pub use crate::decoy::{Decoy, DecoyConfig};
     pub use crate::docking::{DockRefusal, DockingConfig, DockingStage, dock_spot};
     pub use crate::drill::{AfterRetracting, Drill, DrillConfig};
@@ -146,7 +147,7 @@ pub mod prelude {
     pub use crate::noise::{Noise, NoiseKind, Noises};
     pub use crate::part_damage::{ConditionPercent, DamagedPart, FittedConditions, PartConditions};
     pub use crate::pickup::{Pickup, PickupConfig, PickupState};
-    pub use crate::probe::{Probe, ProbeConfig, ProbeKind};
+    pub use crate::probe::{Probe, ProbeConfig, ProbeKind, ProspectorTask};
     pub use crate::procedural_rock::RockFamily;
     pub use crate::rarity::Rarity;
     pub use crate::rig::{MiningRig, RigConfig, RigRefusal, RigRocks, RigSpot, rig_spot};
@@ -167,6 +168,7 @@ pub mod prelude {
     pub use crate::ship_stats::{CanisterMount, ModuleConfig, PlacedModule, ShipOutput, ShipStats};
     pub use crate::slice::{CrossSection, ShadowCaster, StarFootprint};
     pub use crate::smoke::{Smoke, SmokeConfig};
+    pub use crate::survey::{Find, Survey};
     pub use crate::tally::{Killer, Tally};
     pub use crate::transport::{
         BeaconCharge, CONTAINERS, Container, Course, Lane, Transport, TransportConfig,
@@ -325,7 +327,7 @@ impl Plugin for SimPlugin {
                 weapon::plugin,
                 beam::plugin,
                 asteroid::plugin,
-                crystal::plugin,
+                (crystal::plugin, survey::plugin),
                 (
                     canister::plugin,
                     canister_mount::plugin,

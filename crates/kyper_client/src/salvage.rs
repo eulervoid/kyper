@@ -521,7 +521,9 @@ fn watch_salvage(
                     Pickup::Crystals { .. } => &assets.crystals,
                     Pickup::Item(ItemKind::ShieldCharge) => &assets.shield_charge,
                     Pickup::Item(ItemKind::RepairKit) => &assets.repair_kit,
-                    Pickup::Item(ItemKind::BasicProbe | ItemKind::DroneProbe) => &assets.probe,
+                    Pickup::Item(
+                        ItemKind::BasicProbe | ItemKind::DroneProbe | ItemKind::Prospector,
+                    ) => &assets.probe,
                     Pickup::Item(ItemKind::Rocket) => &assets.rocket,
                     Pickup::Item(ItemKind::Mine) => &assets.mine,
                     Pickup::Item(ItemKind::EmpRocket | ItemKind::EmpMine) => &assets.emp,

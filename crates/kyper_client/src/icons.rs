@@ -571,6 +571,18 @@ fn item(sketch: &mut Sketch, kind: ItemKind) {
             }
             sketch.fill_circle((7.0, 7.0), 1.2);
         }
+        // A detector hoop round the drone.
+        ItemKind::Prospector => {
+            sketch.circle((7.0, 7.0), 5.8);
+            sketch.circle((7.0, 7.0), 1.9);
+            for corner in 0..4 {
+                let angle = (corner as f32 + 0.5) * TAU / 4.0;
+                sketch.line(
+                    on_circle((7.0, 7.0), 1.9, angle),
+                    on_circle((7.0, 7.0), 5.8, angle),
+                );
+            }
+        }
         ItemKind::EmpRocket => {
             sketch.polyline(&[
                 (3.0, 13.5),

@@ -134,6 +134,7 @@ pub fn ready_item(chosen: ReadyItem, hold: &Hold) -> Option<ItemKind> {
             ItemKind::BasicProbe | ItemKind::DroneProbe => {
                 &[ItemKind::BasicProbe, ItemKind::DroneProbe]
             }
+            ItemKind::Prospector => &[ItemKind::Prospector],
             ItemKind::ShieldCharge => &[ItemKind::ShieldCharge],
             ItemKind::RepairKit => &[ItemKind::RepairKit],
             ItemKind::Rocket | ItemKind::EmpRocket => &[ItemKind::Rocket, ItemKind::EmpRocket],

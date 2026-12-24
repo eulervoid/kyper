@@ -11,6 +11,7 @@ use kyper_sim::rig::MiningRig;
 use kyper_sim::salvage::HatchContents;
 
 use crate::contacts::ServerContacts;
+use crate::finds::ServerFinds;
 use kyper_sim::transport::{Course, Transport, TransportState, WarpOut};
 use kyper_sim::{
     beam::{BeamPull, TractorBeam},
@@ -369,7 +370,9 @@ impl Plugin for ProtocolPlugin {
         app.local_rollback::<Sight>();
         // The server's contacts of a player's ships, to that player only (`contacts`).
         app.component::<ServerContacts>().replicate();
-        // A rock's crystals, which change only as it is shot at.
+        // What its prospectors found, likewise (`finds`).
+        app.component::<ServerFinds>().replicate();
+        // A rock's crystals, which change only as it is shot at. A `HiddenVein` is never sent.
         app.component::<CrystalDeposit>().replicate().predict();
         app.component::<Hold>().replicate().predict();
         app.component::<CanisterMounts>().replicate().predict();

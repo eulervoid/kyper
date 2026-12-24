@@ -242,8 +242,8 @@ fn begin_match(
 }
 
 /// End the match once the time is up, or early when no player can play on (once every
-/// player's ship is destroyed or extracted): then [`OUT_LINGER_SECS`] later. AI ships don't keep a match going, unless there are only AI
-/// ships. The Guards are no players: they neither keep it going nor show in the results.
+/// player's ship is destroyed or extracted): then [`OUT_LINGER_SECS`] later. AI ships don't
+/// keep a match going, unless there are only AI ships. The Guards are no players: they neither keep it going nor show in the results.
 fn end_match(
     mut commands: Commands,
     tick: Res<SimTick>,

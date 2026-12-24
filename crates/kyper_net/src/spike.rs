@@ -668,8 +668,8 @@ const SHOOT_TICKS: u64 = 640;
 /// about 32 ticks late (two dozen report runs); this leaves room for more latency.
 const MAX_SHAPE_LAG: u64 = 64;
 /// How many ticks after a death the report skips that ship's samples: it is the
-/// server's call, so a client flies the ship on until the news
-/// reaches it (one-way latency plus how far its timeline runs ahead).
+/// server's call, so a client flies the ship on until the news reaches it (one-way latency
+/// plus how far its timeline runs ahead).
 const DEATH_SKIP: u64 = 32;
 /// Every how many ticks server and clients log where the ships are.
 const SAMPLE_TICKS: u64 = 8;

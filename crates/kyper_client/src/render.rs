@@ -1932,9 +1932,7 @@ fn draw_transports(
             // A load bar beside the hull, filling towards the level at which it is full, while
             // it takes canisters. Its shield shows only in how it takes hits
             // (`crate::shield`), so there is no hull bar.
-            TransportState::Waiting { .. } | TransportState::Docking { .. }
-                if transport.state.lets_canisters_aboard() =>
-            {
+            TransportState::Waiting { .. } | TransportState::Docking { .. } => {
                 let start = center + Vec2::new(-config.half_size.y, config.half_size.y + 1.5);
                 let full = Vec2::X * config.half_size.y * 2.0;
                 let load = transport.load().units();
@@ -1950,8 +1948,6 @@ fn draw_transports(
             }
             TransportState::WarpingIn { .. }
             | TransportState::Aborted { .. }
-            | TransportState::Waiting { .. }
-            | TransportState::Docking { .. }
             | TransportState::Berthing { .. }
             | TransportState::Departing { .. }
             | TransportState::Hauling { .. }

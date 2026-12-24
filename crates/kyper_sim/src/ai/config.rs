@@ -79,12 +79,6 @@ pub struct AiConfig {
     /// Distance (m) from its nose to the stern of a waiting transport to hold while beaming it
     /// to dock.
     pub dock_standoff: f32,
-    /// Loose canisters this close (m) to its transport, while it collects them, a pilot
-    /// tows there.
-    pub bank_range: f32,
-    /// Distance (m) off the transport's hull to tow a canister to: the canister trails
-    /// behind, within the transport's pull.
-    pub bank_standoff: f32,
     /// Rival transports with a load this close (m) are raided, if the pilot can shoot them
     /// down before they leave the arena, and so are rivals' machines in sight.
     pub raid_range: f32,
@@ -330,8 +324,6 @@ impl Default for AiConfig {
             // Clear of the hull (7 m to the nose), well within beam range.
             dock_beam_range: 11.0,
             dock_standoff: 5.0,
-            bank_range: 40.0,
-            bank_standoff: 3.0,
             raid_range: 80.0,
             // Off the hull (7 m to the nose) and out of a grenade's blast.
             raid_standoff: 15.0,

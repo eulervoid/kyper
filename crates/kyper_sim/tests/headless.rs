@@ -956,6 +956,11 @@ fn destroy_ship(app: &mut App, ship: Entity) {
     }
 }
 
+/// A player's ship far off, so that the match goes on once the others are out.
+fn spawn_bystander(app: &mut App) -> Entity {
+    spawn_test_ship(app, Vec2::new(-180.0, 180.0))
+}
+
 /// Everything aboard survives an explosion, for tests of what comes off a ship.
 fn spare_what_is_aboard(app: &mut App) {
     app.world_mut()
@@ -7783,32 +7788,6 @@ fn ai_stashes_a_heavy_hold_in_a_canister_and_mounts_it_while_it_cannot_call() {
     );
 }
 
-/// A pilot tows a loose canister near its waiting transport there, whoever filled it.
-#[test]
-fn ai_tows_a_canister_near_its_transport_aboard() {
-    let mut app = small_arena_app();
-    let ai = spawn_test_ai(&mut app, Vec2::new(15.0, 5.0));
-    let transport = spawn_test_transport(&mut app, ai, Vec2::ZERO);
-    let canister = spawn_loose_canister(&mut app, Vec2::new(14.0, -14.0), 12);
-    app.update();
-    run_until(&mut app, 64 * 30, |app| {
-        app.world().get_entity(canister).is_err()
-    });
-    assert!(
-        app.world().get_entity(canister).is_err(),
-        "the canister goes aboard: at {}",
-        pos(&app, canister)
-    );
-    assert_eq!(
-        app.world()
-            .get::<Transport>(transport)
-            .unwrap()
-            .load()
-            .units(),
-        12
-    );
-}
-
 /// A rival's loaded transport at the arena centre is near enough to shoot down before it
 /// gets out: a pilot raids it, and once it is down, collects the spill.
 #[test]
@@ -9274,7 +9253,6 @@ fn goal_name(goal: AiGoal) -> &'static str {
         AiGoal::TakeCanister { .. } => "take canister",
         AiGoal::Guard { .. } => "guard",
         AiGoal::Raid { .. } => "raid",
-        AiGoal::Bank { .. } => "bank",
         AiGoal::Collect { .. } => "collect",
         AiGoal::Salvage { .. } => "salvage",
         AiGoal::Mine { .. } => "mine",
@@ -9823,7 +9801,6 @@ fn heads_out(goal: AiGoal, before: bool) -> bool {
         | AiGoal::TakeCanister { .. }
         | AiGoal::Guard { .. }
         | AiGoal::Raid { .. }
-        | AiGoal::Bank { .. }
         | AiGoal::Collect { .. }
         | AiGoal::Salvage { .. }
         | AiGoal::Mine { .. }
@@ -11748,6 +11725,7 @@ fn a_warp_beacon_banks_the_canisters_on_the_ships_mounts() {
 #[test]
 fn a_ship_destroyed_while_space_gathers_stays_and_drops_its_warp_beacon() {
     let mut app = empty_app();
+    spawn_bystander(&mut app);
     let ship = spawn_outfitted_ship(&mut app, Vec2::ZERO);
     spare_what_is_aboard(&mut app);
     give_items(&mut app, ship, ItemKind::WarpBeacon, 1);
@@ -15798,15 +15776,14 @@ fn an_extracted_ship_brings_its_loadout_out_and_comes_back_free() {
         .get_mut::<Hold>(ship)
         .unwrap()
         .set_crystals(common(7));
-    app.world_mut().entity_mut(ship).insert(ShipInput {
-        steering: Steering::Absolute {
-            thrust: Vec2::Y * 0.5,
-        },
-        ..default()
-    });
+    start_docking(&mut app, ship, transport);
     run_until(&mut app, 64 * 15, |app| {
         app.world().get::<ShipInactive>(ship).is_some()
     });
+    assert_eq!(
+        app.world().get::<ShipInactive>(ship),
+        Some(&ShipInactive::Aboard)
+    );
     hand_to_pilot(&mut app, ship);
     run_until(&mut app, 64 * 25, |app| {
         app.world().get_entity(transport).is_err()
@@ -19584,6 +19561,12 @@ fn a_ship_left_a_derelict_keeps_everything_and_drifts_on() {
     assert!(is_free(&app, ship));
 
     // A pilot comes back without them, and the derelict stays.
+    hand_to_pilot(&mut app, ship);
+    let starts_at = tick(&app) + 64;
+    app.world_mut()
+        .get_mut::<AiPilot>(ship)
+        .unwrap()
+        .next_run_tick = Some(starts_at);
     run_until_next_run(&mut app, ship);
     assert_eq!(count::<Derelict>(&mut app), 1);
 }
@@ -19726,12 +19709,11 @@ fn bringing_a_ship_down_counts_as_a_kill() {
 #[test]
 fn ai_salvages_the_derelict_of_a_destroyed_ship() {
     let mut app = empty_app();
+    spawn_bystander(&mut app);
     let prey = spawn_test_ship(&mut app, Vec2::new(-12.0, 15.0));
     app.update();
     give_items(&mut app, prey, ItemKind::RepairKit, 2);
     bring_down(&mut app, prey);
-    // The match goes on without it.
-    app.world_mut().despawn(prey);
     let ai = spawn_test_ai(&mut app, Vec2::ZERO);
     run_until(&mut app, 64 * 20, |app| {
         item_count(app, ai, ItemKind::RepairKit) == 2

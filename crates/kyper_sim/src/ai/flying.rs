@@ -167,8 +167,7 @@ impl FlightWorld<'_, '_> {
             | AiGoal::Search { .. }
             | AiGoal::Evacuate { .. }
             | AiGoal::Stash { .. }
-            | AiGoal::Raid { .. }
-            | AiGoal::Bank { .. } => None,
+            | AiGoal::Raid { .. } => None,
         }
     }
 
@@ -196,7 +195,6 @@ impl FlightWorld<'_, '_> {
             | AiGoal::StealMachine { .. }
             | AiGoal::TakeCanister { .. }
             | AiGoal::Guard { .. }
-            | AiGoal::Bank { .. }
             | AiGoal::Collect { .. }
             | AiGoal::Salvage { .. }
             | AiGoal::Mine { .. }
@@ -469,10 +467,6 @@ pub(super) fn fly_to_goals(
             }
             AiGoal::Guard { post } => guard(&cockpit, &world, &mut next, post),
             AiGoal::Raid { transport } => raid(&cockpit, &world, &mut next, transport),
-            AiGoal::Bank {
-                canister,
-                transport,
-            } => bank(&cockpit, &world, &mut next, canister, transport),
             AiGoal::Collect { pickup } => collect(&cockpit, &world, &mut next, pickup),
             AiGoal::Salvage { body } => salvage(&cockpit, &world, &mut next, body),
             AiGoal::Mine { asteroid } => {
@@ -1362,58 +1356,6 @@ fn raid(
     let station = target.0 - offset.normalize_or(Vec2::X) * config.raid_standoff;
     let relative_velocity = target_velocity - cockpit.velocity;
     cockpit.steer(world, -relative_velocity, station, config.cruise_speed, 6.0)
-}
-
-/// Beam the canister, tow it to just off the transport's hull and let the transport draw
-/// it in.
-fn bank(
-    cockpit: &Cockpit,
-    world: &FlightWorld,
-    next: &mut ShipInput,
-    canister: Entity,
-    transport: Entity,
-) -> FlightCourse {
-    let config = &world.config;
-    let (Ok((target, _)), Ok((_, transport_position, rotation))) =
-        (world.bodies.get(canister), world.transports.get(transport))
-    else {
-        return FlightCourse::STOP;
-    };
-    next.aim = target.0 - cockpit.here;
-    if cockpit.beam.target() == Some(canister) {
-        let hull = world.transport_config.nearest_hull_point(
-            transport_position.0,
-            *rotation,
-            cockpit.here,
-        );
-        let outward = (cockpit.here - hull).normalize_or(Vec2::X);
-        let station = hull + outward * config.bank_standoff;
-        next.beam = true;
-        next.reel = 1.0;
-        cockpit.steer(
-            world,
-            cockpit.velocity,
-            station,
-            config.cruise_speed * 0.5,
-            6.0,
-        )
-    } else {
-        next.beam = beam_onto(
-            cockpit.beam,
-            canister,
-            cockpit.barrel,
-            next.aim,
-            config.fire_tolerance,
-            world.beam_config.range * 0.5,
-        );
-        cockpit.steer(
-            world,
-            cockpit.velocity,
-            target.0,
-            config.cruise_speed * 0.6,
-            6.0,
-        )
-    }
 }
 
 /// Fly at the pickup, beam it on the way and take it, once it has made room for it. While its beam takes the pickup in, it needs no other press.

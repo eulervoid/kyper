@@ -658,7 +658,14 @@ pub(crate) fn steer_tugs(
                         short: if latches {
                             config.latch_range * 0.5
                         } else {
-                            config.radius + 1.5
+                            match tug.kind {
+                                TugKind::Scavenger | TugKind::MachineCollector { .. } => {
+                                    config.radius + 1.5
+                                }
+                                // It passes pickups by, and until it is right there its own
+                                // ship may be in between.
+                                TugKind::ShipCollector { .. } => 0.0,
+                            }
                         },
                     };
                     (input, fly(goal, config.approach_speed, &flying_shape))

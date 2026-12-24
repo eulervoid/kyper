@@ -6,6 +6,7 @@ use avian2d::prelude::*;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::collision::CollisionLayer;
 use crate::fitting::Module;
 use crate::hold::{Hold, HoldConfig, Thing};
 use crate::item::ItemKind;
@@ -128,6 +129,7 @@ pub fn pickup_physics(config: &PickupConfig) -> impl Bundle + use<> {
         RigidBody::Dynamic,
         Collider::circle(config.radius),
         ColliderDensity(config.density),
+        CollisionLayer::pickup(),
         // A touch of drag so spilled pickups don't scatter across the whole arena.
         LinearDamping(0.3),
         AngularDamping(0.3),

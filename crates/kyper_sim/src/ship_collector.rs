@@ -13,6 +13,7 @@
 use avian2d::prelude::*;
 use bevy::{ecs::system::SystemParam, prelude::*};
 
+use crate::beam::TractorBeam;
 use crate::health::Health;
 use crate::hold::{Hold, HoldConfig};
 use crate::input::{PreviousShipInput, ShipInput};
@@ -77,7 +78,8 @@ pub(crate) fn plugin(app: &mut App) {
                     .in_set(SimSet::Control)
                     .after(crate::item::use_items)
                     .after(crate::light::update_exposure),
-                drop_hopeless_tasks
+                (drop_hopeless_tasks, take_what_is_in_front)
+                    .chain()
                     .in_set(SimSet::Hazards)
                     .before(crate::tug::choose_loot),
                 stow_deliveries
@@ -180,20 +182,11 @@ impl LooseThings<'_, '_> {
         here: Vec2,
         is_free: impl Fn(Entity) -> bool,
     ) -> Option<(Entity, Vec2)> {
-        let (ship_position, hold) = self.ships.get(ship).ok()?;
         self.pickups
             .iter()
-            .filter(|(entity, _, state, position, thrown_out)| {
-                **state == PickupState::Loose
-                    && position.distance(ship_position.0) <= self.config.gather_range
-                    && thrown_out.is_none_or(|thrown| thrown.by != ship)
-                    && is_free(*entity)
-            })
-            .filter_map(|(entity, pickup, _, position, _)| {
-                let thing = pickup.thing();
-                let units = hold.room_for(thing, &self.hold_config).min(pickup.units());
-                let worth = sell_price(thing) * u64::from(units);
-                (units > 0).then_some((entity, position.0, worth))
+            .filter(|(entity, ..)| is_free(*entity))
+            .filter_map(|(entity, .., position, _)| {
+                Some((entity, position.0, self.worth(ship, entity)?))
             })
             .max_by(|a, b| {
                 a.2.cmp(&b.2).then_with(|| {
@@ -202,6 +195,57 @@ impl LooseThings<'_, '_> {
                 })
             })
             .map(|(entity, position, _)| (entity, position))
+    }
+
+    /// What of `pickup` fits in the hold of `ship` sells for; `None` if its drone is not to fetch
+    /// it.
+    fn worth(&self, ship: Entity, pickup: Entity) -> Option<u64> {
+        let (ship_position, hold) = self.ships.get(ship).ok()?;
+        let (_, pickup, state, position, thrown_out) = self.pickups.get(pickup).ok()?;
+        let is_fetchable = *state == PickupState::Loose
+            && position.distance(ship_position.0) <= self.config.gather_range
+            && thrown_out.is_none_or(|thrown| thrown.by != ship);
+        let thing = pickup.thing();
+        let units = hold.room_for(thing, &self.hold_config).min(pickup.units());
+        (is_fetchable && units > 0).then(|| sell_price(thing) * u64::from(units))
+    }
+}
+
+/// A collector drone that has come up to its loot, but finds another thing it may fetch in front
+/// of it, takes that one instead: in a heap, the best may lie behind all others.
+fn take_what_is_in_front(
+    tug_config: Res<TugConfig>,
+    things: LooseThings,
+    spatial: SpatialQuery,
+    holders: Query<&TractorBeam>,
+    mut tugs: Query<(Entity, &mut Tug, &Position), Without<Ship>>,
+) {
+    for (drone, mut tug, here) in &mut tugs {
+        let (TugKind::ShipCollector { .. }, TugTask::Fetching { loot, until_tick }) =
+            (tug.kind, tug.task)
+        else {
+            continue;
+        };
+        let Ok((.., position, _)) = things.pickups.get(loot) else {
+            continue;
+        };
+        let offset = position.0 - here.0;
+        let Some(ray) = Dir2::new(offset)
+            .ok()
+            .filter(|_| offset.length() <= tug_config.latch_range)
+        else {
+            continue;
+        };
+        let filter = SpatialQueryFilter::from_excluded_entities([drone]);
+        let in_front = spatial
+            .cast_ray(here.0, ray, offset.length(), true, &filter)
+            .map(|hit| hit.entity)
+            .filter(|&entity| entity != loot)
+            .filter(|&entity| things.worth(tug.home, entity).is_some())
+            .filter(|&entity| !holders.iter().any(|beam| beam.target() == Some(entity)));
+        if let Some(loot) = in_front {
+            tug.task = TugTask::Fetching { loot, until_tick };
+        }
     }
 }
 
@@ -239,13 +283,13 @@ fn drop_hopeless_tasks(
     }
 }
 
-/// What a collector drone has towed up to its ship goes into the hold, of a chunk of crystals as
+/// What a collector drone has towed up to its ship goes into the hold, of a chunk of a substance as
 /// many units as fit.
 fn stow_deliveries(
     role: Res<SimRole>,
     config: Res<ShipCollectorConfig>,
     hold_config: Res<HoldConfig>,
-    mut tugs: Query<(&mut Tug, &crate::beam::TractorBeam), Without<Ship>>,
+    mut tugs: Query<(&mut Tug, &TractorBeam), Without<Ship>>,
     mut ships: Query<(&Position, &ShipStats, &mut Hold), (With<Ship>, Without<ShipInactive>)>,
     mut pickups: Query<(&mut Pickup, &mut PickupState, &Position)>,
 ) {

@@ -64,7 +64,8 @@
 //! the turret that way meanwhile (a world direction, `0,1` up), so the beam can catch
 //! something beside the ship (e.g. `KYPER_DROP`'s canister, at `-1,0.2`).
 //! `KYPER_ITEMS=probe,probe,rocket` fills a quickstart's local holds with those items
-//! (`shield_charge`, `repair_kit`, `probe`, `drone_probe`, `prospector`, `rocket`, `mine`, `emp_rocket`,
+//! (`shield_charge`, `repair_kit`, `probe`, `drone_probe`, `prospector`, `collector_drone`,
+//! `rocket`, `mine`, `emp_rocket`,
 //! `emp_mine`, `flare`, `smoke`, `decoy`, `mining_rig`, `compressing_rig`, `canister_depot`,
 //! `synthesizer`, `warp_beacon`), the first of them ready to use
 //! (`KYPER_HOLD=item@1-1.05`), and `KYPER_WEAPON=cannon` fits that

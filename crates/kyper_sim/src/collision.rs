@@ -9,6 +9,7 @@ pub(crate) enum CollisionLayer {
     Other,
     Ship,
     Haul,
+    Pickup,
 }
 
 impl CollisionLayer {
@@ -25,12 +26,17 @@ impl CollisionLayer {
         )
     }
 
-    /// A ship's collector drone passes ships by: it flies close about its own, which would ram it
-    /// at every turn.
+    pub fn pickup() -> CollisionLayers {
+        CollisionLayers::new(CollisionLayer::Pickup, LayerMask::ALL)
+    }
+
+    /// A ship's collector drone passes ships by, as it flies close about its own, which would ram
+    /// it at every turn, and pickups, as it would shove a heap of them along instead of picking
+    /// one out.
     pub fn ship_collector() -> CollisionLayers {
         CollisionLayers::new(
             CollisionLayer::Other,
-            LayerMask::ALL & !LayerMask::from(CollisionLayer::Ship),
+            LayerMask::ALL & !LayerMask::from([CollisionLayer::Ship, CollisionLayer::Pickup]),
         )
     }
 

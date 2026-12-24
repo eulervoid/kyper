@@ -20332,12 +20332,12 @@ fn collector_of(app: &mut App, ship: Entity) -> Option<Entity> {
         .map(|(entity, _)| entity)
 }
 
-/// Fills the hold with common crystals but for `units` of them.
-fn leave_room_for_crystals(app: &mut App, ship: Entity, units: u32) {
+/// Fills the hold with Brack but for `units` of them.
+fn leave_room_for_substances(app: &mut App, ship: Entity, units: u32) {
     let config = app.world().resource::<HoldConfig>().clone();
     let mut hold = app.world_mut().get_mut::<Hold>(ship).unwrap();
-    let room = hold.room_for_crystals(&config);
-    hold.add_crystals(common(room - units), &config);
+    let room = hold.room_for_substances(&config);
+    hold.add_substances(brack(room - units), &config);
 }
 
 /// It brings the most valuable thing first, then the rest, without a press, and leaves alone
@@ -20366,6 +20366,36 @@ fn a_collector_drone_brings_loose_things_the_best_first() {
     assert!(!gone(&app, far) && !gone(&app, canister));
 }
 
+/// Out of a heap, where the best things lie behind others, it brings one after the other.
+#[test]
+fn a_collector_drone_clears_a_heap() {
+    let (mut app, _, drone) = collector_scene();
+    for index in 0..16 {
+        let spot = Vec2::new((index % 4) as f32, (index / 4) as f32) * 0.7;
+        let middle = index == 5;
+        let pickup = match middle {
+            true => Pickup::Valuable(Valuable::Relic),
+            false => Pickup::Material(MaterialKind::Electronics),
+        };
+        spawn_test_pickup(&mut app, Vec2::new(7.0, 7.0) + spot, pickup);
+    }
+    run_until(&mut app, 64 * 85, |app| pickups(app).is_empty());
+    let left = pickups(&mut app);
+    assert!(left.is_empty(), "{:?}, {left:?} left", task(&app, drone));
+}
+
+/// The ship itself may hide a thing close behind it from the drone.
+#[test]
+fn a_collector_drone_gets_at_what_lies_against_its_ship() {
+    let (mut app, ship, drone) = collector_scene();
+    let relic = Pickup::Valuable(Valuable::Relic);
+    spawn_test_pickup(&mut app, Vec2::new(0.6, -3.0), relic);
+    run_until(&mut app, 64 * 10, |app| pickups(app).is_empty());
+    assert!(pickups(&mut app).is_empty(), "{:?}", task(&app, drone));
+    let hold = app.world().get::<Hold>(ship).unwrap();
+    assert_eq!(hold.valuables(), [Valuable::Relic]);
+}
+
 /// What its ship threw out stays out, and what doesn't fit is left until there is room.
 #[test]
 fn a_collector_drone_leaves_what_was_thrown_out_or_does_not_fit() {
@@ -20387,7 +20417,7 @@ fn a_collector_drone_leaves_what_was_thrown_out_or_does_not_fit() {
     assert_eq!(pickups(&mut app), [Pickup::Item(ItemKind::Rocket)]);
     assert_eq!(task(&app, drone), TugTask::Waiting);
 
-    leave_room_for_crystals(&mut app, ship, 0);
+    leave_room_for_substances(&mut app, ship, 0);
     let relic = Pickup::Valuable(Valuable::Relic);
     let relic = spawn_test_pickup(&mut app, Vec2::new(12.0, 0.0), relic);
     run_ticks(&mut app, 64 * 2);
@@ -20395,7 +20425,7 @@ fn a_collector_drone_leaves_what_was_thrown_out_or_does_not_fit() {
     app.world_mut()
         .get_mut::<Hold>(ship)
         .unwrap()
-        .set_crystals(Crystals::NONE);
+        .set_substances(Substances::NONE);
     run_until(&mut app, 64 * 15, |app| {
         app.world().get_entity(relic).is_err()
     });
@@ -20403,20 +20433,20 @@ fn a_collector_drone_leaves_what_was_thrown_out_or_does_not_fit() {
     assert_eq!(hold.valuables(), [Valuable::Relic]);
 }
 
-/// Of a chunk of crystals it stows what fits, and the rest stays loose.
+/// Of a chunk of a substance it stows what fits, and the rest stays loose.
 #[test]
-fn a_collector_drone_stows_as_many_crystals_as_fit() {
+fn a_collector_drone_stows_as_many_units_as_fit() {
     let (mut app, ship, _) = collector_scene();
-    leave_room_for_crystals(&mut app, ship, 2);
-    let units_before = app.world().get::<Hold>(ship).unwrap().crystals().units();
-    let kind = CrystalKind::Rare;
-    let chunk = Pickup::Crystals { kind, units: 5 };
+    leave_room_for_substances(&mut app, ship, 2);
+    let units_before = app.world().get::<Hold>(ship).unwrap().substances().units();
+    let kind = SubstanceKind::Halcene;
+    let chunk = Pickup::Substances { kind, units: 5 };
     spawn_test_pickup(&mut app, Vec2::new(12.0, 0.0), chunk);
-    let left = [Pickup::Crystals { kind, units: 3 }];
+    let left = [Pickup::Substances { kind, units: 3 }];
     run_until(&mut app, 64 * 15, |app| pickups(app) == left);
     assert_eq!(pickups(&mut app), left);
     let hold = app.world().get::<Hold>(ship).unwrap();
-    assert_eq!(hold.crystals().units(), units_before + 2);
+    assert_eq!(hold.substances().units(), units_before + 2);
 }
 
 /// It keeps up with a ship at speed, round a rock, and still delivers.

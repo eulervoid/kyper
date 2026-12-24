@@ -2,14 +2,11 @@
 // glowing where light reaches them and fading in sight shadow (see `materials.rs`).
 import bevy_pbr::render::{
     forward_io::VertexOutput,
-    mesh_view_bindings::{lights, view},
-    mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
-    shadows::fetch_directional_shadow,
+    mesh_view_bindings::view,
 };
-import super::media::{drawn_over, media_lamp_light, media_grid_light, starlight_beside_lamps};
+import super::media::{drawn_over, media_lamp_light, media_grid_haze_starlight, media_grid_light, starlight_beside_lamps};
 import super::visibility::{view_index, drawn_clarity, glimpse_opacity, glimpsed};
 import super::slice_visibility::{in_sight, occlusion_looks, out_of_sight};
-import super::fog_shade::star_through_fog;
 
 struct GlowParams {
     unlit_color: vec4<f32>,
@@ -102,21 +99,6 @@ fn occluded_ground(view: u32, point: vec2<f32>, fog: f32, step_x: vec2<f32>, ste
     }
 }
 
-/// The share of the star's light that reaches `point`: Bevy's star shadow map (soft, PCSS),
-/// and the fog its ray crosses.
-fn star_reach(point: vec3<f32>, frag_coord: vec2<f32>) -> f32 {
-    if lights.n_directional_lights == 0u {
-        return 0.0;
-    }
-    let star = lights.directional_lights[0];
-    var reach = star_through_fog(point, star.direction_to_light);
-    if (star.flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
-        let view_z = (view.view_from_world * vec4(point, 1.0)).z;
-        reach *= fetch_directional_shadow(0u, vec4(point, 1.0), star.direction_to_light, view_z, frag_coord);
-    }
-    return reach;
-}
-
 /// How bright a speck is at `offset` from its centre (in its radii), a pixel being
 /// `pixel_radii` wide: a soft dot, as much dimmer as it is drawn wider than the speck is, so
 /// it gives off the same light at any resolution.
@@ -146,7 +128,8 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     let lamp_light = params.lamp_color.rgb * media_lamp_light(params.lamp_gain * lamps);
     var color = params.unlit_color.rgb + lamp_light;
     if any(params.star_color.rgb > vec3(0.0)) {
-        let starlight = params.star_color.rgb * star_reach(lit_point, mesh.position.xy);
+        let starlight = params.star_color.rgb
+            * media_grid_haze_starlight(media_grid, media_grid_sampler, view, lit_point.xy);
         color += starlight_beside_lamps(starlight, lamp_light);
     }
     @if(VERTEX_UVS_A)

@@ -27,9 +27,12 @@ pub(super) fn plugin(app: &mut App) {
 }
 
 /// Draws nothing but the motion vectors of the motes' mesh (`GlowMaterial::into_specks`),
-/// in the prepass: over open space, where a lamp lights them.
+/// in the prepass: over open space, where a lamp or the star lights them.
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
 pub struct MoteMotionMaterial {
+    /// What the motes add where the star reaches, as in their `GlowMaterial`.
+    #[uniform(0)]
+    star_color: LinearRgba,
     /// `SceneBuffers`: which view draws it.
     #[storage(120, read_only)]
     slice_lamps: Handle<ShaderBuffer>,
@@ -40,11 +43,16 @@ pub struct MoteMotionMaterial {
 }
 
 impl MoteMotionMaterial {
-    pub fn new(grid: &MediaGrid, scene_buffers: &SceneBuffers) -> Self {
+    pub fn new(grid: &MediaGrid, scene_buffers: &SceneBuffers, star_color: LinearRgba) -> Self {
         Self {
+            star_color,
             slice_lamps: scene_buffers.slice_lamps.clone(),
             media_grid: grid.light.clone(),
         }
+    }
+
+    pub fn set_star_color(&mut self, color: LinearRgba) {
+        self.star_color = color;
     }
 }
 

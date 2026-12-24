@@ -4,9 +4,9 @@
 //! weight below, or
 //! `NO ROOM` and dimmed when the hold can't take it (PLAN §3.4). Item, weapon and module
 //! pickups get one, and canisters (their units); loose crystals don't, there are too many.
-//! The one the take button would take (PLAN §6.9) says so after its weight:
-//! `[LB] TAKE`, with the view's player's own button; [`super::take_marks`] marks it in the
-//! world. The one on the beam names the attach button, which takes it too: `[A] TAKE`.
+//! Only the pickup on the ship's beam can be taken (PLAN §6.9): it names the button that does,
+//! `[A] TAKE`, and any other one that of the beam while that is free, `[LT] BEAM`, as the view's
+//! player has them.
 //!
 //! The rocks with crystals that the ship's prospectors found (PLAN §3.4) get one too, wherever
 //! they are in view, but not the one the ship is clamped to.
@@ -17,8 +17,8 @@
 //! distance, and only the nearest few show. The thing on the ship's own tractor beam counts
 //! as at the ship, so it has its callout at full strength wherever it is: the beam reaches
 //! much further than callouts do, and shows this way what it caught. One that would lie
-//! under the open inventory overlay fades out: the overlay is see-through, and lists what is
-//! in reach itself.
+//! under the open inventory overlay fades out: the overlay is see-through, and lists what
+//! the beam holds itself.
 //!
 //! The label goes to the side of the thing away from the ship, so it never covers it;
 //! labels on the same side stack outwards from the ship instead of overlapping, their
@@ -144,21 +144,30 @@ struct Callout {
 /// The parts of a [`Callout`], placed and coloured by [`update_callouts`].
 #[derive(Component)]
 struct CalloutPart;
-/// What the callout on a pickup says, `None` for crystals (they get none). `take` is the
-/// button that would take it, if one would.
+
+/// The press that gets a player nearer to having a pickup in the hold, with its button.
+enum NextPress {
+    Beam(ButtonCap),
+    Take(ButtonCap),
+}
+
+/// What the callout on a pickup says, `None` for crystals (they get none).
 fn describe_pickup(
     pickup: &Pickup,
     hold: &Hold,
     config: &HoldConfig,
-    take: Option<ButtonCap>,
+    next_press: Option<NextPress>,
 ) -> Option<Description> {
     let thing = pickup.thing()?;
     let name = ui::thing_name(thing);
     let weight = units::mass(kilograms(config.grams(thing)));
-    let (detail, room) = if let Some(button) = take {
-        (prompt![weight, "  ", button, " TAKE"], Room::Fits)
-    } else if pickup.fits(hold, config) {
-        (prompt![weight], Room::Fits)
+    let (detail, room) = if pickup.fits(hold, config) {
+        let detail = match next_press {
+            Some(NextPress::Take(button)) => prompt![weight, "  ", button, " TAKE"],
+            Some(NextPress::Beam(button)) => prompt![weight, "  ", button, " BEAM"],
+            None => prompt![weight],
+        };
+        (detail, Room::Fits)
     } else {
         (prompt![weight, "  NO ROOM"], Room::NoRoom)
     };
@@ -315,13 +324,7 @@ struct Placed {
     rows: [Entity; 2],
 }
 
-/// A pickup that a press of a button takes, and the button's label.
-struct TakeOffer {
-    pickup: Entity,
-    button: ButtonCap,
-}
-
-/// What it takes to say which pickups a view's player can take, and with which button.
+/// What it takes to say which button of a view's player gets a pickup.
 #[derive(SystemParam)]
 struct TakePrompt<'w, 's> {
     hold_config: Res<'w, HoldConfig>,
@@ -340,48 +343,31 @@ struct TakePrompt<'w, 's> {
 }
 
 impl TakePrompt<'_, '_> {
-    /// The pickups the buttons of `ship`'s player would take: the attach button's first, which
-    /// is the one to name if both take the same. None for a ship no local player flies.
-    fn offers(
+    /// What the player of `ship` presses next to get `pickup`: the attach button if the beam holds
+    /// it, or the beam's if it is free to catch it. `None` for a ship no local player flies, or
+    /// while the open overlay has the button.
+    fn next_press(
         &self,
         ship: Entity,
-        position: Vec2,
         beam: &TractorBeam,
         hold: &Hold,
-        clamp: &Clamp,
-    ) -> [Option<TakeOffer>; 2] {
-        let Some((&device, bindings, _, overlay)) = self
+        pickup: Entity,
+    ) -> Option<NextPress> {
+        let (&device, bindings, _, overlay) = self
             .controllers
             .iter()
-            .find(|(_, _, controlled, _)| controlled.0 == ship)
-        else {
-            return [None, None];
+            .find(|(_, _, controlled, _)| controlled.0 == ship)?;
+        let button = |action| {
+            let works = !(overlay.is_open() && bindings.overlay_takes(action));
+            works.then(|| self.caps.action(device, action))
         };
-        // The open overlay has the attach button to itself, and the take button if it is one of
-        // the overlay's.
-        let works = |action| !(overlay.is_open() && bindings.overlay_takes(action));
-        let take_button = bindings.take_button();
-        let by_attach = works(ShipAction::Attach)
-            .then(|| {
-                self.inventory
-                    .attach_offer(take_button, position, beam, hold, clamp)
-            })
-            .flatten()
-            .map(|pickup| TakeOffer {
-                pickup,
-                button: self.caps.action(device, ShipAction::Attach),
-            });
-        let by_take = works(ShipAction::Take)
-            .then(|| {
-                self.inventory
-                    .take_offer(take_button, position, beam, hold, clamp)
-            })
-            .flatten()
-            .map(|pickup| TakeOffer {
-                pickup,
-                button: self.caps.action(device, ShipAction::Take),
-            });
-        [by_attach, by_take]
+        match beam.target() {
+            None => button(ShipAction::Beam).map(NextPress::Beam),
+            Some(_) if self.inventory.take_offer(beam, hold) == Some(pickup) => {
+                button(ShipAction::Attach).map(NextPress::Take)
+            }
+            Some(_) => None,
+        }
     }
 }
 
@@ -454,18 +440,13 @@ fn update_callouts(
             continue;
         };
 
-        let offers = take_prompt.offers(view.ship, ship, beam, hold, clamp);
         let describe = |entity: Entity| {
-            let take = offers
-                .iter()
-                .flatten()
-                .find(|offer| offer.pickup == entity)
-                .map(|offer| offer.button);
             pickups
                 .get(entity)
                 .ok()
                 .and_then(|(_, pickup, ..)| {
-                    describe_pickup(pickup, hold, &take_prompt.hold_config, take)
+                    let next_press = take_prompt.next_press(view.ship, beam, hold, entity);
+                    describe_pickup(pickup, hold, &take_prompt.hold_config, next_press)
                 })
                 .or_else(|| {
                     let (_, canister, _) = canisters.get(entity).ok()?;
@@ -991,10 +972,10 @@ mod tests {
         assert_eq!(callouts(&mut app), 0);
     }
 
-    /// On a gamepad the pickup on the beam names confirm, the nearest other one the left
-    /// bumper; while the overlay has confirm, the bumper is named for the one it takes.
+    /// A pickup near the ship names the beam's button while the beam is free, the one on the beam
+    /// confirm, which is the overlay's while that is open.
     #[test]
-    fn a_callout_names_the_button_that_takes_its_pickup() {
+    fn a_callout_names_the_button_that_gets_its_pickup() {
         let (mut app, ship) = app_with_view();
         let gamepad = app.world_mut().spawn_empty().id();
         let controller = app
@@ -1007,21 +988,22 @@ mod tests {
             ))
             .id();
         let towed = spawn_pickup(&mut app, Pickup::Item(ItemKind::Smoke), 3.0);
+        let near = spawn_pickup(&mut app, Pickup::Item(ItemKind::Flare), 2.0);
+        settle(&mut app);
+        for pickup in [towed, near] {
+            assert!(detail(&mut app, pickup).ends_with("[LT] BEAM"));
+        }
+
         hold_on_beam(&mut app, ship, towed, BeamPull::Rope { length: 5.0 });
         settle(&mut app);
         assert!(detail(&mut app, towed).ends_with("[A] TAKE"));
-
-        let near = spawn_pickup(&mut app, Pickup::Item(ItemKind::Flare), 2.0);
-        settle(&mut app);
-        assert!(detail(&mut app, towed).ends_with("[A] TAKE"));
-        assert!(detail(&mut app, near).ends_with("[LB] TAKE"));
+        assert!(detail(&mut app, near).ends_with("KG"));
 
         app.world_mut()
             .entity_mut(controller)
             .insert(InventoryOverlay::open_on_derelict(&Listing::default()));
-        app.world_mut().despawn(near);
         settle(&mut app);
-        assert!(detail(&mut app, towed).ends_with("[LB] TAKE"));
+        assert!(detail(&mut app, towed).ends_with("KG"));
 
         app.world_mut()
             .entity_mut(controller)
@@ -1030,7 +1012,9 @@ mod tests {
             .entity_mut(ship)
             .insert(Hold::with_capacity(0));
         settle(&mut app);
-        assert!(detail(&mut app, towed).ends_with("NO ROOM"));
+        for pickup in [towed, near] {
+            assert!(detail(&mut app, pickup).ends_with("NO ROOM"));
+        }
     }
 
     /// How strongly the callout on `target` shows, if it has one.

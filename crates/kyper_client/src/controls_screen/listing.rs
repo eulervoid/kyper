@@ -213,11 +213,9 @@ fn group(action: ShipAction) -> ControlGroup {
         | ShipAction::Brake
         | ShipAction::ToggleLights => ControlGroup::Fly,
         ShipAction::Fire | ShipAction::ItemButton | ShipAction::SwapWeapon => ControlGroup::Fight,
-        ShipAction::Beam
-        | ShipAction::ReelIn
-        | ShipAction::ReelOut
-        | ShipAction::Attach
-        | ShipAction::Take => ControlGroup::Collect,
+        ShipAction::Beam | ShipAction::ReelIn | ShipAction::ReelOut | ShipAction::Attach => {
+            ControlGroup::Collect
+        }
         ShipAction::Beacon => ControlGroup::Leave,
         ShipAction::ToggleInventory
         | ShipAction::InventoryUp
@@ -242,11 +240,10 @@ pub fn name(action: ShipAction) -> &'static str {
         ShipAction::ReelIn => "REEL IN",
         ShipAction::ReelOut => "REEL OUT",
         ShipAction::Brake => "BRAKE",
-        ShipAction::Attach => "DOCK / DRILL / LET GO",
+        ShipAction::Attach => "TAKE / DOCK / DRILL / LET GO",
         ShipAction::Beacon => "CALL EVAC (HOLD)",
         ShipAction::ItemButton => "USE ITEM (TAP) / ITEM MENU (HOLD)",
         ShipAction::SwapWeapon => "SWAP WEAPON",
-        ShipAction::Take => "TAKE",
         ShipAction::ToggleLights => "LIGHTS",
         ShipAction::ToggleInventory => "OPEN / CLOSE INVENTORY",
         ShipAction::InventoryUp => "MOVE UP",
@@ -263,7 +260,7 @@ fn name_in_flight(action: ShipAction) -> Option<&'static str> {
         ShipAction::ItemButton => "USE ITEM",
         ShipAction::Beam => "TRACTOR BEAM",
         ShipAction::HoldHeading => "HOLD HEADING",
-        ShipAction::Attach => "DOCK / DRILL",
+        ShipAction::Attach => "TAKE / DRILL",
         ShipAction::Beacon => "CALL EVAC",
         ShipAction::ToggleInventory => "INVENTORY",
         ShipAction::ThrustUp
@@ -277,7 +274,6 @@ fn name_in_flight(action: ShipAction) -> Option<&'static str> {
         | ShipAction::ReelOut
         | ShipAction::Brake
         | ShipAction::SwapWeapon
-        | ShipAction::Take
         | ShipAction::ToggleLights => name(action),
         ShipAction::InventoryUp
         | ShipAction::InventoryLeft

@@ -28,7 +28,6 @@ mod plane_labels;
 mod scan_readout;
 mod ship_plan;
 mod synthesizer_readout;
-mod take_marks;
 
 use avian2d::prelude::{Position, SpatialQueryFilter};
 use bevy::ecs::entity::EntityHashMap;
@@ -38,7 +37,7 @@ use kyper_net::contacts::{KnownContacts, ServerContact};
 use kyper_sim::{TICK_HZ, arena::ArenaConfig, extraction_zone::zone_at, prelude::*};
 
 use crate::GameState;
-use crate::bindings::{ShipAction, ShipBindings};
+use crate::bindings::ShipAction;
 use crate::button_labels::ButtonCaps;
 use crate::camera::{PlayerView, ViewUi};
 use crate::icons::{EvacIcon, Icon, IconNode, SignalIcon};
@@ -116,7 +115,6 @@ pub fn plugin(app: &mut App) {
         scan_readout::plugin,
         synthesizer_readout::plugin,
         ship_plan::plugin,
-        take_marks::plugin,
     ))
     .add_message::<HudNotice>()
     .add_systems(
@@ -1305,7 +1303,7 @@ fn update_hud(
     )>,
     observers: Query<&Sight, Without<ShipInactive>>,
     transports: Query<(Entity, &Transport, Option<&Shield>)>,
-    (inventory, controllers): (InventoryWorld, Query<(&ShipBindings, &ControlledShip)>),
+    inventory: InventoryWorld,
     zones: Query<&ExtractionZone>,
     mut fields: Query<(&HudField, &mut Text, &mut TextColor, &ViewUi)>,
     mut state_icons: Query<(
@@ -1519,14 +1517,7 @@ fn update_hud(
             None => (EvacIcon::ring(0.0), String::new(), colors::HUD_TEXT),
         };
         let beacon_ready = own_transport.is_none() && charge.held_ticks == 0 && in_zone;
-        let attach_takes = controllers
-            .iter()
-            .find(|(_, controlled)| controlled.0 == local)
-            .is_some_and(|(bindings, _)| {
-                inventory
-                    .attach_offer(bindings.take_button(), position.0, beam, hold, clamp)
-                    .is_some()
-            });
+        let attach_takes = inventory.take_offer(beam, hold).is_some();
         let crystals = hold.crystals().units();
         let room = hold.room_for_crystals(&hold_config);
         Some(HudState {

@@ -129,8 +129,8 @@ impl Steering {
 /// held.
 #[derive(Reflect, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InventoryAction {
-    /// Take a loose item, weapon or module pickup within reach (or the one the beam holds)
-    /// into the hold, if it fits.
+    /// Take the loose item, weapon or module pickup that the ship's beam holds into the hold, if
+    /// it fits.
     Take(Entity),
     /// Take `part` of what the open hatch `spot` of the derelict the beam holds keeps, as much
     /// as fits.

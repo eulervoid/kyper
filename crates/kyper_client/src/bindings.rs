@@ -59,7 +59,6 @@ pub enum ShipAction {
     Beacon,
     ItemButton,
     SwapWeapon,
-    Take,
     ToggleLights,
     ToggleInventory,
     /// Move the overlay's focus.
@@ -83,7 +82,7 @@ enum Situation {
 
 impl ShipAction {
     /// In the order they are declared in, so an action's place is its number.
-    pub const ALL: [ShipAction; 24] = [
+    pub const ALL: [ShipAction; 23] = [
         ShipAction::ThrustUp,
         ShipAction::ThrustLeft,
         ShipAction::ThrustDown,
@@ -100,7 +99,6 @@ impl ShipAction {
         ShipAction::Beacon,
         ShipAction::ItemButton,
         ShipAction::SwapWeapon,
-        ShipAction::Take,
         ShipAction::ToggleLights,
         ShipAction::ToggleInventory,
         ShipAction::InventoryUp,
@@ -130,7 +128,6 @@ impl ShipAction {
             ShipAction::Brake => (Key(KeyCode::Space), at(GamepadButton::LeftThumb)),
             // On the keyboard E is for all that a ship does with what is in front of it.
             ShipAction::Attach => (Key(KeyCode::KeyE), Some(PadButton::Confirm)),
-            ShipAction::Take => (Key(KeyCode::KeyE), at(GamepadButton::LeftTrigger)),
             ShipAction::Beacon => (Key(KeyCode::KeyX), at(GamepadButton::West)),
             ShipAction::ItemButton => (Key(KeyCode::KeyR), at(GamepadButton::RightTrigger)),
             ShipAction::SwapWeapon => (Key(KeyCode::Tab), at(GamepadButton::North)),
@@ -162,7 +159,6 @@ impl ShipAction {
             | ShipAction::Beam
             | ShipAction::Brake
             | ShipAction::ItemButton
-            | ShipAction::Take
             | ShipAction::ToggleLights
             | ShipAction::ToggleInventory => Situation::Always,
             ShipAction::InventoryUp
@@ -189,13 +185,6 @@ impl ShipAction {
                 | ShipAction::StrafeRight
         )
     }
-}
-
-/// Taking and attaching may share a button, which then does the first of them that applies
-/// (`InventoryWorld::take_button_takes`).
-fn may_share(one: ShipAction, other: ShipAction) -> bool {
-    use ShipAction::{Attach, Take};
-    matches!((one, other), (Attach, Take) | (Take, Attach))
 }
 
 /// A key or button an action is bound to.
@@ -245,18 +234,11 @@ pub enum AssignError {
     Reserved,
 }
 
-/// Whether one button both takes and attaches.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TakeButton {
-    SharedWithAttach,
-    Own,
-}
-
 /// The input of every action on one kind of device. On a player's controller, those its actions
 /// are bound to.
 ///
-/// No input does two things at once: two actions of the ship never have the same one (but see
-/// [`may_share`]), nor two of the overlay. An action of the ship may have one that the overlay
+/// No input does two things at once: two actions of the ship never have the same one, nor two of
+/// the overlay. An action of the ship may have one that the overlay
 /// has too: the overlay takes it while it is open ([`Self::overlay_takes`]).
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShipBindings {
@@ -321,8 +303,7 @@ impl ShipBindings {
             && self.input(one).is_some()
             && self.input(one) == self.input(other)
             && match (one.is_overlays(), other.is_overlays()) {
-                (true, true) => true,
-                (false, false) => !may_share(one, other),
+                (true, true) | (false, false) => true,
                 (false, true) => self.never_pauses(one),
                 (true, false) => self.never_pauses(other),
             }
@@ -375,14 +356,6 @@ impl ShipBindings {
         self.input(action).map_or(Binding::None, Binding::from)
     }
 
-    pub fn take_button(&self) -> TakeButton {
-        if self.input(ShipAction::Take) == self.input(ShipAction::Attach) {
-            TakeButton::SharedWithAttach
-        } else {
-            TakeButton::Own
-        }
-    }
-
     /// Confirm and cancel in the overlay, which are fixed.
     fn is_overlays_own(&self, input: BoundInput) -> bool {
         match self.set {
@@ -428,9 +401,8 @@ impl ShipBindings {
     }
 
     /// Gives the action the input. An action that has it in the same situation gets the old
-    /// one, and so on until no input does two things at once: with E on both taking and
-    /// attaching, giving one of them Q puts reeling in on E and so the other on Q too. Returns
-    /// the actions that changed along.
+    /// one, and so on until no input does two things at once. Returns the actions that changed
+    /// along.
     fn assign(
         &mut self,
         action: ShipAction,
@@ -471,8 +443,7 @@ impl ShipBindings {
     /// already pauses while the overlay is open loses nothing by it.
     fn displaces(&self, mover: ShipAction, resident: ShipAction) -> bool {
         match (mover.is_overlays(), resident.is_overlays()) {
-            (true, true) => true,
-            (false, false) => !may_share(mover, resident),
+            (true, true) | (false, false) => true,
             (false, true) => !self.overlay_takes(mover),
             (true, false) => !self.overlay_takes(resident),
         }
@@ -934,23 +905,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn taking_and_attaching_may_share_and_part() {
-        let mut bindings = ShipBindings::defaults(KEYBOARD);
-        assert_eq!(bindings.take_button(), TakeButton::SharedWithAttach);
-        assert_eq!(bindings.assign(Take, Key(KeyCode::KeyT)), Ok(vec![]));
-        assert_eq!(bindings.take_button(), TakeButton::Own);
-        assert_eq!(bindings.assign(Take, Key(KeyCode::KeyE)), Ok(vec![]));
-        assert_eq!(bindings, ShipBindings::defaults(KEYBOARD));
-        // Reeling in can't share E with the one that stays, so that goes along.
-        assert_eq!(
-            bindings.assign(Attach, Key(KeyCode::KeyQ)),
-            Ok(vec![ReelIn, Take])
-        );
-        assert_eq!(bindings.input(ReelIn), Some(Key(KeyCode::KeyE)));
-        assert_eq!(bindings.input(Take), Some(Key(KeyCode::KeyQ)));
-    }
-
     /// Confirm and cancel can be given to the ship; the overlay has them while it is open.
     #[test]
     fn the_overlay_takes_confirm_and_cancel() {
@@ -1089,6 +1043,24 @@ mod tests {
         let bindings = SavedControls::from_file(file, Storage::Nowhere).bindings(KEYBOARD);
         let changes: Vec<_> = bindings.changes().collect();
         assert_eq!(changes, [(Brake, Key(KeyCode::KeyB))]);
+    }
+
+    /// Taking had a button of its own once. A file that changed it still loads, with the rest of
+    /// its changes, and what it was on is free.
+    #[test]
+    fn a_saved_binding_of_the_former_take_action_is_skipped() {
+        let file: ControlsFile = ron::from_str(
+            r#"(
+                keyboard_mouse: { "Take": "Key(KeyQ)", "ReelIn": "Key(KeyT)" },
+                gamepads: { "Xbox": { "Take": "Pad(North)", "SwapWeapon": "Pad(LeftTrigger)" } },
+            )"#,
+        )
+        .unwrap();
+        let controls = SavedControls::from_file(file, Storage::Nowhere);
+        let changes = |set| controls.bindings(set).changes().collect::<Vec<_>>();
+        assert_eq!(changes(KEYBOARD), [(ReelIn, Key(KeyCode::KeyT))]);
+        let swap_weapon = (SwapWeapon, Pad(GamepadButton::LeftTrigger));
+        assert_eq!(changes(XBOX), [swap_weapon]);
     }
 
     /// A run of the game with its controls in `path`, and a controller that connects.

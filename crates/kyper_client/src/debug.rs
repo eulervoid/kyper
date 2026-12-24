@@ -102,8 +102,9 @@
 //! `KYPER_GUARD_SCOUT=<dx>,<dy>[,<secs>]` puts a Guard scout that far (m) from the first
 //! local ship, once, `secs` (default 0) into the match, to look at its signal (local
 //! matches only; with `KYPER_SCREENSHOT_SECS` a little later, as the signal lasts 1.5 s).
-//! `KYPER_GUARD_SQUAD_AT=<x>,<y>[,<secs>]` warps a patrol of three in there, once, `secs`
-//! (default 0) into the match, to look at the warp (local matches only).
+//! `KYPER_GUARD_SQUAD_AT=<x>,<y>[,<secs>]` warps a squad of three in there, once, `secs`
+//! (default 0) into the match, to look at the warp (local matches only): a patrol, or one of the
+//! stage that `KYPER_GUARD_ALERT` holds, whose ships may carry data cores.
 //! `KYPER_BREAKUPS=grappler,scavenger` keeps breaking up one of each of those in front of the
 //! first local ship, a row for each: the next one along every 0.15 s, so one screenshot shows a
 //! burst at every age (`nest`, `canister`, `mining_rig`, `probe`, `decoy`, `guard_probe`,
@@ -1432,6 +1433,10 @@ fn warp_in_squad_once(
         return;
     }
     *spawned = true;
+    let stage = running
+        .guard_alert(&config, tick.0)
+        .and_then(|alert| alert.stage(&config))
+        .unwrap_or(&config.patrol);
     let inward = -arena.nearest_edge(place).outward;
     let slots =
         [0.0, -1.0, 1.0].map(|side| place + inward.perp() * side * config.formation_spacing);
@@ -1439,7 +1444,7 @@ fn warp_in_squad_once(
         &mut commands,
         &mut rng,
         &config,
-        &config.patrol,
+        stage,
         &ship_config,
         &slots,
         inward,

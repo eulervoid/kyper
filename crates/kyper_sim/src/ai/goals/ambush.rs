@@ -45,11 +45,15 @@ pub(super) fn ambush(situation: &Situation, world: &GoalWorld, spare_secs: f32) 
                 (false, true) => config.rich_prey_range * situation.leanings.ambush_range,
                 (false, false) => config.ambush_range * situation.leanings.ambush_range,
             };
-            // Guards come in squads and carry nothing.
-            if guard.is_some() || distance > range || distance <= strike_range {
+            // Guards come in squads, so only for a data core, and only with odds to spare.
+            if (guard.is_some() && !rich) || distance > range || distance <= strike_range {
                 return None;
             }
-            let margin = if near { 1.0 } else { config.ambush_margin };
+            let margin = if near && guard.is_none() {
+                1.0
+            } else {
+                config.ambush_margin
+            };
             // Farther off, there is time to go quiet and vanish first.
             let exposed = near && situation.exposed;
             if world.hiding.could_see(position.0, here, exposed)
@@ -97,7 +101,8 @@ fn strike_range(situation: &Situation, world: &GoalWorld) -> f32 {
 }
 
 /// Whether beating the ship at `position` promises more than its gear, by what anyone sees: it
-/// is drilling, its transport is there, or it carries enough that the pilot would get.
+/// is drilling, its transport is there, or it carries enough that the pilot would get
+/// (of a Guard, a data core).
 fn is_rich(situation: &Situation, prey: Entity, position: Vec2, world: &GoalWorld) -> bool {
     /// This close (m) to its transport it is loading it, or about to.
     const BY_TRANSPORT: f32 = 40.0;

@@ -319,14 +319,14 @@ pub(super) struct Spoils {
 /// ship: how far its cargo pods are filled (taken for common crystals; a ship without pods
 /// doesn't show it), the gun on its turret and the canisters on its mounts, which come off
 /// either way. Its modules are of no use to a pilot, but each has a hatch of the derelict to
-/// open.
+/// open. A Guard shows only whether it has a data core aboard, by its light, and leaves no gun.
 pub(super) fn spoils(
     situation: &Situation,
     world: &GoalWorld,
     rival: Entity,
     end: ShipEnd,
 ) -> Option<Spoils> {
-    let (fitting, weapons, hold, mounts) = world.ship_loads.get(rival).ok()?;
+    let (fitting, weapons, hold, mounts, is_guard) = world.ship_loads.get(rival).ok()?;
     let modules = fitting.spine().modules();
     // The fill strips on the pods show no more than this of the hold.
     let shown_fill = if modules.contains(&Module::CargoPod) {
@@ -342,12 +342,27 @@ pub(super) fn spoils(
             world.config.spill_secs,
         ),
         ShipEnd::Derelict => {
-            // One for each module, one for the weapon and one for the crystals.
-            let hatches = modules.len() as u32 + 2;
+            let hatches = if is_guard {
+                // The crystals, the scrap and the data core.
+                3
+            } else {
+                // One for each module, one for the weapon and one for the crystals.
+                modules.len() as u32 + 2
+            };
             let ticks = hatches * world.salvage_config.ship_ticks;
             (1.0, ticks as f32 / TICK_HZ as f32)
         }
     };
+    if is_guard {
+        let cores = hold.valuables().iter();
+        let cores: f32 = cores
+            .map(|&core| situation.sense.gain_of(Thing::Valuable(core)))
+            .sum();
+        return Some(Spoils {
+            credits: cores * share_left,
+            secs,
+        });
+    }
     let crystals = situation.sense.gain_from(Loot::Crystals {
         kind: CrystalKind::Common,
         units: (units * share_left) as u32,

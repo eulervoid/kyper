@@ -5,6 +5,8 @@
 //!   ([`GUARD_ACCENT`]) along its spine. The accent shows the ship's part in its squad: dim
 //!   in formation, steady in a fight, and the flanker's blinks bright as it breaks off
 //!   (`audio` plays a signal with it), so a player sees "one is going round".
+//! - **Data cores:** one aboard glows through a slit on either flank of the GuardShip, in the
+//!   colour of its class, small enough that only who looks closely knows which ship to hunt.
 //! - **GuardProbes:** a squat dark hexagonal buoy with three vanes, an accent ring and a
 //!   cold white light, in the same style. Each scan sends a ring out to where it reaches,
 //!   and a faint ring marks that reach for as long as the view sees the probe. When it
@@ -52,6 +54,11 @@ const ACCENT_ENGAGED: f32 = 3.0;
 const ACCENT_FLANKER: [f32; 2] = [2.0, 14.0];
 const FLANKER_BLINK_HZ: f32 = 3.0;
 const RUNNING_LIGHT_BRIGHTNESS: f32 = 6.0;
+/// The slits a data core aboard glows through: how brightly, their size (m), and where the
+/// right one sits (m) from the middle of the footprint.
+const CORE_LIGHT_BRIGHTNESS: f32 = 3.0;
+const CORE_LIGHT_SIZE: Vec3 = Vec3::new(0.07, 0.42, 0.04);
+const CORE_LIGHT_PLACE: Vec3 = Vec3::new(0.2, -0.76, 0.2);
 
 /// A GuardProbe's accent: dim while it only scans, bright for a moment when it finds a
 /// ship.
@@ -90,7 +97,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (
-                show_guard_roles,
+                (show_guard_roles, show_data_cores),
                 (turn_scouts, show_scout_signals),
                 notice_scout_signals,
                 show_alert,
@@ -114,6 +121,11 @@ pub struct GuardModelAssets {
     hull: Handle<SceneMaterial>,
     running_light: Handle<SceneMaterial>,
     accent: Handle<SceneMaterial>,
+    core_light: Handle<Mesh>,
+    /// The light of a data core of each class.
+    rare_core: Handle<SceneMaterial>,
+    exotic_core: Handle<SceneMaterial>,
+    legendary_core: Handle<SceneMaterial>,
 }
 
 /// `tools/cad/kyper_cad/hazards.py`'s `guard_ship`, uploaded.
@@ -135,6 +147,7 @@ impl FromWorld for GuardModelAssets {
             accent: model.team_paint.map(|mesh| meshes.add(mesh)),
             running_lights: model.glow.map(|mesh| meshes.add(mesh)),
         });
+        let core_light = meshes.add(Cuboid::from_size(CORE_LIGHT_SIZE));
         let scene_buffers = world.resource::<SceneBuffers>().clone();
         let model_texture = world.resource::<ModelTexture>().clone();
         let mut materials = world.resource_mut::<Assets<SceneMaterial>>();
@@ -151,8 +164,18 @@ impl FromWorld for GuardModelAssets {
                 SightFog::Fogged,
             ))
         };
+        let mut core = |class: Rarity| {
+            let glow = colors::rarity(class).to_linear() * CORE_LIGHT_BRIGHTNESS;
+            lit(Finish::PAINT, Color::BLACK, glow)
+        };
+        let [rare_core, exotic_core, legendary_core] =
+            [Rarity::Rare, Rarity::Exotic, Rarity::Legendary].map(&mut core);
         Self {
             ship,
+            core_light,
+            rare_core,
+            exotic_core,
+            legendary_core,
             hull: lit(Finish::PAINT, Color::WHITE, LinearRgba::BLACK),
             running_light: lit(
                 Finish::PAINT,
@@ -252,6 +275,57 @@ fn show_guard_roles(
             && let Some(mut material) = materials.get_mut(&accent.0)
         {
             material.base.emissive = emissive;
+        }
+    }
+}
+
+/// One of the slits on a GuardShip that the data core aboard glows through.
+#[derive(Component)]
+struct CoreLight(Rarity);
+
+/// A GuardShip with a data core aboard shows it in the colour of its class, until it is
+/// destroyed and the core is out of its hold.
+fn show_data_cores(
+    guards: Query<(Entity, &Hold, &ShipStats, Option<&Children>), With<GuardShip>>,
+    lights: Query<&CoreLight>,
+    assets: Res<GuardModelAssets>,
+    mut commands: Commands,
+) {
+    for (guard, hold, stats, children) in &guards {
+        let aboard = hold.valuables().iter().find_map(|kind| match kind {
+            Valuable::DataCore(class) => Some(*class),
+            Valuable::Relic => None,
+        });
+        let shown = || {
+            let children = children.into_iter().flatten().copied();
+            children.filter_map(|child| Some((child, lights.get(child).ok()?.0)))
+        };
+        if shown().next().map(|(_, class)| class) == aboard {
+            continue;
+        }
+        for (light, _) in shown() {
+            commands.entity(light).despawn();
+        }
+        let Some(class) = aboard else {
+            continue;
+        };
+        let material = match class {
+            // There is none.
+            Rarity::Common => continue,
+            Rarity::Rare => &assets.rare_core,
+            Rarity::Exotic => &assets.exotic_core,
+            Rarity::Legendary => &assets.legendary_core,
+        };
+        let footprint = stats.bounds();
+        let scale = footprint.size() / GUARD_SHIP_SIZE;
+        for side in [-1.0, 1.0] {
+            let place = CORE_LIGHT_PLACE * Vec3::new(side * scale.x, scale.y, 1.0);
+            commands.entity(guard).with_child((
+                CoreLight(class),
+                Mesh3d(assets.core_light.clone()),
+                MeshMaterial3d(material.clone()),
+                Transform::from_translation(footprint.center().extend(0.0) + place),
+            ));
         }
     }
 }

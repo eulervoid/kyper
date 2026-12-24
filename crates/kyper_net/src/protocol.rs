@@ -873,16 +873,11 @@ mod tests {
         assert!(at.length() < 100.0, "the one nearby: {at}");
     }
 
-    /// A rival behind a rock, out of hearing, tows a canister that another rock hides. Both are
-    /// sent only while part of the beam between them is in view, and are never seen.
-    #[test]
-    fn a_hidden_ship_is_sent_while_its_beam_is_in_view() {
-        use crate::interest::{Interest, LINGER_TICKS};
-        use kyper_sim::asteroid::{AsteroidFieldConfig, asteroid_bundle};
-        use kyper_sim::canister::canister_bundle;
+    /// Despawns the match's rocks, hazards, wrecks and megastructure, so that nothing gets in
+    /// the way of the ship in the middle.
+    fn clear_arena(server: &mut App) {
         use kyper_sim::megastructure::MegastructureSegment;
 
-        let (mut server, mut client, ship) = joined_match();
         let world = server.world_mut();
         let field: Vec<Entity> = world
             .query_filtered::<Entity, (
@@ -899,6 +894,19 @@ mod tests {
         for entity in field {
             world.despawn(entity);
         }
+    }
+
+    /// A rival behind a rock, out of hearing, tows a canister that another rock hides. Both are
+    /// sent only while part of the beam between them is in view, and are never seen.
+    #[test]
+    fn a_hidden_ship_is_sent_while_its_beam_is_in_view() {
+        use crate::interest::{Interest, LINGER_TICKS};
+        use kyper_sim::asteroid::{AsteroidFieldConfig, asteroid_bundle};
+        use kyper_sim::canister::canister_bundle;
+
+        let (mut server, mut client, ship) = joined_match();
+        clear_arena(&mut server);
+        let world = server.world_mut();
         let rock_config = world.resource::<AsteroidFieldConfig>().clone();
         for (at, radius) in [(Vec2::new(25.0, 0.0), 8.0), (Vec2::new(25.0, 21.0), 5.0)] {
             let shape = AsteroidShape::procedural(RockFamily::Boulder, 7, radius);
@@ -1210,6 +1218,7 @@ mod tests {
         struct Heard(Vec<MachineAlarm>);
 
         let (mut server, mut client, ship) = joined_match();
+        clear_arena(&mut server);
         client.init_resource::<Heard>().add_systems(
             Last,
             |mut alarms: MessageReader<MachineAlarm>, mut heard: ResMut<Heard>| {
@@ -1240,7 +1249,7 @@ mod tests {
             )
         };
         let rivals = world.spawn(rig_of("Rival", Vec2::new(0.0, 12.0))).id();
-        let own = world.spawn(rig_of("Client", Vec2::new(0.0, 900.0))).id();
+        let own = world.spawn(rig_of("Client", Vec2::new(0.0, -180.0))).id();
         update_until(&mut server, &mut client, "the rig", |_, client| {
             on_client(client, ship)
                 .is_some_and(|ship| client.get::<ActionState<ShipInput>>(ship).is_some())
@@ -1270,7 +1279,7 @@ mod tests {
         let rigs =
             |world: &World, ship| world.get::<Hold>(ship).unwrap().count(ItemKind::MiningRig);
         update_until(&mut server, &mut client, "the rig aboard", |_, client| {
-            rigs(client, own_ship) == 1 && on_client(client, rivals).is_none()
+            rigs(client, own_ship) == 1 && client.query::<&Machine>().iter(client).next().is_none()
         });
         assert_eq!(rigs(server.world(), ship), 1);
         assert_eq!(

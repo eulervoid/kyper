@@ -2372,7 +2372,9 @@ const LANE_CORNER: f32 = 1.4;
 fn draw_warp_lanes(
     mut gizmos: Gizmos<ScreenMarkGizmos>,
     screens: ViewScreens,
+    tick: Res<SimTick>,
     config: Res<TransportConfig>,
+    transports: Query<&Transport>,
 ) {
     let screens: Vec<_> = screens.iter().collect();
     for (transport, screen) in transports
@@ -2576,9 +2578,7 @@ fn draw_beams<const VIEW: usize>(
     holds: Query<(&Hold, &Salvage)>,
     hold_config: Res<HoldConfig>,
     inputs: Query<&ShipInput>,
-    transports: Query<&Transport>,
     stores: BeamedStores,
-    tick: Res<SimTick>,
     locks: Query<(&ControlledShip, &BeamLock)>,
 ) {
     let Some(view) = views.iter().find(|view| view.index == VIEW) else {

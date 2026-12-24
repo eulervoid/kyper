@@ -51,6 +51,7 @@ pub mod loadout;
 mod loadout_fitting;
 pub mod machine;
 pub mod match_loop;
+pub mod material;
 pub mod megastructure;
 pub mod mine;
 pub mod noise;
@@ -137,6 +138,7 @@ pub mod prelude {
         DeathRule, MAX_SHIPS, MatchResults, MatchSettings, MatchState, PLAYER_SPAWNS, PlaceWorld,
         RunningMatch, ShipFate, ShipResult, player_name,
     };
+    pub use crate::material::{MaterialKind, Materials};
     pub use crate::megastructure::{
         MegastructureConfig, MegastructureLayout, MegastructureSegment, Slab, SlabKind,
     };
@@ -348,6 +350,7 @@ impl Plugin for SimPlugin {
             .add_plugins((
                 item::plugin,
                 hold::plugin,
+                material::plugin,
                 inventory::plugin,
                 pickup::plugin,
                 salvage::plugin,

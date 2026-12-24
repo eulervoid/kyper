@@ -23,7 +23,8 @@ use tiny_skia::{
 use crate::button_labels::ButtonCap;
 use crate::hud::item_color;
 use crate::render::{
-    CANNON_COLOR, CHARGE_CANNON_COLOR, GRENADE_LAUNCHER_COLOR, MINING_LASER_COLOR, crystal_color,
+    CANNON_COLOR, CHARGE_CANNON_COLOR, DRONE_CORE_COLOR, ELECTRONICS_COLOR, GRENADE_LAUNCHER_COLOR,
+    MINING_LASER_COLOR, SCRAP_COLOR, crystal_color,
 };
 use crate::ship_model::CORE_GLOW_COLOR;
 use crate::ui::colors;
@@ -115,6 +116,7 @@ impl Icon {
                 module_icon(sketch, module)
             }
             Icon::Thing(Thing::Valuable(kind)) => valuable(sketch, kind),
+            Icon::Thing(Thing::Material(kind)) => material(sketch, kind),
             Icon::Thing(Thing::Crystal(_)) => crystal(sketch),
             Icon::NoItem => {
                 sketch.dash = Some(2.0);
@@ -896,7 +898,16 @@ pub fn accent_color(thing: Thing, livery: Color) -> Color {
         Thing::DamagedPart(_) => accent_color(thing.whole(), livery),
         // They are of no use but for their class.
         Thing::Valuable(_) => colors::rarity(thing.rarity()),
+        Thing::Material(kind) => material_color(kind),
         Thing::Crystal(kind) => crystal_color(kind),
+    }
+}
+
+pub fn material_color(kind: MaterialKind) -> Color {
+    match kind {
+        MaterialKind::Scrap => SCRAP_COLOR,
+        MaterialKind::Electronics => ELECTRONICS_COLOR,
+        MaterialKind::DroneCore => DRONE_CORE_COLOR,
     }
 }
 
@@ -1094,6 +1105,50 @@ fn valuable(sketch: &mut Sketch, kind: Valuable) {
     }
 }
 
+/// Scrap: two torn plates, one over the other. Electronics: a chip with its legs. A drone core:
+/// an eye in a belted ball, its cables cut off.
+fn material(sketch: &mut Sketch, kind: MaterialKind) {
+    match kind {
+        MaterialKind::Scrap => {
+            sketch.polygon(&[
+                (1.0, 6.5),
+                (6.0, 4.0),
+                (9.0, 5.5),
+                (12.5, 5.0),
+                (11.0, 11.0),
+                (6.5, 12.5),
+                (4.5, 11.0),
+                (2.0, 11.5),
+            ]);
+            sketch.ink = 0.7;
+            sketch.polyline(&[(3.0, 5.0), (4.0, 1.5), (8.0, 2.5), (10.5, 1.5), (11.5, 4.5)]);
+            sketch.line((4.0, 9.0), (9.0, 7.0));
+        }
+        MaterialKind::Electronics => {
+            sketch.polygon(&[(3.0, 3.0), (11.0, 3.0), (11.0, 11.0), (3.0, 11.0)]);
+            sketch.fill_polygon(&[(5.5, 5.5), (8.5, 5.5), (8.5, 8.5), (5.5, 8.5)]);
+            sketch.ink = 0.7;
+            for along in [4.5, 7.0, 9.5] {
+                sketch.line((along, 0.8), (along, 3.0));
+                sketch.line((along, 11.0), (along, 13.2));
+                sketch.line((0.8, along), (3.0, along));
+                sketch.line((11.0, along), (13.2, along));
+            }
+        }
+        MaterialKind::DroneCore => {
+            let centre = (7.0, 5.8);
+            sketch.circle(centre, 4.8);
+            sketch.fill_circle(centre, 1.9);
+            sketch.ink = 0.7;
+            sketch.line((0.8, 5.8), (3.6, 5.8));
+            sketch.line((10.4, 5.8), (13.2, 5.8));
+            for x in [5.0, 7.0, 9.0] {
+                sketch.line((x, 11.0), (x, 13.4));
+            }
+        }
+    }
+}
+
 /// A ring seen at a slant: an ellipse turned by `tilt` (radians, clockwise).
 fn tilted_ring(center: Point, long: f32, short: f32, tilt: f32) -> Vec<Point> {
     (0..32)
@@ -1181,6 +1236,9 @@ mod tests {
                 Icon::Thing(Thing::Crystal(CrystalKind::Common)),
                 Icon::Thing(Thing::Valuable(Valuable::Relic)),
                 Icon::Thing(Thing::Valuable(Valuable::DataCore(Rarity::Rare))),
+                Icon::Thing(Thing::Material(MaterialKind::Scrap)),
+                Icon::Thing(Thing::Material(MaterialKind::Electronics)),
+                Icon::Thing(Thing::Material(MaterialKind::DroneCore)),
             ],
             WeaponKind::ALL
                 .map(|kind| Icon::Thing(Thing::Weapon(kind)))

@@ -781,7 +781,11 @@ mod tests {
                     Some(Thing::Module(module)) => module,
                     Some(Thing::DamagedPart(part)) => part.module,
                     Some(
-                        Thing::Crystal(_) | Thing::Item(_) | Thing::Weapon(_) | Thing::Valuable(_),
+                        Thing::Crystal(_)
+                        | Thing::Item(_)
+                        | Thing::Weapon(_)
+                        | Thing::Valuable(_)
+                        | Thing::Material(_),
                     )
                     | None => continue,
                 };

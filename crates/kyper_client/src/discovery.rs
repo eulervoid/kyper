@@ -362,7 +362,7 @@ mod tests {
     }
 
     fn reveal(app: &mut App, wreck: Entity, spot: usize, loot: Loot) {
-        app.world_mut().get_mut::<HatchContents>(wreck).unwrap().0[spot] = Some(loot);
+        app.world_mut().get_mut::<HatchContents>(wreck).unwrap().0[spot] = Some(loot.into());
     }
 
     /// What is told over the next `updates` updates of 50 ms.

@@ -12,6 +12,7 @@
 //!   like rocks.
 //! - The loot is rolled when the match starts and kept in [`DerelictLoot`], which only the
 //!   authoritative instance has, so clients can't peek into a sealed hatch.
+//! - Scrap and electronics lie in a hatch beside its loot, not in its place ([`Stowage`]).
 //! - Salvaging ([`Salvage`]) takes a moment per hatch, during which the ship is exposed. The
 //!   beam's range and line of sight are the only limits, so a ship can tow a derelict
 //!   while it empties. An open hatch keeps its contents: whoever's beam holds the derelict
@@ -35,6 +36,7 @@ use crate::item::ItemKind;
 use crate::light::{Exposure, LightConfig};
 use crate::loadout::{Gear, Loadout};
 use crate::match_loop::MatchState;
+use crate::material::{MaterialKind, Materials};
 use crate::megastructure::MegastructureFootprint;
 use crate::mine::{Harm, Mine, hazard_spots};
 use crate::part_damage::{DamagedPart, PartConditions};
@@ -63,6 +65,11 @@ pub struct SalvageConfig {
     pub ship_ticks: u32,
     pub wreck_loot: LootTable,
     pub satellite_loot: LootTable,
+    /// What lies in each hatch beside that.
+    pub wreck_materials: MaterialTable,
+    pub satellite_materials: MaterialTable,
+    /// A derelict ship has a hatch for each thing aboard, so many more of them than a wreck.
+    pub ship_materials: MaterialTable,
 }
 
 impl Default for SalvageConfig {
@@ -152,6 +159,44 @@ impl Default for SalvageConfig {
                 min_crystals: 0,
                 max_crystals: 0,
             },
+            // Some five scrap and one electronics in a wreck, one electronics and half a scrap
+            // in a satellite.
+            wreck_materials: MaterialTable {
+                scrap: MaterialOdds {
+                    chance: 0.5,
+                    min_units: 2,
+                    max_units: 4,
+                },
+                electronics: MaterialOdds {
+                    chance: 0.2,
+                    min_units: 1,
+                    max_units: 2,
+                },
+            },
+            satellite_materials: MaterialTable {
+                scrap: MaterialOdds {
+                    chance: 0.3,
+                    min_units: 1,
+                    max_units: 2,
+                },
+                electronics: MaterialOdds {
+                    chance: 0.6,
+                    min_units: 1,
+                    max_units: 3,
+                },
+            },
+            ship_materials: MaterialTable {
+                scrap: MaterialOdds {
+                    chance: 0.3,
+                    min_units: 1,
+                    max_units: 2,
+                },
+                electronics: MaterialOdds {
+                    chance: 0.15,
+                    min_units: 1,
+                    max_units: 1,
+                },
+            },
         }
     }
 }
@@ -173,6 +218,15 @@ impl SalvageConfig {
                 &self.wreck_loot
             }
             DerelictKind::Satellite => &self.satellite_loot,
+        }
+    }
+
+    /// What lies in each hatch of a `kind` beside its loot.
+    pub fn material_table(&self, kind: &DerelictKind) -> &MaterialTable {
+        match kind {
+            DerelictKind::Wreck => &self.wreck_materials,
+            DerelictKind::Satellite => &self.satellite_materials,
+            DerelictKind::Ship(_) | DerelictKind::GuardShip(_) => &self.ship_materials,
         }
     }
 }
@@ -292,7 +346,88 @@ impl LootTable {
     }
 }
 
-/// What a hatch holds.
+/// How much scrap and electronics a hatch holds beside its loot, each rolled on its own.
+#[derive(Reflect, Debug, Clone)]
+pub struct MaterialTable {
+    pub scrap: MaterialOdds,
+    pub electronics: MaterialOdds,
+}
+
+/// The odds of one material in a hatch.
+#[derive(Reflect, Debug, Clone, Copy)]
+pub struct MaterialOdds {
+    /// That there is any (0..=1).
+    pub chance: f32,
+    /// How many there are then, both inclusive.
+    pub min_units: u32,
+    pub max_units: u32,
+}
+
+impl MaterialTable {
+    /// The materials a hatch may hold, each with its odds.
+    pub fn odds(&self) -> [(MaterialKind, MaterialOdds); 2] {
+        [
+            (MaterialKind::Scrap, self.scrap),
+            (MaterialKind::Electronics, self.electronics),
+        ]
+    }
+
+    pub fn roll(&self, rng: &mut SimRng) -> Materials {
+        let mut materials = Materials::NONE;
+        for (kind, odds) in self.odds() {
+            if rng.random_bool(f64::from(odds.chance.clamp(0.0, 1.0))) {
+                let units = rng.random_range(odds.min_units..=odds.max_units.max(odds.min_units));
+                materials.add(Materials::of(kind, units));
+            }
+        }
+        materials
+    }
+}
+
+/// All a hatch holds.
+#[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stowage {
+    pub loot: Loot,
+    /// Beside the loot, whatever that is.
+    pub materials: Materials,
+}
+
+impl Stowage {
+    pub const EMPTY: Stowage = Stowage {
+        loot: Loot::Nothing,
+        materials: Materials::NONE,
+    };
+
+    pub fn is_empty(&self) -> bool {
+        *self == Self::EMPTY
+    }
+
+    /// The rarest class of what is in it; `None` if that is nothing.
+    pub fn rarity(&self) -> Option<Rarity> {
+        let materials = self.materials.kinds();
+        let materials = materials.map(|(kind, _)| Thing::Material(kind).rarity());
+        self.loot.rarity().into_iter().chain(materials).max()
+    }
+}
+
+/// Only that, without materials.
+impl From<Loot> for Stowage {
+    fn from(loot: Loot) -> Self {
+        Self {
+            loot,
+            materials: Materials::NONE,
+        }
+    }
+}
+
+/// What a ship takes out of a hatch at a time.
+#[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HatchPart {
+    Loot,
+    Material(MaterialKind),
+}
+
+/// What a hatch holds, apart from materials.
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Loot {
     Nothing,
@@ -559,30 +694,32 @@ pub enum SpotState {
 /// hidden; opening a spot moves its loot into [`HatchContents`].
 #[derive(Component, Reflect, Debug, Clone, PartialEq)]
 #[reflect(Component)]
-pub struct DerelictLoot(pub Vec<Loot>);
+pub struct DerelictLoot(pub Vec<Stowage>);
 
 /// What a derelict's open spots still hold, by index into [`Derelict::spots`]: `None` while
-/// nobody has searched one, [`Loot::Nothing`] once it is empty. Replicated: an open hatch's
+/// nobody has searched one, [`Stowage::EMPTY`] once it is empty. Replicated: an open hatch's
 /// contents are there for anyone to see and take. Only the authoritative instance changes
 /// it.
 #[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
-pub struct HatchContents(pub Vec<Option<Loot>>);
+pub struct HatchContents(pub Vec<Option<Stowage>>);
 
 impl HatchContents {
-    /// What the open spot `spot` holds; [`Loot::Nothing`] if anything else.
-    pub fn of(&self, spot: usize) -> Loot {
-        self.revealed(spot).unwrap_or(Loot::Nothing)
+    /// What the open spot `spot` holds; [`Stowage::EMPTY`] if anything else.
+    pub fn of(&self, spot: usize) -> Stowage {
+        self.revealed(spot).unwrap_or(Stowage::EMPTY)
     }
 
     /// Whether anything is, or may be, left: a spot nobody has searched, or something in an
     /// open one.
     pub fn may_hold_loot(&self) -> bool {
-        self.0.iter().any(|loot| *loot != Some(Loot::Nothing))
+        self.0
+            .iter()
+            .any(|stowage| *stowage != Some(Stowage::EMPTY))
     }
 
     /// What the spot `spot` holds, or `None` while that isn't known.
-    pub fn revealed(&self, spot: usize) -> Option<Loot> {
+    pub fn revealed(&self, spot: usize) -> Option<Stowage> {
         self.0.get(spot).copied().flatten()
     }
 }
@@ -683,7 +820,7 @@ fn derelict_bundle_with_loot(
     modules: &ModuleConfig,
     kind: DerelictKind,
     hatches: Vec<Vec2>,
-    loot: Vec<Loot>,
+    loot: Vec<Stowage>,
     position: Vec2,
     rotation: f32,
 ) -> impl Bundle + use<> {
@@ -725,6 +862,7 @@ pub fn derelict_bundle(
     rotation: f32,
 ) -> impl Bundle + use<> {
     let mut hatches = kind.hatches(modules);
+    let materials = config.material_table(&kind);
     let table = match kind {
         DerelictKind::Wreck => {
             if rng.random_bool(0.5) {
@@ -736,7 +874,13 @@ pub fn derelict_bundle(
         DerelictKind::Ship(_) | DerelictKind::GuardShip(_) => None,
     };
     let loot = match table {
-        Some(table) => hatches.iter().map(|_| table.roll(rng)).collect(),
+        Some(table) => hatches
+            .iter()
+            .map(|_| Stowage {
+                loot: table.roll(rng),
+                materials: materials.roll(rng),
+            })
+            .collect(),
         None => {
             hatches.clear();
             Vec::new()
@@ -756,6 +900,7 @@ pub struct AbandonShip {
 
 fn abandon_ship(
     trigger: On<AbandonShip>,
+    mut rng: ResMut<SimRng>,
     config: Res<SalvageConfig>,
     modules: Res<ModuleConfig>,
     mut ships: Query<
@@ -805,7 +950,7 @@ fn abandon_ship(
         velocity: *velocity,
         spin: *spin,
     };
-    spawn_derelict_ship(&mut commands, &config, &modules, ship);
+    spawn_derelict_ship(&mut commands, &mut rng, &config, &modules, ship);
 }
 
 /// A ship nobody flies any more, to go on as a derelict.
@@ -821,24 +966,35 @@ pub(crate) struct ShipLeftAdrift {
     pub spin: AngularVelocity,
 }
 
-/// The derelict that drifts on where `ship` was, all its gear behind its hatches. Its parts
-/// show the condition they are in.
+/// The derelict that drifts on where `ship` was, all its gear behind its hatches with some scrap
+/// and electronics of its own. One that carried nothing has no hatch, so none of those either:
+/// the free ship is worth nothing. Its parts show the condition they are in.
 pub(crate) fn spawn_derelict_ship<'a>(
     commands: &'a mut Commands,
+    rng: &mut SimRng,
     config: &SalvageConfig,
     modules: &ModuleConfig,
     ship: ShipLeftAdrift,
 ) -> EntityCommands<'a> {
-    let loot: Vec<Loot> = ship
+    let materials = config.material_table(&ship.kind);
+    let loot: Vec<Stowage> = ship
         .gear
         .entries()
         .map(|(thing, count)| match thing {
-            Thing::Item(kind) => Loot::Item(kind),
-            Thing::Weapon(kind) => Loot::Weapon(kind),
-            Thing::Module(module) => Loot::Module(module),
-            Thing::DamagedPart(part) => Loot::DamagedPart(part),
-            Thing::Valuable(kind) => Loot::Valuable(kind),
-            Thing::Crystal(kind) => Loot::Crystals { kind, units: count },
+            Thing::Item(kind) => Loot::Item(kind).into(),
+            Thing::Weapon(kind) => Loot::Weapon(kind).into(),
+            Thing::Module(module) => Loot::Module(module).into(),
+            Thing::DamagedPart(part) => Loot::DamagedPart(part).into(),
+            Thing::Valuable(kind) => Loot::Valuable(kind).into(),
+            Thing::Material(kind) => Stowage {
+                materials: Materials::of(kind, count),
+                ..Stowage::EMPTY
+            },
+            Thing::Crystal(kind) => Loot::Crystals { kind, units: count }.into(),
+        })
+        .map(|mut stowage: Stowage| {
+            stowage.materials.add(materials.roll(rng));
+            stowage
         })
         .collect();
     // A hold full of small things has more of them than the ship has places for hatches.
@@ -995,7 +1151,7 @@ pub(crate) fn reveal_hatch_contents(
         let Some(sealed) = loot.0.get_mut(event.spot) else {
             continue;
         };
-        let revealed = std::mem::replace(sealed, Loot::Nothing);
+        let revealed = std::mem::replace(sealed, Stowage::EMPTY);
         if let Some(open) = contents.0.get_mut(event.spot) {
             *open = Some(revealed);
         }

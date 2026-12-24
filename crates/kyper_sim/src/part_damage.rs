@@ -419,7 +419,7 @@ fn spill_holds(
         // Crystals scatter in chunks, everything else comes out one by one.
         let mut gear = spill.gear.clone();
         let crystals = std::mem::take(&mut gear.crystals);
-        for (thing, _) in gear.entries() {
+        for thing in gear.things() {
             let heading = Vec2::from_angle(rng.random_range(0.0..TAU));
             let motion = velocity.0 + heading * pickup_config.drop_speed;
             let pickup = Pickup::from(thing);

@@ -70,7 +70,7 @@
 //! weapon (`mining_laser`, `cannon`, `charge_cannon`, `grenade_launcher`).
 //!
 //! `KYPER_LOOT=relic|rare|exotic|legendary` puts a relic or a data core of that class into every
-//! hatch, to look at a discovery.
+//! hatch, to look at a discovery, and `KYPER_LOOT=materials` a repair kit, scrap and electronics.
 //!
 //! `KYPER_SHIP_AT=<x>,<y>` puts the local ships there (m) once the match started, to look
 //! at a spot away from the spawn area (local matches only). The client logs where the fog
@@ -186,7 +186,7 @@ use kyper_sim::breakup::BREAKUP_TICKS;
 use kyper_sim::canister::canister_bundle;
 use kyper_sim::grappler::grappler_bundle;
 use kyper_sim::rig::spawn_rig;
-use kyper_sim::salvage::{DerelictLoot, Loot};
+use kyper_sim::salvage::{DerelictLoot, Loot, Stowage};
 use kyper_sim::transport::transport_bundle;
 use kyper_sim::{pickup::pickup_physics, prelude::*};
 
@@ -1203,18 +1203,27 @@ fn ready_first_item(mut ready_items: Query<&mut ReadyItem, Added<ReadyItem>>) {
 
 /// `KYPER_LOOT`, see the module docs.
 fn fill_hatches(mut loot: Query<&mut DerelictLoot, Added<DerelictLoot>>) {
+    let mut materials = Materials::NONE;
     let wanted = match std::env::var("KYPER_LOOT").unwrap_or_default().as_str() {
-        "relic" => Valuable::Relic,
-        "rare" => Valuable::DataCore(Rarity::Rare),
-        "exotic" => Valuable::DataCore(Rarity::Exotic),
-        "legendary" => Valuable::DataCore(Rarity::Legendary),
+        "relic" => Loot::Valuable(Valuable::Relic),
+        "rare" => Loot::Valuable(Valuable::DataCore(Rarity::Rare)),
+        "exotic" => Loot::Valuable(Valuable::DataCore(Rarity::Exotic)),
+        "legendary" => Loot::Valuable(Valuable::DataCore(Rarity::Legendary)),
+        "materials" => {
+            materials.add(Materials::of(MaterialKind::Scrap, 3));
+            materials.add(Materials::of(MaterialKind::Electronics, 2));
+            Loot::Item(ItemKind::RepairKit)
+        }
         other => {
-            warn_once!("KYPER_LOOT: {other:?} is not relic, rare, exotic or legendary");
+            warn_once!("KYPER_LOOT: {other:?} is not relic, rare, exotic, legendary or materials");
             return;
         }
     };
     for mut loot in &mut loot {
-        loot.0.fill(Loot::Valuable(wanted));
+        loot.0.fill(Stowage {
+            loot: wanted,
+            materials,
+        });
     }
 }
 
@@ -1765,8 +1774,8 @@ fn hold_buttons(
     }
 }
 
-/// Items, weapons, modules and valuables come from salvage; F6 drops them right away for testing (and a
-/// canister, `KYPER_DROP` once as the match starts).
+/// Items, weapons, modules, valuables and materials come from salvage; F6 drops them right away
+/// for testing (and a canister, `KYPER_DROP` once as the match starts).
 fn drop_items(
     keys: Res<ButtonInput<KeyCode>>,
     config: Res<PickupConfig>,
@@ -1816,7 +1825,15 @@ fn drop_items(
         let x = (index as f32 - (Valuable::ALL.len() - 1) as f32 / 2.0) * 1.2;
         (Pickup::Valuable(kind), Vec2::new(x, -3.0))
     });
-    for (pickup, offset) in drops.into_iter().chain(modules).chain(valuables) {
+    let materials = MaterialKind::BY_WORTH.into_iter().enumerate();
+    let materials = materials.map(|(index, kind)| {
+        (
+            Pickup::Material(kind),
+            Vec2::new(index as f32 * 1.2 - 1.2, -4.5),
+        )
+    });
+    let found = valuables.chain(materials);
+    for (pickup, offset) in drops.into_iter().chain(modules).chain(found) {
         let position = ship.0 + offset;
         commands.spawn((
             Name::new("Pickup"),

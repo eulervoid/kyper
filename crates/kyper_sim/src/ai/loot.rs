@@ -7,7 +7,8 @@ use crate::hold::{Hold, HoldConfig, Thing};
 use crate::input::InventoryAction;
 use crate::inventory::InventoryConfig;
 use crate::item::ItemKind;
-use crate::salvage::{Loot, LootTable};
+use crate::material::MaterialKind;
+use crate::salvage::{DerelictKind, HatchPart, Loot, SalvageConfig, Stowage};
 use crate::weapon::{WeaponKind, Weapons};
 
 /// What a thing is worth to a pilot (credits, about its base-station price), `None` for what
@@ -32,6 +33,7 @@ fn worth(thing: Thing) -> Option<u32> {
         Thing::Weapon(WeaponKind::GrenadeLauncher) => Some(225),
         Thing::Weapon(WeaponKind::ChargeCannon) => Some(300),
         Thing::Crystal(kind) => Some(kind.credits()),
+        Thing::Material(kind) => Some(kind.credits()),
         Thing::Module(_) | Thing::DamagedPart(_) | Thing::Valuable(_) => None,
     }
 }
@@ -68,6 +70,7 @@ impl LootSense<'_> {
             | Thing::Module(_)
             | Thing::DamagedPart(_)
             | Thing::Valuable(_)
+            | Thing::Material(_)
             | Thing::Crystal(_) => false,
         };
         worth(thing).filter(|_| !aboard)
@@ -114,9 +117,9 @@ impl LootSense<'_> {
             commons -= units;
         }
         let mut usable: Vec<(Thing, u32)> = gear
-            .entries()
-            .filter(|(thing, _)| !matches!(thing, Thing::Crystal(_)))
-            .filter_map(|(thing, _)| Some((thing, worth(thing)?)))
+            .things()
+            .filter(|thing| !matches!(thing, Thing::Crystal(_)))
+            .filter_map(|thing| Some((thing, worth(thing)?)))
             .collect();
         usable.sort_by_key(|&(_, worth)| worth);
         throwable.extend(usable.into_iter().map(|(thing, worth)| {
@@ -141,9 +144,22 @@ impl LootSense<'_> {
         }
     }
 
-    /// How the pilot takes what a hatch holds, if it wants it: crystals while it has room
+    /// The parts of what an open hatch holds that the pilot wants, each with how it takes it.
+    pub fn wanted_parts(&self, stowage: Stowage) -> impl Iterator<Item = (HatchPart, Room)> {
+        let materials = stowage.materials.kinds();
+        let materials = materials.map(|(kind, _)| {
+            let room = self.room_for(Thing::Material(kind));
+            (HatchPart::Material(kind), room)
+        });
+        [(HatchPart::Loot, self.room_for_loot(stowage.loot))]
+            .into_iter()
+            .chain(materials)
+            .filter(|(_, room)| *room != Room::None)
+    }
+
+    /// How the pilot takes the loot of a hatch, if it wants it: crystals while it has room
     /// for some, a thing as [`Self::room_for`] says.
-    pub fn room_for_loot(&self, loot: Loot) -> Room {
+    fn room_for_loot(&self, loot: Loot) -> Room {
         match loot {
             Loot::Nothing => Room::None,
             Loot::Crystals { .. } if self.hold.room_for_crystals(self.hold_config) > 0 => {
@@ -160,12 +176,21 @@ impl LootSense<'_> {
         }
     }
 
-    /// What taking `thing` counts for (credits, `gear_worth` of its worth): nothing if the
-    /// pilot wouldn't take it.
+    /// What taking `thing` counts for (credits): `gear_worth` of its worth, or all of it for a
+    /// material, which is only good for being sold, as crystals are. Nothing if the pilot
+    /// wouldn't take it.
     pub fn gain_of(&self, thing: Thing) -> f32 {
         match self.room_for(thing) {
             Room::Fits | Room::Drop(_) => {
-                self.wanted_worth(thing).unwrap_or(0) as f32 * self.gear_worth
+                let share = match thing {
+                    Thing::Material(_) | Thing::Crystal(_) => 1.0,
+                    Thing::Item(_)
+                    | Thing::Weapon(_)
+                    | Thing::Module(_)
+                    | Thing::DamagedPart(_)
+                    | Thing::Valuable(_) => self.gear_worth,
+                };
+                self.wanted_worth(thing).unwrap_or(0) as f32 * share
             }
             Room::None => 0.0,
         }
@@ -187,15 +212,42 @@ impl LootSense<'_> {
         }
     }
 
-    /// What a hatch rolled from `table` brings the pilot on average (credits).
-    pub fn expected_gain(&self, table: &LootTable) -> f32 {
+    /// What taking `units` of a material brings the pilot (credits): as many as fit, or one if it
+    /// has to make room.
+    fn gain_from_material(&self, kind: MaterialKind, units: f32) -> f32 {
+        let thing = Thing::Material(kind);
+        let room = self.hold.room_for(thing, self.hold_config).max(1);
+        self.gain_of(thing) * units.min(room as f32)
+    }
+
+    /// What taking all it wants from an open hatch brings the pilot (credits).
+    pub fn gain_from_hatch(&self, stowage: Stowage) -> f32 {
+        let materials = stowage.materials.kinds();
+        let materials: f32 = materials
+            .map(|(kind, units)| self.gain_from_material(kind, units as f32))
+            .sum();
+        self.gain_from(stowage.loot) + materials
+    }
+
+    /// What a sealed hatch of a `kind` brings the pilot on average (credits).
+    pub fn expected_gain(&self, config: &SalvageConfig, kind: &DerelictKind) -> f32 {
+        let table = config.loot_table(kind);
         let odds = table.odds((table.min_crystals + table.max_crystals) / 2);
         let total: f32 = odds.iter().map(|(weight, _)| weight.max(0.0)).sum();
         let gain: f32 = odds
             .iter()
             .map(|&(weight, loot)| weight.max(0.0) * self.gain_from(loot))
             .sum();
-        gain / total.max(1e-6)
+        let materials: f32 = config
+            .material_table(kind)
+            .odds()
+            .into_iter()
+            .map(|(kind, odds)| {
+                let units = (odds.min_units + odds.max_units) as f32 / 2.0;
+                odds.chance * self.gain_from_material(kind, units)
+            })
+            .sum();
+        gain / total.max(1e-6) + materials
     }
 }
 

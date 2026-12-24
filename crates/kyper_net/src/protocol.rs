@@ -1025,8 +1025,9 @@ mod tests {
     /// while it can still tell that it was its ship (`discovery.rs` in the client).
     #[test]
     fn a_sealed_hatch_gives_nothing_away() {
+        use kyper_sim::material::{MaterialKind, Materials};
         use kyper_sim::rarity::Rarity;
-        use kyper_sim::salvage::{DerelictLoot, Loot, derelict_bundle};
+        use kyper_sim::salvage::{DerelictLoot, Loot, Stowage, derelict_bundle};
         use kyper_sim::valuable::Valuable;
         use lightyear::prelude::input::native::ActionState;
 
@@ -1035,11 +1036,14 @@ mod tests {
             ..default()
         };
         let (mut server, mut client, ship) = joined_match_with(Some(latency));
-        let core = Loot::Valuable(Valuable::DataCore(Rarity::Legendary));
+        let core = Stowage {
+            loot: Loot::Valuable(Valuable::DataCore(Rarity::Legendary)),
+            materials: Materials::of(MaterialKind::Scrap, 4),
+        };
         let world = server.world_mut();
         let salvage = world.resource::<SalvageConfig>().clone();
         let modules = world.resource::<ModuleConfig>().clone();
-        let [rich, empty] = [(12.0, core), (-12.0, Loot::Nothing)].map(|(x, loot)| {
+        let [rich, empty] = [(12.0, core), (-12.0, Stowage::EMPTY)].map(|(x, loot)| {
             let mut rng = SimRng::from_seed(1);
             let position = Vec2::new(x, 0.0);
             let wreck = DerelictKind::Wreck;
@@ -1074,7 +1078,7 @@ mod tests {
         let mut opening_ticks = Vec::new();
         for (wreck, copy, aim, loot) in [
             (rich, copies[0], Vec2::X, core),
-            (empty, copies[1], Vec2::NEG_X, Loot::Nothing),
+            (empty, copies[1], Vec2::NEG_X, Stowage::EMPTY),
         ] {
             let press = |client: &mut World, beam: bool| {
                 client.get_mut::<ActionState<ShipInput>>(own).unwrap().0 = ShipInput {

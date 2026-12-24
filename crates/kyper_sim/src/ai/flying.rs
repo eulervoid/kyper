@@ -37,7 +37,7 @@ use crate::light::Sight;
 use crate::megastructure::{MegastructureOpenings, MegastructureSegment};
 use crate::pickup::Pickup;
 use crate::rocket::RocketConfig;
-use crate::salvage::{Derelict, HatchContents, SpotState};
+use crate::salvage::{Derelict, HatchContents, HatchPart, SpotState};
 use crate::sentry::SentryConfig;
 use crate::ship::{Ship, ShipInactive, Turret};
 use crate::ship_end::ShipEndConfig;
@@ -1368,15 +1368,17 @@ fn salvage(
     else {
         return FlightCourse::STOP;
     };
-    // The open hatches holding something it wants, each with its press.
-    let wanted: Vec<(usize, Room)> = (0..derelict.spots.len())
+    // What it wants from the open hatches, each with its press.
+    let wanted: Vec<(usize, HatchPart, Room)> = (0..derelict.spots.len())
         .filter(|&spot| derelict.spots[spot].state == SpotState::Open)
-        .map(|spot| (spot, cockpit.sense.room_for_loot(contents.of(spot))))
-        .filter(|(_, room)| *room != Room::None)
+        .flat_map(|spot| {
+            let parts = cockpit.sense.wanted_parts(contents.of(spot));
+            parts.map(move |(part, room)| (spot, part, room))
+        })
         .collect();
     let Some(spot) = derelict
         .nearest_sealed_spot(here, body_position, rotation)
-        .or(wanted.first().map(|(spot, _)| *spot))
+        .or(wanted.first().map(|(spot, ..)| *spot))
     else {
         return FlightCourse::STOP;
     };
@@ -1402,7 +1404,7 @@ fn salvage(
         }
     };
     if cockpit.beam.target() == Some(body)
-        && let Some(&(spot, room)) = wanted.first()
+        && let Some(&(spot, part, room)) = wanted.first()
     {
         next.inventory = cockpit.press_for(
             world,
@@ -1410,6 +1412,7 @@ fn salvage(
             InventoryAction::TakeFromHatch {
                 derelict: body,
                 spot,
+                part,
             },
         );
     }

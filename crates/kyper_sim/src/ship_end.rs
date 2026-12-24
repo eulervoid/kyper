@@ -4,7 +4,7 @@
 //! - An **explosion** or a hard hit blows it up. Each thing aboard survives with a chance and
 //!   flies off as a pickup, and that share of its crystals in canisters; the rest is gone.
 //! - Anything weaker leaves it a **derelict ship** ([`crate::salvage`]), which drifts on with
-//!   everything it carried behind its hatches.
+//!   everything it carried behind its hatches, and some of its plating and electronics.
 //!
 //! The canisters on its mounts hang outside and come off either way
 //! ([`crate::canister_mount`]). A ship aboard its transport goes with the transport's
@@ -111,7 +111,8 @@ impl ShipEndConfig {
                 | Thing::Weapon(_)
                 | Thing::Module(_)
                 | Thing::DamagedPart(_)
-                | Thing::Valuable(_) => {
+                | Thing::Valuable(_)
+                | Thing::Material(_) => {
                     for _ in 0..count {
                         if rng.random_bool(chance as f64) {
                             left.push(thing);
@@ -236,7 +237,7 @@ pub(crate) fn destroy_ships(
                     velocity: *velocity,
                     spin: *spin,
                 };
-                spawn_derelict_ship(&mut commands, &salvage_config, &modules, ship)
+                spawn_derelict_ship(&mut commands, &mut rng, &salvage_config, &modules, ship)
                     .insert(BroughtDown { at_tick: tick.0 });
             }
         }
@@ -278,7 +279,7 @@ fn scatter(
         let rotation = Rot2::radians(rng.random_range(0.0..TAU));
         spawn_thrown_canister(commands, canister_config, load, spot, rotation, motion);
     }
-    for (thing, _) in gear.entries() {
+    for thing in gear.things() {
         let (spot, motion) = fly_off(rng, 0.4);
         spawn_pickup(commands, pickup_config, Pickup::from(thing), spot, motion);
     }

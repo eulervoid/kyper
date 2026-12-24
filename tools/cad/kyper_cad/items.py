@@ -1,5 +1,5 @@
-"""What ships carry and drop (`ItemKind` and `Valuable` in `kyper_sim`), and the bracket every pickup
-hangs in.
+"""What ships carry and drop (`ItemKind`, `Valuable` and `MaterialKind` in `kyper_sim`), and the
+bracket every pickup hangs in.
 
 Each item is some 0.5 m across, round the origin, its long axis along Y. `team` is the
 band the client lights in the item's own colour, as on its icon. A probe, mine, decoy or
@@ -129,3 +129,49 @@ def warp_beacon():
             clamp = Rot(0, 0, angle + (180 if side < 0 else 0)) * Pos(252, 0, -58) * Box(96, 54, 116, align=MIN_Z)
             pieces.append(paint(clamp, style.DARK, "clamp"))
     return Compound(children=pieces, label="item_warp_beacon")
+
+
+def scrap():
+    """A strapped bundle of torn plating and a bent strut: no two pieces lie square."""
+    pieces = []
+    plates = [
+        ([(-230, -170), (150, -220), (240, 60), (60, 190), (-210, 130)], 12, -96, style.PANEL),
+        ([(-190, -200), (210, -140), (170, 200), (-60, 150), (-240, 40)], -17, -34, style.HULL),
+        ([(-150, -130), (190, -180), (220, 110), (-20, 210), (-200, 90)], 31, 28, style.PLATE),
+    ]
+    for outline, turn, z, material in plates:
+        pieces.append(paint(Rot(0, 0, turn) * Pos(0, 0, z) * slab(outline, 0, 34), material, "plate"))
+    pieces.append(paint(rod((-250, 150, 80), (40, 20, 104), 24), style.COPPER, "strut"))
+    pieces.append(paint(rod((40, 20, 104), (250, -120, 70), 24), style.COPPER, "strut"))
+    for y in (-90, 80):
+        pieces.append(block(0, y, 118, 400, 46, 22, style.TEAM, "strap"))
+        pieces += [block(side * 200, y, -110, 22, 46, 250, style.TEAM, "strap") for side in (-1, 1)]
+    return Compound(children=pieces, label="item_scrap")
+
+
+def electronics():
+    """A pulled circuit board: chips and lit tracks, a row of contacts along one edge."""
+    pieces = [block(0, 20, -40, 430, 400, 30, style.TEAL, "board", 0)]
+    pieces.append(block(-50, 50, -10, 170, 170, 46, style.DARK, "processor"))
+    pieces.append(block(-50, 50, 36, 96, 96, 14, style.TEAM, "die"))
+    pieces += [block(140, y, -10, 74, 84, 34, style.PANEL, "chip") for y in (-50, 60, 170)]
+    pieces += [block(70, y, -10, 66, 14, 12, style.TEAM, "track") for y in (0, 50, 100)]
+    pieces += [block(-50 + x, -90, -10, 14, 110, 12, style.TEAM, "track") for x in (-50, 0, 50)]
+    pieces += [block(x, -205, -40, 30, 70, 40, style.COPPER, "contact") for x in range(-175, 176, 50)]
+    pieces += [Pos(-170, y, -10) * disc(0, 0, 0, 26, 74, style.PLATE, "capacitor", 0) for y in (130, 190)]
+    return Compound(children=pieces, label="item_electronics")
+
+
+def drone_core():
+    """What a machine thinks with: an armoured ball, its lit eye looking up, on a cut-off
+    collar of cables."""
+    pieces = [paint(Sphere(190), style.PANEL, "shell")]
+    pieces.append(paint(ring(214, 176, 60, -30), style.ALERT, "belt"))
+    pieces.append(disc(0, 0, 150, 104, 44, style.DARK, "socket", 0))
+    pieces.append(paint(Pos(0, 0, 166) * Sphere(70), style.TEAM, "eye"))
+    for i in range(4):
+        turn = Rot(0, 0, 45 + i * 90)
+        pieces.append(paint(turn * Pos(205, 0, -52) * Box(70, 110, 104, align=MIN_Z), style.PLATE, "lug"))
+    pieces += [cylinder_y(x, -300, -170, z, 22, style.COPPER, "cable") for x, z in ((-60, 0), (0, 36), (0, -36), (60, 0))]
+    pieces.append(cylinder_y(0, -230, -170, 0, 96, style.DARK, "collar"))
+    return Compound(children=pieces, label="item_drone_core")

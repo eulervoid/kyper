@@ -6,6 +6,7 @@ use bevy::{prelude::*, time::TimeUpdateStrategy};
 use kyper_sim::arena::{ArenaConfig, ArenaPart, GridCell};
 use kyper_sim::fitting::{Bow, Core, Engine, Jets, Segment, Spine, Stern};
 use kyper_sim::prelude::*;
+use kyper_sim::salvage::{HatchPart, Stowage};
 
 /// App whose match starts with the next update: no AI, a fixed seed. Ships respawn, so a
 /// match with a destroyed ship goes on.
@@ -2132,7 +2133,8 @@ fn loose_units(app: &mut App) -> u32 {
             | Pickup::Weapon(_)
             | Pickup::Module(_)
             | Pickup::DamagedPart(_)
-            | Pickup::Valuable(_) => 0,
+            | Pickup::Valuable(_)
+            | Pickup::Material(_) => 0,
         })
         .sum()
 }
@@ -11160,7 +11162,8 @@ fn ship_death_drops_items() {
             | Pickup::Weapon(_)
             | Pickup::Module(_)
             | Pickup::DamagedPart(_)
-            | Pickup::Valuable(_) => None,
+            | Pickup::Valuable(_)
+            | Pickup::Material(_) => None,
         })
         .collect();
     dropped.sort_by_key(|kind| *kind as u8);
@@ -11251,7 +11254,8 @@ fn a_found_weapon_goes_into_the_hold_swaps_in_and_drops_on_death() {
             | Pickup::Item(_)
             | Pickup::Module(_)
             | Pickup::DamagedPart(_)
-            | Pickup::Valuable(_) => None,
+            | Pickup::Valuable(_)
+            | Pickup::Material(_) => None,
         })
         .collect();
     let [(cannon, WeaponKind::ChargeCannon)] = dropped[..] else {
@@ -11559,6 +11563,247 @@ fn wreck_hatches_hold_weapons_and_modules_at_their_odds() {
             Loot::Item(_) | Loot::Crystals { .. } | Loot::Nothing
         ));
     }
+}
+
+/// Materials lie beside a hatch's loot, whatever that is: the loot is as likely with them as
+/// without, and none of them takes a hatch's place.
+#[test]
+fn hatches_hold_materials_beside_their_loot() {
+    use kyper_sim::salvage::{DerelictLoot, Loot, derelict_bundle};
+    let (config, modules) = (SalvageConfig::default(), ModuleConfig::default());
+    let mut rng = SimRng::from_seed(7);
+    let mut world = World::new();
+    for (kind, scrap_each, electronics_each) in [
+        (DerelictKind::Wreck, 1.5, 0.3),
+        (DerelictKind::Satellite, 0.45, 1.2),
+    ] {
+        let mut hatches: Vec<Stowage> = Vec::new();
+        while hatches.len() < 8000 {
+            let bundle =
+                derelict_bundle(&mut rng, &config, &modules, kind.clone(), Vec2::ZERO, 0.0);
+            let derelict = world.spawn(bundle).id();
+            hatches.extend(&world.get::<DerelictLoot>(derelict).unwrap().0);
+            world.despawn(derelict);
+        }
+        let each = |material| {
+            let units = hatches
+                .iter()
+                .map(|hatch| hatch.materials.units_of(material));
+            units.sum::<u32>() as f32 / hatches.len() as f32
+        };
+        let (scrap, electronics) = (each(MaterialKind::Scrap), each(MaterialKind::Electronics));
+        assert!((scrap - scrap_each).abs() < 0.08, "{kind:?}: {scrap}");
+        assert!(
+            (electronics - electronics_each).abs() < 0.08,
+            "{kind:?}: {electronics}"
+        );
+        assert_eq!(each(MaterialKind::DroneCore), 0.0, "of machines only");
+
+        let (with, without): (Vec<Stowage>, Vec<Stowage>) = hatches
+            .iter()
+            .partition(|hatch| !hatch.materials.is_empty());
+        let kits = |hatches: &[Stowage]| {
+            let kit = Loot::Item(ItemKind::RepairKit);
+            let kits = hatches.iter().filter(|hatch| hatch.loot == kit).count();
+            kits as f32 / hatches.len() as f32
+        };
+        let (with, without) = (kits(&with), kits(&without));
+        assert!(
+            (with - without).abs() < 0.03,
+            "{kind:?}: {with} and {without}"
+        );
+    }
+}
+
+/// Each material in a hatch is taken on its own, as much as fits, and so is the loot.
+#[test]
+fn a_ship_takes_materials_and_loot_from_a_hatch_one_by_one() {
+    use kyper_sim::salvage::{DerelictLoot, Loot};
+    let mut app = empty_app();
+    let kit = Loot::Item(ItemKind::RepairKit);
+    let at = Vec2::new(0.0, 12.0);
+    let satellite = spawn_test_derelict(&mut app, DerelictKind::Satellite, at, kit);
+    let mut materials = Materials::of(MaterialKind::Scrap, 5);
+    materials.add(Materials::of(MaterialKind::Electronics, 2));
+    app.world_mut()
+        .get_mut::<DerelictLoot>(satellite)
+        .unwrap()
+        .0[0]
+        .materials = materials;
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    let config = app.world().resource::<HoldConfig>().clone();
+    let room = 3 * config.scrap_grams + config.electronics_grams;
+    let mut hold = app.world_mut().get_mut::<Hold>(ship).unwrap();
+    let filled = (hold.capacity_grams() - room).div_ceil(config.crystal_grams);
+    hold.set_crystals(common(filled));
+    hold_beam(&mut app, ship, Vec2::Y, true);
+    let ticks = app.world().resource::<SalvageConfig>().satellite_ticks;
+    run_until(&mut app, ticks + 8, |app| {
+        spot_state(app, satellite) == SpotState::Open
+    });
+
+    let stowage = |app: &App| {
+        let contents = app
+            .world()
+            .get::<kyper_sim::salvage::HatchContents>(satellite);
+        contents.unwrap().of(0)
+    };
+    assert_eq!(
+        stowage(&app),
+        Stowage {
+            loot: kit,
+            materials
+        }
+    );
+    let take = |part| InventoryAction::TakeFromHatch {
+        derelict: satellite,
+        spot: 0,
+        part,
+    };
+    let held = |app: &App| app.world().get::<Hold>(ship).unwrap().materials();
+    press_inventory(
+        &mut app,
+        ship,
+        take(HatchPart::Material(MaterialKind::DroneCore)),
+    );
+    assert_eq!(
+        stowage(&app),
+        Stowage {
+            loot: kit,
+            materials
+        },
+        "there is none"
+    );
+    press_inventory(
+        &mut app,
+        ship,
+        take(HatchPart::Material(MaterialKind::Scrap)),
+    );
+    assert_eq!(
+        held(&app),
+        Materials::of(MaterialKind::Scrap, 3),
+        "as many as fit"
+    );
+    assert_eq!(stowage(&app).materials.units_of(MaterialKind::Scrap), 2);
+    press_inventory(&mut app, ship, take(HatchPart::Loot));
+    assert_eq!(stowage(&app).loot, kit, "no room for it");
+
+    let mut hold = app.world_mut().get_mut::<Hold>(ship).unwrap();
+    hold.set_crystals(Crystals::NONE);
+    for part in [
+        HatchPart::Loot,
+        HatchPart::Material(MaterialKind::Scrap),
+        HatchPart::Material(MaterialKind::Electronics),
+    ] {
+        press_inventory(&mut app, ship, take(part));
+    }
+    assert_eq!(held(&app), materials);
+    assert_eq!(item_count(&app, ship, ItemKind::RepairKit), 1);
+    assert_eq!(stowage(&app), Stowage::EMPTY);
+}
+
+/// Thrown out, materials float one by one, and go back in on a press.
+#[test]
+fn materials_are_thrown_out_and_taken_like_items() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    let scrap = Thing::Material(MaterialKind::Scrap);
+    let mut hold = app.world_mut().get_mut::<Hold>(ship).unwrap();
+    assert_eq!(hold.add_up_to(scrap, 3, &HoldConfig::default()), 3);
+    press_inventory(
+        &mut app,
+        ship,
+        InventoryAction::Drop {
+            thing: scrap,
+            count: 2,
+        },
+    );
+    let held = |app: &App| {
+        app.world()
+            .get::<Hold>(ship)
+            .unwrap()
+            .gear()
+            .count_of(scrap)
+    };
+    assert_eq!(held(&app), 1);
+    assert_eq!(
+        pickups(&mut app),
+        [(); 2].map(|_| Pickup::Material(MaterialKind::Scrap))
+    );
+    let mut loose = app.world_mut().query_filtered::<Entity, With<Pickup>>();
+    let nearest = loose.iter(app.world()).min().unwrap();
+    press_inventory(&mut app, ship, InventoryAction::Take(nearest));
+    assert_eq!(held(&app), 2);
+    assert_eq!(pickups(&mut app).len(), 1);
+}
+
+/// Seekers, sentries, grapplers, nests and Guard scouts leave a drone core where they are
+/// destroyed, near enough to find.
+#[test]
+fn destroyed_machines_leave_a_drone_core() {
+    let at = Vec2::new(0.0, 30.0);
+    for machine in ["seeker", "sentry", "grappler", "nest", "scout"] {
+        let mut app = empty_app();
+        let target = match machine {
+            "seeker" => spawn_test_seeker(&mut app, at),
+            "sentry" => {
+                let rock = spawn_test_asteroid(&mut app, at, 3.0);
+                spawn_test_sentry(&mut app, rock, Vec2::NEG_Y)
+            }
+            "grappler" => spawn_test_grappler(&mut app, at),
+            "nest" => spawn_test_nest(&mut app, at).0,
+            _ => spawn_test_scout(&mut app, at),
+        };
+        app.update();
+        let from = pos(&app, target);
+        let velocity = app.world().get::<avian2d::prelude::LinearVelocity>(target);
+        let speed = velocity.map_or(0.0, |velocity| velocity.length());
+        hit(&mut app, target, 1000.0);
+        app.update();
+        let cores = |app: &mut App| {
+            let mut loose = app.world_mut().query::<(Entity, &Pickup)>();
+            let cores = loose
+                .iter(app.world())
+                .filter(|(_, pickup)| **pickup == Pickup::Material(MaterialKind::DroneCore))
+                .map(|(entity, _)| entity);
+            cores.collect::<Vec<_>>()
+        };
+        let left = cores(&mut app);
+        assert_eq!(left.len(), 1, "{machine}");
+        // Hit again, as a sentry's wreck can be.
+        if app.world().get_entity(target).is_ok() {
+            hit(&mut app, target, 1000.0);
+        }
+        run_ticks(&mut app, 128);
+        assert_eq!(cores(&mut app), left, "{machine}");
+        // It drifts on as the machine did, but no blast throws it.
+        let strayed = pos(&app, left[0]).distance(from);
+        let drift = 2.0 * speed;
+        assert!(
+            strayed < 5.0 + drift,
+            "the {machine}'s core is {strayed} m off"
+        );
+    }
+}
+
+/// Neither a seeker that goes off at something nor a scavenger's drone leaves one.
+#[test]
+fn other_ends_leave_no_drone_core() {
+    let mut app = empty_app();
+    spawn_test_ship(&mut app, Vec2::ZERO);
+    spawn_test_asteroid(&mut app, Vec2::new(4.0, 0.0), 1.5);
+    let seeker = spawn_test_seeker(&mut app, Vec2::new(7.5, 0.0));
+    let (_, drone) = spawn_test_nest(&mut app, Vec2::new(0.0, 60.0));
+    app.update();
+    hit(&mut app, drone, 1000.0);
+    run_until(&mut app, 128, |app| app.world().get_entity(seeker).is_err());
+    assert!(app.world().get_entity(seeker).is_err(), "it went off");
+    assert!(app.world().get_entity(drone).is_err(), "shot down");
+    app.update();
+    let core = Pickup::Material(MaterialKind::DroneCore);
+    assert!(!pickups(&mut app).contains(&core));
 }
 
 // --- Sentries --------------------------------------------------------------------------
@@ -11870,7 +12115,7 @@ fn spawn_test_derelict(
         0.0,
     );
     let derelict = app.world_mut().spawn(bundle).id();
-    app.world_mut().get_mut::<DerelictLoot>(derelict).unwrap().0[0] = loot;
+    app.world_mut().get_mut::<DerelictLoot>(derelict).unwrap().0[0] = loot.into();
     derelict
 }
 
@@ -11942,6 +12187,7 @@ fn hatch_contents(app: &App, derelict: Entity, spot: usize) -> kyper_sim::salvag
         .get::<kyper_sim::salvage::HatchContents>(derelict)
         .unwrap()
         .of(spot)
+        .loot
 }
 
 /// A beam on a satellite opens its hatch, which keeps what it holds until the ship takes
@@ -12005,6 +12251,7 @@ fn a_beam_on_a_satellite_opens_it_and_the_ship_takes_its_loot() {
         InventoryAction::TakeFromHatch {
             derelict: satellite,
             spot: 0,
+            part: HatchPart::Loot,
         },
     );
     assert_eq!(item_count(&app, ship, ItemKind::RepairKit), 1);
@@ -12037,6 +12284,7 @@ fn taking_from_a_hatch_needs_the_beam_on_it() {
         InventoryAction::TakeFromHatch {
             derelict: satellite,
             spot: 0,
+            part: HatchPart::Loot,
         },
     );
     assert_eq!(item_count(&app, ship, ItemKind::Flare), 0);
@@ -12055,10 +12303,10 @@ fn a_beam_on_a_wreck_opens_its_hatches_one_by_one_in_order() {
         .get_mut::<kyper_sim::salvage::DerelictLoot>(wreck)
         .unwrap()
         .0
-        .fill(Loot::Crystals {
+        .fill(Stowage::from(Loot::Crystals {
             kind: CrystalKind::Common,
             units: 5,
-        });
+        }));
     let ship = spawn_test_ship(&mut app, Vec2::new(0.0, -15.0));
     app.update();
     hold_beam(&mut app, ship, Vec2::Y, true);
@@ -12184,10 +12432,11 @@ fn a_hatch_keeps_what_does_not_fit_for_anyone() {
     app.world_mut()
         .get_mut::<kyper_sim::salvage::HatchContents>(satellite)
         .unwrap()
-        .0[0] = Some(rare(10));
+        .0[0] = Some(rare(10).into());
     let take = InventoryAction::TakeFromHatch {
         derelict: satellite,
         spot: 0,
+        part: HatchPart::Loot,
     };
     press_inventory(&mut app, ship, take);
     let hold = app.world().get::<Hold>(ship).unwrap().crystals();
@@ -12240,8 +12489,9 @@ fn an_abandoned_ship_becomes_a_derelict_holding_what_it_carried() {
         .single(app.world())
         .unwrap();
     assert_eq!(derelict.kind, DerelictKind::Ship(heavy));
+    let loot: Vec<Loot> = loot.0.iter().map(|stowage| stowage.loot).collect();
     assert_eq!(
-        loot.0,
+        loot,
         [
             Loot::Crystals {
                 kind: CrystalKind::Common,
@@ -12273,8 +12523,10 @@ fn an_abandoned_free_ship_does_not_hold_its_cannon() {
     app.world_mut().trigger(AbandonShip { entity: ship });
     app.world_mut().flush();
     let mut loot = app.world_mut().query::<&DerelictLoot>();
-    let loot = &loot.single(app.world()).unwrap().0;
-    assert_eq!(*loot, [Loot::Weapon(WeaponKind::Cannon)]);
+    let [stowage] = loot.single(app.world()).unwrap().0[..] else {
+        panic!("one hatch, for the cannon")
+    };
+    assert_eq!(stowage.loot, Loot::Weapon(WeaponKind::Cannon));
 }
 
 /// A module taken from a hatch goes into the hold as gear, by its weight; it isn't fitted.
@@ -12302,6 +12554,7 @@ fn a_salvaged_module_is_carried_not_fitted() {
         InventoryAction::TakeFromHatch {
             derelict: satellite,
             spot: 0,
+            part: HatchPart::Loot,
         },
     );
     let hold_config = app.world().resource::<HoldConfig>().clone();
@@ -12354,7 +12607,8 @@ fn two_beams_on_one_wreck_work_different_hatches() {
             state: SpotState::Sealed,
         })
         .collect();
-    app.world_mut().get_mut::<DerelictLoot>(wreck).unwrap().0 = vec![Loot::Nothing; hatches.len()];
+    app.world_mut().get_mut::<DerelictLoot>(wreck).unwrap().0 =
+        vec![Loot::Nothing.into(); hatches.len()];
     let a = spawn_test_ship(&mut app, Vec2::new(-1.4, -15.0));
     let b = spawn_test_ship(&mut app, Vec2::new(-14.0, -3.0));
     app.update();
@@ -12727,6 +12981,28 @@ fn ai_salvages_a_nearby_satellite() {
         1,
         "and pick up what was inside"
     );
+}
+
+/// Materials too, out of a hatch and loose.
+#[test]
+fn ai_collects_materials() {
+    use kyper_sim::salvage::{DerelictLoot, Loot};
+    let mut app = empty_app();
+    let at = Vec2::new(-12.0, 15.0);
+    let satellite = spawn_test_derelict(&mut app, DerelictKind::Satellite, at, Loot::Nothing);
+    app.world_mut()
+        .get_mut::<DerelictLoot>(satellite)
+        .unwrap()
+        .0[0]
+        .materials = Materials::of(MaterialKind::Electronics, 3);
+    let core = Pickup::Material(MaterialKind::DroneCore);
+    spawn_test_pickup(&mut app, Vec2::new(14.0, 10.0), core);
+    let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+    let held = |app: &App| app.world().get::<Hold>(ai).unwrap().materials();
+    let mut wanted = Materials::of(MaterialKind::Electronics, 3);
+    wanted.add(Materials::of(MaterialKind::DroneCore, 1));
+    run_until(&mut app, 64 * 30, |app| held(app) == wanted);
+    assert_eq!(held(&app), wanted);
 }
 
 // --- AI and the items it launches and drops ----------------------------------------------
@@ -13851,11 +14127,11 @@ fn free_parts_leave_a_match_by_no_way() {
     app.world_mut().flush();
     let mut loot = app.world_mut().query::<&kyper_sim::salvage::DerelictLoot>();
     let mut left = Gear::default();
-    for loot in &loot.single(app.world()).unwrap().0 {
-        let kyper_sim::salvage::Loot::Module(module) = loot else {
-            panic!("{loot:?} left aboard");
+    for stowage in &loot.single(app.world()).unwrap().0 {
+        let kyper_sim::salvage::Loot::Module(module) = stowage.loot else {
+            panic!("{stowage:?} left aboard");
         };
-        left.modules.push(*module);
+        left.modules.push(module);
     }
     assert_eq!(sorted_modules(&left), own, "abandoned");
 
@@ -14067,6 +14343,7 @@ fn an_ai_ship_starts_with_gear_of_its_own_and_drops_it() {
             Pickup::Item(kind) => dropped_items.push(*kind),
             Pickup::DamagedPart(part) => panic!("{part:?} of an unhurt ship"),
             Pickup::Valuable(kind) => panic!("{kind:?} of a ship without any"),
+            Pickup::Material(kind) => panic!("{kind:?} of a ship without any"),
             Pickup::Crystals { .. } => {}
         }
     }
@@ -16865,7 +17142,10 @@ fn what_a_ship_leaves_behind_is_as_damaged_as_it_was() {
             app.update();
             let mut derelicts = app.world_mut().query::<&DerelictLoot>();
             let loot = derelicts.single(app.world()).unwrap();
-            loot.0.iter().filter_map(|loot| loot.thing()).collect()
+            loot.0
+                .iter()
+                .filter_map(|stowage| stowage.loot.thing())
+                .collect()
         };
         let count = |thing| loose.iter().filter(|&&dropped| dropped == thing).count();
         assert_eq!(count(Thing::DamagedPart(jets)), 2, "{loose:?}");
@@ -17276,10 +17556,18 @@ fn a_ship_full_of_rockets_and_mines_blows_up_from_a_bolt() {
     }
 }
 
-/// What the only derelict holds behind its sealed hatches.
-fn sealed_loot(app: &mut App) -> Vec<kyper_sim::salvage::Loot> {
+/// All the only derelict holds behind its sealed hatches.
+fn sealed_stowage(app: &mut App) -> Vec<Stowage> {
     let mut loot = app.world_mut().query::<&kyper_sim::salvage::DerelictLoot>();
     loot.single(app.world()).unwrap().0.clone()
+}
+
+/// The same without the materials beside it.
+fn sealed_loot(app: &mut App) -> Vec<kyper_sim::salvage::Loot> {
+    sealed_stowage(app)
+        .into_iter()
+        .map(|stowage| stowage.loot)
+        .collect()
 }
 
 /// Destroys `ship` with a weak hit on its core, so that it ends as a derelict.
@@ -17397,6 +17685,40 @@ fn a_derelict_ship_has_a_hatch_for_everything_aboard() {
     assert_eq!(sealed_loot(&mut app).len(), 40);
     let mut derelicts = app.world_mut().query::<&Derelict>();
     assert_eq!(derelicts.single(app.world()).unwrap().spots.len(), 40);
+}
+
+/// Its scrap and electronics lie beside what it carried; the materials it carried have a hatch
+/// for each kind. One that carried nothing has nothing to salvage.
+#[test]
+fn a_derelict_ship_has_materials_of_its_own_beside_its_cargo() {
+    use kyper_sim::salvage::Loot;
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    give_items(&mut app, ship, ItemKind::Flare, 60);
+    let core = Thing::Material(MaterialKind::DroneCore);
+    let mut hold = app.world_mut().get_mut::<Hold>(ship).unwrap();
+    assert_eq!(hold.add_up_to(core, 4, &HoldConfig::default()), 4);
+    bring_down(&mut app, ship);
+    let hatches = sealed_stowage(&mut app);
+    assert_eq!(hatches.len(), 61);
+    let carried = hatches[60];
+    assert_eq!(carried.loot, Loot::Nothing);
+    assert_eq!(carried.materials.units_of(MaterialKind::DroneCore), 4);
+    let own: u32 = hatches[..60]
+        .iter()
+        .map(|hatch| {
+            assert_eq!(hatch.loot, Loot::Item(ItemKind::Flare));
+            hatch.materials.units_of(MaterialKind::Scrap)
+        })
+        .sum();
+    assert!((12..=45).contains(&own), "about 27 scrap: {own}");
+
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    bring_down(&mut app, ship);
+    assert_eq!(sealed_stowage(&mut app), []);
 }
 
 /// Of what an exploding ship carried some flies off and the rest is gone; nothing is made up,

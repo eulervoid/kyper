@@ -25,6 +25,7 @@ use crate::hold::{Hold, Thing};
 use crate::item::ItemKind;
 pub use crate::loadout_fitting::{LastSegment, LoadoutFitting, OwnPart, OwnParts, OwnSegment};
 use crate::match_loop::MatchSettings;
+use crate::material::Materials;
 use crate::part_damage::{ConditionPercent, DamagedPart, FittedConditions, PartConditions};
 use crate::ship::Ship;
 use crate::valuable::Valuable;
@@ -105,8 +106,8 @@ impl Loadout {
     }
 }
 
-/// Any number of things: items, weapons, modules and valuables one entry each, crystals, which come in
-/// the hundreds, as a count of each kind.
+/// Any number of things: items, weapons, modules and valuables one entry each, crystals and
+/// materials, which come in numbers, as a count of each kind.
 #[derive(Reflect, Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Gear {
     pub items: Vec<ItemKind>,
@@ -119,6 +120,8 @@ pub struct Gear {
     #[serde(default)]
     pub valuables: Vec<Valuable>,
     #[serde(default)]
+    pub materials: Materials,
+    #[serde(default)]
     pub crystals: Crystals,
 }
 
@@ -129,6 +132,7 @@ impl Gear {
             && self.modules.is_empty()
             && self.damaged_parts.is_empty()
             && self.valuables.is_empty()
+            && self.materials.is_empty()
             && self.crystals.is_empty()
     }
 
@@ -138,6 +142,7 @@ impl Gear {
         self.modules.extend(other.modules);
         self.damaged_parts.extend(other.damaged_parts);
         self.valuables.extend(other.valuables);
+        self.materials.add(other.materials);
         self.crystals.add(other.crystals);
     }
 
@@ -154,12 +159,14 @@ impl Gear {
             Thing::Module(module) => self.modules.extend(repeat_n(module, entries)),
             Thing::DamagedPart(part) => self.damaged_parts.extend(repeat_n(part, entries)),
             Thing::Valuable(kind) => self.valuables.extend(repeat_n(kind, entries)),
+            Thing::Material(kind) => self.materials.add(Materials::of(kind, count)),
             Thing::Crystal(kind) => self.crystals.add(Crystals::of(kind, count)),
         }
     }
 
     /// Its entries, each with how many things it stands for: the crystals by kind, the most
-    /// valuable first, then every item, weapon, module and valuable, which stand for one each.
+    /// valuable first, then every item, weapon, module and valuable, which stand for one each,
+    /// and the materials by kind.
     pub fn entries(&self) -> impl Iterator<Item = (Thing, u32)> + '_ {
         let crystals = self.crystals.kinds();
         let crystals = crystals.map(|(kind, units)| (Thing::Crystal(kind), units));
@@ -174,7 +181,17 @@ impl Gear {
             .chain(modules)
             .chain(damaged)
             .chain(valuables);
-        crystals.chain(single.map(|thing| (thing, 1)))
+        let materials = self.materials.kinds();
+        let materials = materials.map(|(kind, units)| (Thing::Material(kind), units));
+        crystals
+            .chain(single.map(|thing| (thing, 1)))
+            .chain(materials)
+    }
+
+    /// Every single thing in it, in the order of [`Self::entries`].
+    pub fn things(&self) -> impl Iterator<Item = Thing> + '_ {
+        self.entries()
+            .flat_map(|(thing, count)| repeat_n(thing, count as usize))
     }
 
     /// How many of `thing` it has.
@@ -191,6 +208,7 @@ impl Gear {
             Thing::Valuable(kind) => {
                 self.valuables.iter().filter(|&&own| own == kind).count() as u32
             }
+            Thing::Material(kind) => self.materials.units_of(kind),
             Thing::Crystal(kind) => self.crystals.units_of(kind),
         }
     }
@@ -218,6 +236,7 @@ impl Gear {
             Thing::Module(module) => take_first(&mut self.modules, &module, count),
             Thing::DamagedPart(part) => take_first(&mut self.damaged_parts, &part, count),
             Thing::Valuable(kind) => take_first(&mut self.valuables, &kind, count),
+            Thing::Material(kind) => self.materials.take_of(kind, count),
             Thing::Crystal(kind) => self.crystals.take_of(kind, count).units(),
         }
     }

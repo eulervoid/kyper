@@ -1622,7 +1622,8 @@ pub(crate) fn loot_crystals(
             | Pickup::Weapon(_)
             | Pickup::Module(_)
             | Pickup::DamagedPart(_)
-            | Pickup::Valuable(_),
+            | Pickup::Valuable(_)
+            | Pickup::Material(_),
         )
         | Err(_) => Crystals::NONE,
     }

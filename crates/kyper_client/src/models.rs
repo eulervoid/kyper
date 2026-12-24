@@ -93,6 +93,9 @@ pub enum Model {
     Relic,
     DataCore,
     WarpBeacon,
+    Scrap,
+    Electronics,
+    DroneCore,
     /// In flight too.
     Rocket,
 }
@@ -121,7 +124,7 @@ pub const DOCKING_UPPER_ARM_LENGTH: f32 = 2.0;
 pub const DOCKING_FOREARM_LENGTH: f32 = 1.9;
 
 impl Model {
-    const ALL: [Model; 37] = [
+    const ALL: [Model; 40] = [
         Model::MiningLaserTurret,
         Model::CannonTurret,
         Model::ChargeCannonTurret,
@@ -158,6 +161,9 @@ impl Model {
         Model::Relic,
         Model::DataCore,
         Model::WarpBeacon,
+        Model::Scrap,
+        Model::Electronics,
+        Model::DroneCore,
         Model::Rocket,
     ];
 
@@ -199,6 +205,9 @@ impl Model {
             Model::Relic => "item_relic.glb",
             Model::DataCore => "item_data_core.glb",
             Model::WarpBeacon => "item_warp_beacon.glb",
+            Model::Scrap => "item_scrap.glb",
+            Model::Electronics => "item_electronics.glb",
+            Model::DroneCore => "item_drone_core.glb",
             Model::Rocket => "item_rocket.glb",
         }
     }
@@ -241,6 +250,9 @@ impl Model {
             | Model::Relic
             | Model::DataCore
             | Model::WarpBeacon
+            | Model::Scrap
+            | Model::Electronics
+            | Model::DroneCore
             | Model::Rocket => SightFog::Fogged,
         }
     }
@@ -317,6 +329,9 @@ impl Model {
                 | Model::Relic
                 | Model::DataCore
                 | Model::WarpBeacon
+                | Model::Scrap
+                | Model::Electronics
+                | Model::DroneCore
                 | Model::Rocket,
                 Lamp::NavRed | Lamp::NavGreen,
             ) => flash(1.0, 0.2, 0.0, 5.0),
@@ -1420,6 +1435,9 @@ mod tests {
                     | Model::Relic
                     | Model::DataCore
                     | Model::WarpBeacon
+                    | Model::Scrap
+                    | Model::Electronics
+                    | Model::DroneCore
                     | Model::Rocket
             );
             assert_eq!(load(model).team_paint.is_some(), painted, "{model:?}");

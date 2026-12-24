@@ -59,7 +59,7 @@ use crate::part_damage::PartConditions;
 use crate::pickup::{Pickup, PickupConfig};
 use crate::rng::SimRng;
 use crate::seeker::Seeker;
-use crate::ship::{Ship, ShipConfig, ShipInactive};
+use crate::ship::{NextRuns, Ship, ShipInactive};
 use crate::ship_stats::ShipStats;
 use crate::slice::CrossSection;
 use crate::weapon::Weapons;
@@ -917,8 +917,7 @@ pub(crate) fn fly_transports(
     role: Res<SimRole>,
     time: Res<Time>,
     config: Res<TransportConfig>,
-    ship_config: Res<ShipConfig>,
-    settings: Res<MatchSettings>,
+    next_runs: NextRuns,
     arena: Res<ArenaConfig>,
     spatial: SpatialQuery,
     obstacles: Query<(), Obstacle>,
@@ -1074,7 +1073,7 @@ pub(crate) fn fly_transports(
                         .entity(transport.caller)
                         .insert(ShipInactive::Extracted {
                             banked: load,
-                            respawn_tick: ship_config.respawn_tick(tick.0, settings.death_rule),
+                            respawn_tick: next_runs.respawn_tick(transport.caller),
                         });
                 }
                 true
@@ -1542,12 +1541,10 @@ pub(crate) fn breach_containers(
 /// with it.
 pub(crate) fn shoot_down_transports(
     mut commands: Commands,
-    tick: Res<SimTick>,
     mut rng: ResMut<SimRng>,
     pickup_config: Res<PickupConfig>,
     crystal_config: Res<CrystalConfig>,
-    ship_config: Res<ShipConfig>,
-    settings: Res<MatchSettings>,
+    next_runs: NextRuns,
     mut destroyed: MessageReader<Destroyed>,
     transports: Query<(&Transport, &Position, &LinearVelocity)>,
     mut ships: Query<(&mut Hold, &mut Weapons, &mut Loadout), With<Ship>>,
@@ -1581,7 +1578,7 @@ pub(crate) fn shoot_down_transports(
                     .entity(transport.caller)
                     .try_insert(ShipInactive::Destroyed {
                         at: position.0,
-                        respawn_tick: ship_config.respawn_tick(tick.0, settings.death_rule),
+                        respawn_tick: next_runs.respawn_tick(transport.caller),
                     });
             }
             TransportState::WarpingIn { .. }

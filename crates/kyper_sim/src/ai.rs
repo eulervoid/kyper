@@ -75,7 +75,7 @@ use crate::weapon::{WeaponKind, Weapons};
 use crate::{SimSet, is_authoritative};
 pub(crate) use combat::fight_trigger;
 pub use combat::{CircleDirection, StationaryFighter, Weave};
-pub use config::AiConfig;
+pub use config::{AiConfig, NextRunConfig};
 use flying::fly_to_goals;
 pub use gear::StartingGearOdds;
 pub(crate) use goals::choose_goals;

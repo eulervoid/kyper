@@ -711,6 +711,57 @@ fn match_with_a_player_and_ai_ships(ai_count: usize) -> (App, Entity) {
     (app, player)
 }
 
+/// In a permadeath match an AI pilot flies another run a while after its last one ended, as
+/// long as there is time for it; a player is out.
+#[test]
+fn ai_pilots_fly_on_in_a_permadeath_match_while_there_is_time() {
+    let (mut app, player) = match_with_a_player_and_ai_ships(1);
+    let pilot = app
+        .world_mut()
+        .query_filtered::<Entity, With<AiPilot>>()
+        .single(app.world())
+        .unwrap();
+    // Keeps the match going when `P1` is out.
+    let config = app.world().resource::<ShipConfig>().clone();
+    let other = spawn_ship(
+        &mut app.world_mut().commands(),
+        &config,
+        Vec2::new(5.0, 0.0),
+    );
+    app.world_mut().flush();
+    app.world_mut().resource_mut::<AiConfig>().next_run = Some(NextRunConfig {
+        after_ticks: 64,
+        least_left_ticks: 640,
+    });
+    let respawn_tick = |app: &App, ship| {
+        app.world()
+            .get::<ShipInactive>(ship)
+            .expect("destroyed")
+            .respawn_tick()
+    };
+    destroy_ship(&mut app, player);
+    destroy_ship(&mut app, pilot);
+    assert_eq!(respawn_tick(&app, player), None);
+    assert!(respawn_tick(&app, pilot).is_some());
+    run_until(&mut app, 128, |app| {
+        app.world().get::<ShipInactive>(pilot).is_none()
+    });
+    assert!(app.world().get::<ShipInactive>(pilot).is_none());
+    assert!(app.world().get::<ShipInactive>(player).is_some());
+    assert!(pos(&app, pilot).distance(pos(&app, other)) > 40.0);
+
+    // Too late for another one.
+    let end_tick = app.world().resource::<RunningMatch>().end_tick();
+    app.world_mut()
+        .resource_mut::<AiConfig>()
+        .next_run
+        .as_mut()
+        .unwrap()
+        .least_left_ticks = end_tick as u32;
+    destroy_ship(&mut app, pilot);
+    assert_eq!(respawn_tick(&app, pilot), None);
+}
+
 /// How each ship's run ended, by name.
 fn fates(app: &App) -> Vec<(String, ShipFate)> {
     let results = app.world().resource::<MatchResults>();
@@ -8171,6 +8222,9 @@ fn goal_name(goal: AiGoal) -> &'static str {
 /// `KYPER_SCORECARD_GUARDS=absent` leaves the Guards out (or names a stage, as in
 /// `GuardSchedule::parse`). `KYPER_SCORECARD_PLAYER=1` replaces one AI ship with a stand-in
 /// for a player, on the free loadout ([`spawn_stand_in_player`]).
+/// Each pilot flies one run, so its fate is that run's; `KYPER_SCORECARD_NEXT_RUNS=1` lets
+/// them fly on (`AiConfig::next_run`), to see how many are in play late in a match: then a
+/// fate is the last run's.
 /// Run with `--release -- --ignored --nocapture`.
 #[test]
 #[ignore]
@@ -8925,6 +8979,9 @@ fn play_scored_match(seed: u64) -> MatchScore {
         spawn_stand_in_player(&mut app);
     }
     log_pilot_trouble(&mut app);
+    if std::env::var_os("KYPER_SCORECARD_NEXT_RUNS").is_none() {
+        app.world_mut().resource_mut::<AiConfig>().next_run = None;
+    }
     if let Ok(chance) = std::env::var("KYPER_SCORECARD_RIG_CHANCE") {
         app.world_mut()
             .resource_mut::<AiConfig>()

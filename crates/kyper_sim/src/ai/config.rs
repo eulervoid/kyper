@@ -6,6 +6,15 @@ use super::gear::StartingGearOdds;
 use super::temperament::{Leanings, Temperament};
 use crate::TICK_HZ;
 
+/// When a pilot whose run ended in a permadeath match flies the next one, on the free loadout.
+#[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NextRunConfig {
+    /// How long (ticks) after its last run ended.
+    pub after_ticks: u32,
+    /// How much of the match (ticks) has to be left by then: enough to mine and get out.
+    pub least_left_ticks: u32,
+}
+
 #[derive(Resource, Reflect, Debug, Clone)]
 #[reflect(Resource)]
 pub struct AiConfig {
@@ -30,6 +39,9 @@ pub struct AiConfig {
     /// `precious_cargo` (credits) or more aboard, before the Guards' Lockdown.
     pub leave_margin_secs: f32,
     pub precious_cargo: f32,
+    /// AI pilots fly on after a run in a permadeath match, unlike players, so that a long
+    /// match doesn't empty. `None`: one run each.
+    pub next_run: Option<NextRunConfig>,
     /// How fast (m/s) a pilot reckons it gets across the arena, rocks and all.
     pub travel_speed: f32,
     /// How long (s) a pilot reckons it takes from its transport's arrival to its departure:
@@ -277,6 +289,10 @@ impl Default for AiConfig {
             evacuate_fill: 0.6,
             leave_margin_secs: 12.0,
             precious_cargo: 40.0,
+            next_run: Some(NextRunConfig {
+                after_ticks: 45 * TICK_HZ as u32,
+                least_left_ticks: 4 * 60 * TICK_HZ as u32,
+            }),
             travel_speed: 10.0,
             docking_secs: 7.0,
             // An average wreck hatch counts for about 48 credits.

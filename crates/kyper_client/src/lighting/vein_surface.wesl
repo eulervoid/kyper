@@ -104,7 +104,8 @@ fn vein_surface(
         vein.reflectance = 0.7;
     } else {
         // Liquid standing in the cracks, wider than a seam, bulging up between their edges.
-        let pool = width * 1.35;
+        // How wide depends less on how rich the rock is: dark on dark stone, a fine line would be lost.
+        let pool = width * 1.7 / sqrt(veins.richness);
         vein.cover = line_cover(cells.r, pool, half_pixel);
         let edge = smoothstep(0.3, 1.0, cells.r / max(pool, 0.001));
         vein.color = mix(vec3(0.055, 0.05, 0.06), vec3(0.23, 0.2, 0.27), edge);

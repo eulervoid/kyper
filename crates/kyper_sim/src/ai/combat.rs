@@ -7,16 +7,18 @@ use rand::RngExt;
 
 use super::AiConfig;
 use super::steering::FlightCourse;
-use crate::SimTick;
 use crate::arena::{ArenaConfig, ArenaPart};
 use crate::explosion::Burst;
 use crate::health::Shield;
 use crate::input::Steering;
 use crate::rng::SimRng;
 use crate::rocket::RocketConfig;
+use crate::ship_end::ShipEndConfig;
 use crate::weapon::{
-    Charge, Heat, Payload, Projectile, ProjectileKind, Weapon, WeaponConfigs, WeaponKind, Weapons,
+    Charge, Heat, HitSurface, Payload, Projectile, ProjectileKind, Weapon, WeaponConfigs,
+    WeaponKind, Weapons,
 };
+use crate::{SimTick, TICK_HZ};
 
 /// Fights the way pilots did before they moved in fights: flies to a fixed distance and
 /// stays there, dodges nothing, never takes cover, and flees for as long as it sees the
@@ -119,6 +121,62 @@ pub(crate) fn fight_trigger(
             let burst_cycle = (config.burst_ticks + config.burst_pause_ticks).max(1) as u64;
             on_target && since.is_some_and(|since| since % burst_cycle < config.burst_ticks as u64)
         }
+    }
+}
+
+/// The most damage a hit of a careful finish does ([`super::Finish::Careful`]).
+pub(super) fn careful_damage(ship_ends: &ShipEndConfig, config: &AiConfig) -> f32 {
+    ship_ends.explosive_damage * config.careful_damage_share
+}
+
+/// The damage per second `weapon` keeps up on a ship's parts with hits of `careful_damage` at
+/// most; `None` for one whose every hit does more or is a blast.
+pub(super) fn careful_damage_rate(
+    weapon: WeaponKind,
+    careful_damage: f32,
+    configs: &WeaponConfigs,
+) -> Option<f32> {
+    match weapon {
+        WeaponKind::MiningLaser => Some(configs.sustained_damage_rate(weapon, HitSurface::Hull)),
+        WeaponKind::Cannon => (configs.cannon.damage <= careful_damage)
+            .then(|| configs.sustained_damage_rate(weapon, HitSurface::Hull)),
+        WeaponKind::ChargeCannon => {
+            let cannon = &configs.charge_cannon;
+            let damage = careful_damage.min(cannon.max_damage);
+            let ticks = cannon.ticks_to_charge(damage) + cannon.cooldown_ticks;
+            (cannon.min_damage <= careful_damage)
+                .then(|| damage * TICK_HZ as f32 / ticks.max(1) as f32)
+        }
+        WeaponKind::GrenadeLauncher => None,
+    }
+}
+
+/// Like [`fight_trigger`], for a careful finish: a charge cannon lets go once charged for
+/// `careful_damage` and `on_target`, and rather misses than charge on to `explosive_damage`.
+/// A grenade launcher stays silent.
+pub(super) fn careful_trigger(
+    weapon: &Weapon,
+    on_target: bool,
+    fire_from_tick: u64,
+    tick: SimTick,
+    configs: &WeaponConfigs,
+    config: &AiConfig,
+    ship_ends: &ShipEndConfig,
+) -> bool {
+    match weapon {
+        Weapon::MiningLaser(_) | Weapon::Cannon(_) => {
+            fight_trigger(weapon, on_target, fire_from_tick, tick, configs, config)
+        }
+        Weapon::ChargeCannon(charge_cannon) => match charge_cannon.charge {
+            Charge::Idle => tick.0 >= fire_from_tick,
+            Charge::Charging { since_tick } => {
+                let cannon = &configs.charge_cannon;
+                let damage_at = |tick| cannon.damage(cannon.charge(since_tick, tick));
+                damage_at(tick.0) < careful_damage(ship_ends, config)
+                    || !on_target && damage_at(tick.0 + 1) < ship_ends.explosive_damage
+            }
+        },
+        Weapon::GrenadeLauncher(_) => false,
     }
 }
 

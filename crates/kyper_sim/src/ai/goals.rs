@@ -6,6 +6,7 @@
 
 mod ambush;
 mod extraction;
+mod finish;
 mod jobs;
 pub(super) mod rigs;
 
@@ -54,10 +55,20 @@ use crate::scavenger::{Scavenger, ScavengerTask};
 use crate::seeker::Seeker;
 use crate::sentry::SentryConfig;
 use crate::ship::{Ship, ShipInactive};
+use crate::ship_end::ShipEndConfig;
 use crate::ship_stats::{ModuleConfig, ShipOutput, ShipStats};
 use crate::slice::CrossSection;
 use crate::transport::{Transport, TransportConfig};
 use crate::weapon::{HitSurface, WeaponConfigs, WeaponKind, Weapons};
+
+/// A ship as `GoalWorld::ships` has it.
+type EnemyShip<'a> = (
+    &'a Position,
+    &'a Weapons,
+    &'a Shield,
+    &'a Health,
+    Option<&'a GuardShip>,
+);
 
 /// What goal choice knows of the world, besides the pilots' own ships.
 #[derive(SystemParam)]
@@ -83,11 +94,24 @@ pub(crate) struct GoalWorld<'w, 's> {
     inventory_config: Res<'w, InventoryConfig>,
     drill_config: Res<'w, DrillConfig>,
     salvage_config: Res<'w, SalvageConfig>,
+    ship_end_config: Res<'w, ShipEndConfig>,
     modules: Res<'w, ModuleConfig>,
     /// What the pilots' ships can still do of what they could undamaged.
     outputs: Query<'w, 's, (&'static ShipStats, &'static ShipOutput), With<Ship>>,
     /// Of the ships in sight, how they move and whether they are drilling, as anyone sees.
     ship_moves: Query<'w, 's, (&'static LinearVelocity, &'static Clamp), With<Ship>>,
+    /// Of the ships in sight, what shows of what they carry ([`jobs::spoils`]).
+    ship_loads: Query<
+        'w,
+        's,
+        (
+            &'static Fitting,
+            &'static Weapons,
+            &'static Hold,
+            &'static CanisterMounts,
+        ),
+        With<Ship>,
+    >,
     ships: Query<
         'w,
         's,
@@ -733,6 +757,7 @@ fn flee(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
     let drags_on = if let AiGoal::Engage {
         enemy: engaged,
         fire_from_tick,
+        ..
     } = situation.goal
     {
         engaged == enemy
@@ -832,6 +857,7 @@ fn take_cover(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
     let AiGoal::Engage {
         enemy,
         fire_from_tick,
+        ..
     } = situation.goal
     else {
         return None;
@@ -861,17 +887,9 @@ pub(super) fn tops_up(shield: &Shield, amount: f32) -> bool {
 /// reason to run. Better gear makes a pilot bolder: the worse the odds
 /// it takes. `margin` asks for that much better odds still.
 fn outmatched(situation: &Situation, world: &GoalWorld, enemy: Entity, margin: f32) -> bool {
-    let config = &world.config;
     let Ok((.., guard)) = world.ships.get(enemy) else {
         return false;
     };
-    let cargo = situation.hold.crystal_share(&world.hold_config);
-    let odds = margin
-        * config.flee_odds
-        * situation.leanings.flee_odds
-        * (1.0 + config.cargo_caution * cargo)
-        * (1.0 + config.crippled_caution * (1.0 - situation.thrust_left))
-        / (1.0 + config.gear_boldness * gear_grade(situation.fitting.spine()) as f32);
     let enemies: Vec<_> = if guard.is_some() {
         situation
             .sight
@@ -883,6 +901,34 @@ fn outmatched(situation: &Situation, world: &GoalWorld, enemy: Entity, margin: f
     } else {
         world.ships.get(enemy).into_iter().collect()
     };
+    let win_secs: f32 = enemies
+        .iter()
+        .map(|(_, _, enemy_shield, enemy_health, _)| {
+            time_to_break(
+                &world.weapon_configs,
+                situation.weapon,
+                enemy_shield.charge,
+                enemy_health.current,
+            )
+        })
+        .sum();
+    survive_secs(situation, world, &enemies) < win_secs * margin * caution(situation, world)
+}
+
+/// How many times as long as a fight takes the pilot wants to last in it.
+fn caution(situation: &Situation, world: &GoalWorld) -> f32 {
+    let config = &world.config;
+    let cargo = situation.hold.crystal_share(&world.hold_config);
+    config.flee_odds
+        * situation.leanings.flee_odds
+        * (1.0 + config.cargo_caution * cargo)
+        * (1.0 + config.crippled_caution * (1.0 - situation.thrust_left))
+        / (1.0 + config.gear_boldness * gear_grade(situation.fitting.spine()) as f32)
+}
+
+/// How long (s) the pilot lasts under the fire of `enemies` at their sustained rates, its
+/// shield charges counted in.
+fn survive_secs(situation: &Situation, world: &GoalWorld, enemies: &[EnemyShip]) -> f32 {
     let shield = situation.shield;
     let shield_charges = situation.hold.count(ItemKind::ShieldCharge) as f32
         * world.item_config.shield_charge_amount.min(shield.max);
@@ -898,20 +944,8 @@ fn outmatched(situation: &Situation, world: &GoalWorld, enemy: Entity, margin: f
             .sum::<f32>()
             .max(1e-3)
     };
-    let survive_secs = (shield.charge + shield_charges).max(0.0) / enemy_rate(HitSurface::Shield)
-        + situation.health.current.max(0.0) / enemy_rate(HitSurface::Hull);
-    let win_secs: f32 = enemies
-        .iter()
-        .map(|(_, _, enemy_shield, enemy_health, _)| {
-            time_to_break(
-                &world.weapon_configs,
-                situation.weapon,
-                enemy_shield.charge,
-                enemy_health.current,
-            )
-        })
-        .sum();
-    survive_secs < win_secs * odds
+    (shield.charge + shield_charges).max(0.0) / enemy_rate(HitSurface::Shield)
+        + situation.health.current.max(0.0) / enemy_rate(HitSurface::Hull)
 }
 
 /// Fight the enemy it would, holding fire for the reaction time from when it first went for
@@ -921,6 +955,7 @@ fn engage(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
     let fire_from_tick = if let AiGoal::Engage {
         enemy: engaged,
         fire_from_tick,
+        ..
     }
     | AiGoal::TakeCover {
         enemy: engaged,
@@ -945,6 +980,7 @@ fn engage(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
     Some(AiGoal::Engage {
         enemy,
         fire_from_tick,
+        finish: finish::finish(situation, world, enemy),
     })
 }
 

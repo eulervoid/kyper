@@ -3,6 +3,7 @@
 
 use bevy::prelude::*;
 
+use super::finish::kill_credits;
 use super::{GoalWorld, Situation, outmatched};
 use crate::ai::combat::medium_distance;
 use crate::ai::{AiGoal, AmbushApproach};
@@ -36,7 +37,7 @@ pub(super) fn ambush(situation: &Situation, world: &GoalWorld, spare_secs: f32) 
         .filter_map(|&prey| {
             let (position, .., guard) = world.ships.get(prey).ok()?;
             let distance = position.0.distance(here);
-            let rich = is_rich(prey, position.0, world);
+            let rich = is_rich(situation, prey, position.0, world);
             let near = distance <= config.engage_range;
             let range = match (leaving, rich) {
                 (true, _) => config.engage_range,
@@ -91,8 +92,8 @@ fn strike_range(situation: &Situation, world: &GoalWorld) -> f32 {
 }
 
 /// Whether beating the ship at `position` promises more than its gear, by what anyone sees: it
-/// is drilling, or its transport is there.
-fn is_rich(prey: Entity, position: Vec2, world: &GoalWorld) -> bool {
+/// is drilling, its transport is there, or it carries enough that the pilot would get.
+fn is_rich(situation: &Situation, prey: Entity, position: Vec2, world: &GoalWorld) -> bool {
     /// This close (m) to its transport it is loading it, or about to.
     const BY_TRANSPORT: f32 = 40.0;
     let drilling = world
@@ -100,6 +101,7 @@ fn is_rich(prey: Entity, position: Vec2, world: &GoalWorld) -> bool {
         .get(prey)
         .is_ok_and(|(_, clamp)| matches!(clamp.drill(), Drill::Drilling { .. }));
     drilling
+        || kill_credits(situation, world, prey) >= world.config.precious_cargo
         || world.transports.iter().any(|(_, transport, at, ..)| {
             transport.caller == prey && at.0.distance(position) <= BY_TRANSPORT
         })

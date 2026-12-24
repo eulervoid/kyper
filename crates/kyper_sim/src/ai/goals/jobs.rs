@@ -11,9 +11,13 @@ use super::{GoalWorld, Situation, rigs};
 use crate::TICK_HZ;
 use crate::ai::{AiGoal, Leanings};
 use crate::clamp::Clamp;
+use crate::crystal::CrystalKind;
 use crate::drill::Drill;
+use crate::fitting::Module;
+use crate::hold::Thing;
 use crate::pickup::Pickup;
 use crate::salvage::{Derelict, HatchContents, Loot, Salvage, SpotState};
+use crate::ship_end::ShipEnd;
 use crate::weapon::HitSurface;
 
 /// Something to earn credits with.
@@ -301,6 +305,58 @@ fn raids(situation: &Situation, world: &GoalWorld) -> impl Iterator<Item = Job> 
                 secs: approach + shooting + config.spill_secs,
             })
         })
+}
+
+/// What a pilot gets out of a rival it destroys.
+pub(super) struct Spoils {
+    pub credits: f32,
+    /// How long (s) it takes to collect.
+    pub secs: f32,
+}
+
+/// What destroying `rival` brings the pilot if it comes to `end`, by what anyone can see of the
+/// ship: how far its cargo pods are filled (taken for common crystals; a ship without pods
+/// doesn't show it), the gun on its turret and the canisters on its mounts, which come off
+/// either way. Its modules are of no use to a pilot, but each has a hatch of the derelict to
+/// open.
+pub(super) fn spoils(
+    situation: &Situation,
+    world: &GoalWorld,
+    rival: Entity,
+    end: ShipEnd,
+) -> Option<Spoils> {
+    let (fitting, weapons, hold, mounts) = world.ship_loads.get(rival).ok()?;
+    let modules = fitting.spine().modules();
+    // The fill strips on the pods show no more than this of the hold.
+    let shown_fill = if modules.contains(&Module::CargoPod) {
+        hold.fill(&world.hold_config)
+    } else {
+        0.0
+    };
+    let hold_units = hold.capacity_grams() / world.hold_config.crystal_grams.max(1);
+    let units = shown_fill * hold_units as f32;
+    let (share_left, secs) = match end {
+        ShipEnd::Explosion => (
+            world.ship_end_config.survival_chance,
+            world.config.spill_secs,
+        ),
+        ShipEnd::Derelict => {
+            // One for each module, one for the weapon and one for the crystals.
+            let hatches = modules.len() as u32 + 2;
+            let ticks = hatches * world.salvage_config.ship_ticks;
+            (1.0, ticks as f32 / TICK_HZ as f32)
+        }
+    };
+    let crystals = situation.sense.gain_from(Loot::Crystals {
+        kind: CrystalKind::Common,
+        units: (units * share_left) as u32,
+    });
+    let weapon = situation.sense.gain_of(Thing::Weapon(weapons.fitted())) * share_left;
+    let mounted = mounts.crystals().credits() as f32;
+    Some(Spoils {
+        credits: crystals + weapon + mounted,
+        secs,
+    })
 }
 
 /// Canisters near our transport, ours or anyone's, are as good as banked once towed there, as

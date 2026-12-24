@@ -10,7 +10,7 @@ use bevy::prelude::*;
 use super::goals::rigs::ticks_to_first_visit;
 use super::goals::tops_up;
 use super::hiding::{HidingPlaces, Suspicion};
-use super::{AiConfig, AiGoal, AiPilot, FleeReason, OwnRig};
+use super::{AiConfig, AiGoal, AiPilot, Finish, FleeReason, OwnRig};
 use crate::concealment::{Optics, Surroundings};
 use crate::decoy::{Decoy, DecoyConfig};
 use crate::drill::DrillConfig;
@@ -311,9 +311,18 @@ impl Carrier<'_> {
             AiGoal::Engage {
                 enemy,
                 fire_from_tick,
-            } if world.tick.0 >= fire_from_tick => self
-                .stop_escaping(world, enemy)
-                .or_else(|| self.rocket(world, ItemKind::Rocket, enemy)),
+                finish,
+            } if world.tick.0 >= fire_from_tick => {
+                let may_blow_it_up = match finish {
+                    Finish::Sure => true,
+                    Finish::Careful { .. } => self.shield_takes_rocket(world, enemy),
+                };
+                self.stop_escaping(world, enemy).or_else(|| {
+                    may_blow_it_up
+                        .then(|| self.rocket(world, ItemKind::Rocket, enemy))
+                        .flatten()
+                })
+            }
             AiGoal::Flee {
                 threat,
                 reason,
@@ -383,6 +392,15 @@ impl Carrier<'_> {
         (known.closing_speed(self.here) <= -world.config.chase_speed)
             .then(|| self.rocket(world, ItemKind::EmpRocket, enemy))
             .flatten()
+    }
+
+    /// Whether the shield of `enemy` has enough left for a rocket's whole blast, so that the
+    /// rocket doesn't destroy the ship even if the pilot's gun hits it meanwhile.
+    fn shield_takes_rocket(&self, world: &ItemWorld, enemy: Entity) -> bool {
+        world
+            .targets
+            .get(enemy)
+            .is_ok_and(|(_, _, _, shield, ..)| shield.charge >= world.rocket_config.blast.damage)
     }
 
     /// A rocket at `target`, led by its flight time and off by the pilot's aim error, if it

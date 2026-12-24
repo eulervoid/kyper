@@ -8652,6 +8652,10 @@ fn ai_scorecard() {
     println!("  hits: {:?}", trouble.hits);
     println!("  destroyed: {:?}", trouble.deaths);
     println!("  destroyed while grappled: {}", trouble.deaths_grappled);
+    println!(
+        "  destroyed by other pilots: {} blown up, {} left derelict",
+        trouble.blown_up_by_pilots, trouble.left_derelict_by_pilots
+    );
     println!("  bumps into rocks: {:?}", trouble.bumps);
     println!("  stalled ticks: {:?}", trouble.stalled_ticks);
     let guard_minutes = trouble.guard_ticks as f32 / (64.0 * 60.0);
@@ -8821,6 +8825,9 @@ struct PilotTrouble {
     deaths_grappled: u32,
     /// And how many were on their way to a transport ([`heads_out`]).
     deaths_on_way_out: u32,
+    /// How the ships ended that other pilots destroyed: blown up, and left derelict.
+    blown_up_by_pilots: u32,
+    left_derelict_by_pilots: u32,
     /// Times a pilot not at its drill ran into a rock, however softly.
     bumps: std::collections::BTreeMap<&'static str, u32>,
     /// Ticks at which a pilot had thrust for `STALL_TICKS` and got less than `STALL_DISTANCE`
@@ -8860,6 +8867,8 @@ impl PilotTrouble {
         }
         self.deaths_grappled += other.deaths_grappled;
         self.deaths_on_way_out += other.deaths_on_way_out;
+        self.blown_up_by_pilots += other.blown_up_by_pilots;
+        self.left_derelict_by_pilots += other.left_derelict_by_pilots;
         self.grappled_ticks += other.grappled_ticks;
         self.guard_rock_hits += other.guard_rock_hits;
         self.guard_bumps += other.guard_bumps;
@@ -8929,6 +8938,7 @@ fn log_pilot_trouble(app: &mut App) {
         )>,
           grapplers: Query<&Grappler>,
           guards: Query<Entity, (With<GuardShip>, Without<ShipInactive>)>,
+          (all_pilots, inactive): (Query<(), With<AiPilot>>, Query<&ShipInactive>),
           mut guards_touched_at: Local<std::collections::HashMap<Entity, u64>>,
           mut memories: Local<std::collections::HashMap<Entity, TroubleMemory>>,
           mut trouble: ResMut<PilotTrouble>| {
@@ -9023,6 +9033,16 @@ fn log_pilot_trouble(app: &mut App) {
                 };
                 let cause = memory.last_hit.unwrap_or(HitCause::Other);
                 *trouble.deaths.entry((cause, memory.goal)).or_default() += 1;
+                if event
+                    .source
+                    .is_some_and(|source| all_pilots.contains(source))
+                    && let Ok(ShipInactive::Destroyed { end, .. }) = inactive.get(event.entity)
+                {
+                    match end {
+                        ShipEnd::Explosion => trouble.blown_up_by_pilots += 1,
+                        ShipEnd::Derelict => trouble.left_derelict_by_pilots += 1,
+                    }
+                }
                 if memory.grappled_at.is_some_and(|at| tick.0 < at + 64 * 3) {
                     trouble.deaths_grappled += 1;
                 }
@@ -17515,4 +17535,139 @@ fn surplus_empty_derelicts_break_up_the_oldest_first() {
         [0, 30, 40],
         "none of them is empty"
     );
+}
+
+// --- How AI pilots finish a rival ---------------------------------------------------------
+
+/// A pilot with `weapon`, a cannon as a spare and a rocket, 18 m from a rival without a
+/// shield that flies `fitting` with `units` of common crystals aboard.
+fn finish_scene(weapon: WeaponKind, fitting: StockFitting, units: u32) -> (App, Entity, Entity) {
+    let mut app = empty_app();
+    let pilot = spawn_sharp_ai(&mut app, Vec2::ZERO);
+    let rival = spawn_test_ship_of(&mut app, fitting.fitting(), Vec2::new(0.0, 18.0));
+    app.update();
+    fit_weapon(&mut app, pilot, weapon);
+    give_items(&mut app, pilot, ItemKind::Rocket, 1);
+    let config = app.world().resource::<HoldConfig>().clone();
+    let mut hold = app.world_mut().get_mut::<Hold>(pilot).unwrap();
+    assert!(hold.add(Thing::Weapon(WeaponKind::Cannon), &config));
+    let mut rival_ship = app.world_mut().entity_mut(rival);
+    rival_ship.get_mut::<Shield>().unwrap().charge = 0.0;
+    rival_ship
+        .get_mut::<Hold>()
+        .unwrap()
+        .set_crystals(common(units));
+    (app, pilot, rival)
+}
+
+/// How the rival of a [`finish_scene`] ends.
+fn finished(app: &mut App, rival: Entity) -> ShipEnd {
+    run_until(app, 64 * 20, |app| ship_end(app, rival).is_some());
+    ship_end(app, rival).expect("brought down")
+}
+
+/// A pilot brings a rival with full pods down with its spare cannon or weak charges, and an
+/// empty one with all it has.
+#[test]
+fn ai_spares_the_loot_of_a_loaded_rival() {
+    use WeaponKind::{Cannon, ChargeCannon, GrenadeLauncher};
+    for (weapon, finishing_weapon) in [(GrenadeLauncher, Cannon), (ChargeCannon, ChargeCannon)] {
+        let (mut app, pilot, rival) = finish_scene(weapon, StockFitting::Medium, 120);
+        assert_eq!(finished(&mut app, rival), ShipEnd::Derelict, "{weapon:?}");
+        assert_eq!(
+            app.world().get::<Weapons>(pilot).unwrap().fitted(),
+            finishing_weapon
+        );
+        assert_eq!(item_count(&app, pilot, ItemKind::Rocket), 1, "held back");
+
+        let (mut app, _, rival) = finish_scene(weapon, StockFitting::Medium, 0);
+        assert_eq!(finished(&mut app, rival), ShipEnd::Explosion, "{weapon:?}");
+    }
+}
+
+/// With a rocket and a cannon only, a pilot launches the rocket at an empty rival whose shield
+/// is nearly gone, and keeps it for a loaded one.
+#[test]
+fn ai_holds_its_rocket_back_from_a_loaded_rival() {
+    for (units, launches) in [(0, true), (120, false)] {
+        let (mut app, pilot, rival) = finish_scene(WeaponKind::Cannon, StockFitting::Medium, units);
+        app.world_mut().get_mut::<Shield>(rival).unwrap().charge = 60.0;
+        assert_eq!(
+            uses_item(&mut app, pilot, ItemKind::Rocket, 64 * 2),
+            launches,
+            "{units} units aboard"
+        );
+    }
+}
+
+/// How the pilot of a [`finish_scene`] with a grenade launcher means to finish its rival.
+fn finish_chosen(app: &mut App, pilot: Entity) -> Finish {
+    run_until(app, 48, |app| {
+        matches!(ai_goal(app, pilot), AiGoal::Engage { .. })
+    });
+    match ai_goal(app, pilot) {
+        AiGoal::Engage { finish, .. } => finish,
+        goal => panic!("should fight: {goal:?}"),
+    }
+}
+
+/// It takes the sure kill if it wouldn't live through a longer fight, or has no room for the
+/// loot.
+#[test]
+fn ai_takes_the_sure_kill_in_danger_or_with_nothing_to_gain() {
+    let scene = || finish_scene(WeaponKind::GrenadeLauncher, StockFitting::Medium, 120);
+    let careful = Finish::Careful {
+        weapon: WeaponKind::Cannon,
+    };
+    let (mut app, pilot, _) = scene();
+    assert_eq!(finish_chosen(&mut app, pilot), careful);
+
+    let (mut app, pilot, _) = scene();
+    app.world_mut().get_mut::<Shield>(pilot).unwrap().charge = 0.0;
+    assert_eq!(finish_chosen(&mut app, pilot), Finish::Sure, "in danger");
+
+    let (mut app, pilot, _) = scene();
+    let config = app.world().resource::<HoldConfig>().clone();
+    let mut hold = app.world_mut().get_mut::<Hold>(pilot).unwrap();
+    let room = hold.room_for_crystals(&config);
+    hold.add_crystals(common(room), &config);
+    assert_eq!(finish_chosen(&mut app, pilot), Finish::Sure, "no room");
+}
+
+/// It goes by what shows: a light ship has no pods to show its full hold, and nothing tells
+/// that there is a relic in one.
+#[test]
+fn ai_judges_a_rival_by_what_shows() {
+    let (mut app, pilot, _) = finish_scene(WeaponKind::GrenadeLauncher, StockFitting::Light, 100);
+    assert_eq!(finish_chosen(&mut app, pilot), Finish::Sure, "no pods");
+
+    let (mut app, pilot, rival) =
+        finish_scene(WeaponKind::GrenadeLauncher, StockFitting::Medium, 0);
+    let relic = Thing::Valuable(Valuable::Relic);
+    let config = app.world().resource::<HoldConfig>().clone();
+    let mut hold = app.world_mut().get_mut::<Hold>(rival).unwrap();
+    assert!(hold.add(relic, &config));
+    assert_eq!(finish_chosen(&mut app, pilot), Finish::Sure, "a relic");
+}
+
+/// Full pods or a full canister on a mount make a rival worth an ambush from farther off.
+#[test]
+fn ai_goes_farther_to_ambush_a_rival_that_shows_its_load() {
+    for (in_hold, on_mount, ambushes) in [(0, 0, false), (120, 0, true), (0, 60, true)] {
+        let (mut app, pilot, rival) = ambush_scene();
+        teleport(&mut app, rival, Vec2::new(3.0, 60.0));
+        app.world_mut()
+            .get_mut::<Hold>(rival)
+            .unwrap()
+            .set_crystals(common(in_hold));
+        if on_mount > 0 {
+            mount_canister(&mut app, rival, 0, on_mount);
+        }
+        // Weak enough to go out of its way for, and coming closer.
+        app.world_mut().get_mut::<Shield>(rival).unwrap().charge = 50.0;
+        set_velocity(&mut app, rival, Vec2::new(0.0, -5.0));
+        let stalks = |app: &mut App| matches!(ai_goal(app, pilot), AiGoal::Ambush { .. });
+        run_until(&mut app, 64, stalks);
+        assert_eq!(stalks(&mut app), ambushes, "{in_hold} and {on_mount} units");
+    }
 }

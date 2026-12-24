@@ -7,7 +7,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use super::combat::{
-    StationaryFighter, Weave, circle, dodge, face, fight_trigger, medium_distance,
+    StationaryFighter, Weave, careful_trigger, circle, dodge, face, fight_trigger, medium_distance,
     preferred_distance, strafe_direction,
 };
 use super::goals::combat_weapon;
@@ -16,7 +16,7 @@ use super::loot::{LootSense, Room};
 use super::progress::{GivenUp, Outcome, Progress};
 use super::sentries::KnownSentry;
 use super::steering::{Airspace, Craft, FlightCourse};
-use super::{AiConfig, AiGoal, AiPilot, AmbushApproach, OwnRig};
+use super::{AiConfig, AiGoal, AiPilot, AmbushApproach, Finish, OwnRig};
 use crate::arena::ArenaConfig;
 use crate::asteroid::Asteroid;
 use crate::beam::{BeamConfig, TractorBeam};
@@ -40,6 +40,7 @@ use crate::rocket::RocketConfig;
 use crate::salvage::{Derelict, HatchContents, SpotState};
 use crate::sentry::SentryConfig;
 use crate::ship::{Ship, ShipInactive, Turret};
+use crate::ship_end::ShipEndConfig;
 use crate::ship_stats::{ModuleConfig, ShipOutput, ShipStats};
 use crate::slice::CrossSection;
 use crate::transport::{Transport, TransportConfig, TransportState};
@@ -55,6 +56,7 @@ pub(super) struct FlightWorld<'w, 's> {
     transport_config: Res<'w, TransportConfig>,
     rocket_config: Res<'w, RocketConfig>,
     sentry_config: Res<'w, SentryConfig>,
+    ship_end_config: Res<'w, ShipEndConfig>,
     beam_config: Res<'w, BeamConfig>,
     hold_config: Res<'w, HoldConfig>,
     inventory_config: Res<'w, InventoryConfig>,
@@ -103,6 +105,12 @@ pub(super) struct FlightWorld<'w, 's> {
 }
 
 impl FlightWorld<'_, '_> {
+    fn has_broken_shield(&self, ship: Entity) -> bool {
+        self.ships
+            .get(ship)
+            .is_ok_and(|(shield, _)| shield.is_broken())
+    }
+
     /// Where the target of an errand is.
     fn destination(&self, target: Entity) -> Option<Vec2> {
         self.zones
@@ -368,6 +376,11 @@ pub(super) fn fly_to_goals(
             // Fight with the best weapon aboard: equip it once (a press acts once).
             inventory: match pilot.goal {
                 AiGoal::ShootDrone { .. } => Some(drone_weapon(weapons, hold)),
+                AiGoal::Engage {
+                    enemy,
+                    finish: Finish::Careful { weapon },
+                    ..
+                } if world.has_broken_shield(enemy) => Some(weapon),
                 goal => goal
                     .fights()
                     .then(|| combat_weapon(weapons, hold, &world.weapon_configs)),
@@ -394,7 +407,8 @@ pub(super) fn fly_to_goals(
             AiGoal::Engage {
                 enemy,
                 fire_from_tick,
-            } => engage(&cockpit, &world, &mut next, enemy, fire_from_tick),
+                finish,
+            } => engage(&cockpit, &world, &mut next, enemy, fire_from_tick, finish),
             AiGoal::TakeCover {
                 enemy,
                 fire_from_tick,
@@ -782,6 +796,7 @@ fn engage(
     next: &mut ShipInput,
     enemy: Entity,
     fire_from_tick: u64,
+    finish: Finish,
 ) -> FlightCourse {
     let config = &world.config;
     let (Ok((target, target_velocity)), Ok((shield, weapons))) =
@@ -790,6 +805,12 @@ fn engage(
         return FlightCourse::STOP;
     };
     let target_velocity = target_velocity.map_or(Vec2::ZERO, |v| v.0);
+    // A hit that breaks the shield does the ship no harm, so until then anything goes.
+    let finish = if shield.is_broken() {
+        finish
+    } else {
+        Finish::Sure
+    };
     shoot(
         cockpit,
         world,
@@ -797,6 +818,7 @@ fn engage(
         target.0,
         target_velocity,
         fire_from_tick,
+        finish,
     );
     let offset = target.0 - cockpit.here;
     if cockpit.stationary {
@@ -857,13 +879,14 @@ fn take_cover(
             target.0,
             target_velocity,
             fire_from_tick,
+            Finish::Sure,
         );
     }
     course
 }
 
 /// Lead an enemy at `target`, misjudging it, and fire after the reaction time as
-/// [`fight_trigger`] says.
+/// [`fight_trigger`] or, for a careful `finish`, [`careful_trigger`] says.
 fn shoot(
     cockpit: &Cockpit,
     world: &FlightWorld,
@@ -871,20 +894,33 @@ fn shoot(
     target: Vec2,
     target_velocity: Vec2,
     fire_from_tick: u64,
+    finish: Finish,
 ) {
     let config = &world.config;
     let intercept = cockpit.intercept(world, target, target_velocity);
     next.aim = Rot2::radians(cockpit.aim_error) * intercept;
     let on_target =
         cockpit.on_target(next.aim, config.fire_tolerance) && cockpit.in_range(intercept.length());
-    next.fire = fight_trigger(
-        cockpit.weapons.active(),
-        on_target,
-        fire_from_tick,
-        *world.tick,
-        &world.weapon_configs,
-        config,
-    );
+    let weapon = cockpit.weapons.active();
+    next.fire = match finish {
+        Finish::Sure => fight_trigger(
+            weapon,
+            on_target,
+            fire_from_tick,
+            *world.tick,
+            &world.weapon_configs,
+            config,
+        ),
+        Finish::Careful { .. } => careful_trigger(
+            weapon,
+            on_target,
+            fire_from_tick,
+            *world.tick,
+            &world.weapon_configs,
+            config,
+            &world.ship_end_config,
+        ),
+    };
 }
 
 /// Slowly, lights on, sweeping the headlight across the course on the way and all around

@@ -226,6 +226,12 @@ impl ChargeCannonConfig {
     pub fn damage(&self, charge: f32) -> f32 {
         self.min_damage + (self.max_damage - self.min_damage) * charge
     }
+
+    /// How long (ticks) it has to charge for a shot of `damage`.
+    pub fn ticks_to_charge(&self, damage: f32) -> u32 {
+        let charge = (damage - self.min_damage) / (self.max_damage - self.min_damage).max(1e-6);
+        (charge.clamp(0.0, 1.0) * self.full_charge_ticks as f32).ceil() as u32
+    }
 }
 
 #[derive(Resource, Reflect, Debug, Clone)]

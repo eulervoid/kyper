@@ -5,7 +5,8 @@
 //! shoot down a seeker hunting it, then a Guard scout signalling about it (PLAN §9.4), then a
 //! grappler that holds it or comes for it, flee a visible enemy it expects to lose against and
 //! hide behind a rock (or hold still in the dark where it can't see them), ambush a rival that
-//! can't see them, fight a visible enemy, taking cover to restore a broken shield.
+//! can't see them, fight a visible enemy, taking cover to restore a broken shield. One that
+//! seems to carry something they finish off with weak hits, which leave it a derelict.
 //! Then it gets out in time: with a full-ish hold, or while an extraction still fits before
 //! the match ends (with precious cargo, before the Lockdown), it flies to an extraction zone,
 //! calls a transport and docks with it, or in respawn matches tethers it and loads it. Then it
@@ -180,10 +181,12 @@ pub enum AiGoal {
         hide_at: Vec2,
         until_tick: u64,
     },
-    /// Fight `enemy`, holding fire until `fire_from_tick` (the pilot's reaction time).
+    /// Fight `enemy`, holding fire until `fire_from_tick` (the pilot's reaction time), and
+    /// `finish` it off once its shield is down.
     Engage {
         enemy: Entity,
         fire_from_tick: u64,
+        finish: Finish,
     },
     /// In a fight with `enemy`, slip behind a rock at `hide_at` while it restores its shield,
     /// until `until_tick` at the latest, then come back. Fires on while it sees the enemy,
@@ -282,6 +285,16 @@ pub enum FleeReason {
     Outmatched,
     /// The fight dragged on with a full hold to lose: for a while, then it decides afresh.
     Stalemate,
+}
+
+/// How a pilot brings down an enemy whose shield is broken: a heavy last hit blows the ship up
+/// and most of what it carries with it ([`crate::ship_end`]).
+#[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Finish {
+    /// As soon as it can, with all it has.
+    Sure,
+    /// With the weak hits of `weapon` only, no rockets, so that the ship is left a derelict.
+    Careful { weapon: WeaponKind },
 }
 
 impl AiGoal {

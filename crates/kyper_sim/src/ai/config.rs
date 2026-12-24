@@ -169,6 +169,13 @@ pub struct AiConfig {
     /// as long as the pilot would take to break the enemy's (both at their weapons'
     /// sustained rates, the pilot's shield charges counted in).
     pub flee_odds: f32,
+    /// Finishing a rival carefully, a pilot charges its shots to this share of the damage that
+    /// blows a ship up (`ShipEndConfig::explosive_damage`): below 1, as the rival may have a
+    /// rocket or mine aboard.
+    pub careful_damage_share: f32,
+    /// It is careful if what that saves of the loot comes to this many credits for each second
+    /// it takes longer, the time to search the derelict included.
+    pub careful_kill_pay: f32,
     /// A hold full of crystals makes a pilot careful: it raises the odds it takes to fight
     /// by this share (`flee_odds × (1 + cargo_caution × share of the hold they fill)`).
     pub cargo_caution: f32,
@@ -391,6 +398,11 @@ impl Default for AiConfig {
             blast_margin: 2.5,
             // Even odds are worth a fight; worse are not.
             flee_odds: 1.0,
+            // Shots of 30, which spare a ship with one rocket aboard (it goes up at 32).
+            careful_damage_share: 0.75,
+            // A quarter of a medium hold full of common crystals is worth it, or a weapon the
+            // pilot has a use for.
+            careful_kill_pay: 1.5,
             // A full hold needs twice the odds.
             cargo_caution: 1.0,
             crippled_caution: 1.0,

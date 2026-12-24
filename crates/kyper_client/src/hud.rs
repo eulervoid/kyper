@@ -259,6 +259,7 @@ pub(crate) fn item_name(kind: ItemKind) -> &'static str {
         ItemKind::RepairKit => "KIT",
         ItemKind::BasicProbe => "PRB",
         ItemKind::DroneProbe => "DRN",
+        ItemKind::Prospector => "PSP",
         ItemKind::Rocket => "RKT",
         ItemKind::Mine => "MNE",
         ItemKind::EmpRocket => "ERK",
@@ -275,7 +276,7 @@ pub(crate) fn item_color(kind: ItemKind) -> Color {
     match kind {
         ItemKind::ShieldCharge => SHIELD_CHARGE_COLOR,
         ItemKind::RepairKit => REPAIR_KIT_COLOR,
-        ItemKind::BasicProbe | ItemKind::DroneProbe => PROBE_COLOR,
+        ItemKind::BasicProbe | ItemKind::DroneProbe | ItemKind::Prospector => PROBE_COLOR,
         ItemKind::Rocket => ROCKET_COLOR,
         ItemKind::Mine => DROPPED_MINE_COLOR,
         ItemKind::EmpRocket | ItemKind::EmpMine => EMP_COLOR,

@@ -9,15 +9,17 @@
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use bevy_replicon::prelude::{SingleComponent, VisibilityFilter};
+use bevy_replicon::prelude::VisibilityFilter;
 use bevy_replicon::shared::server_entity_map::ServerEntityMap;
 use kyper_sim::is_authoritative;
 use kyper_sim::prelude::*;
 use lightyear::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::finds::ServerFinds;
+
 /// A player ship's contacts as the server knows them, sent only to the ship's owner
-/// ([`ContactsOwner`]).
+/// ([`KnowledgeOwner`]).
 #[derive(Component, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct ServerContacts(pub Vec<ServerContact>);
 
@@ -32,15 +34,16 @@ pub struct ServerContact {
     pub kind: ContactKind,
 }
 
-/// The link (on the server) of the client a ship's [`ServerContacts`] go to.
+/// The link (on the server) of the client that what a ship knows goes to: its
+/// [`ServerContacts`] and [`ServerFinds`].
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 #[component(immutable)]
-pub struct ContactsOwner(pub Entity);
+pub struct KnowledgeOwner(pub Entity);
 
-// Decided by the link alone; links carry no `ContactsOwner`.
-impl VisibilityFilter for ContactsOwner {
+// Decided by the link alone; links carry no `KnowledgeOwner`.
+impl VisibilityFilter for KnowledgeOwner {
     type ClientComponent = Self;
-    type Scope = SingleComponent<ServerContacts>;
+    type Scope = (ServerContacts, ServerFinds);
 
     fn is_visible(&self, client: Entity, _: Option<&Self>) -> bool {
         self.0 == client

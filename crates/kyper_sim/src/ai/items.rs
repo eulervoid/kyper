@@ -28,6 +28,7 @@ use crate::rig::{RigConfig, RigRocks, RigSpot, rig_spot, standing_pose};
 use crate::rocket::RocketConfig;
 use crate::ship::{ShipControls, ShipInactive, Turret};
 use crate::slice::CrossSection;
+use crate::survey::Survey;
 use crate::transport::Transport;
 use crate::{SimTick, TICK_HZ};
 
@@ -163,6 +164,7 @@ struct Carrier<'a> {
     health: &'a Health,
     parts: &'a PartConditions,
     sight: &'a Sight,
+    survey: &'a Survey,
     optics: &'a Optics,
     /// The enemies it saw, lost or heard lately.
     suspicions: &'a [Suspicion],
@@ -182,7 +184,7 @@ pub(crate) fn use_items(
             &ItemUse,
             (&Position, &LinearVelocity, &Rotation, &Turret),
             (&Hold, &Shield, &Health, &PartConditions),
-            (&Sight, &Optics),
+            (&Sight, &Optics, &Survey),
         ),
         Without<ShipInactive>,
     >,
@@ -195,7 +197,7 @@ pub(crate) fn use_items(
         item_use,
         (position, velocity, rotation, turret),
         (hold, shield, health, parts),
-        (sight, optics),
+        (sight, optics, survey),
     ) in &mut pilots
     {
         let carrier = Carrier {
@@ -210,6 +212,7 @@ pub(crate) fn use_items(
             health,
             parts,
             sight,
+            survey,
             optics,
             suspicions: &pilot.suspicions,
             aim_error: pilot.aim_error,
@@ -349,6 +352,7 @@ impl Carrier<'_> {
                     .flatten()
             }
             AiGoal::SetRig { rock } => self.rig(world, rock),
+            AiGoal::Mine { .. } | AiGoal::Wander { .. } => self.prospect(world),
             AiGoal::Engage { .. }
             | AiGoal::TakeCover { .. }
             | AiGoal::Ambush { .. }
@@ -360,11 +364,9 @@ impl Carrier<'_> {
             | AiGoal::Stash { .. }
             | AiGoal::TendRig { .. }
             | AiGoal::PackRig { .. }
-            | AiGoal::Mine { .. }
             | AiGoal::Bank { .. }
             | AiGoal::Collect { .. }
-            | AiGoal::Salvage { .. }
-            | AiGoal::Wander { .. } => None,
+            | AiGoal::Salvage { .. } => None,
         }
     }
 
@@ -634,7 +636,10 @@ impl Carrier<'_> {
     fn probe(&self, world: &ItemWorld, point: Vec2) -> Option<Launch> {
         let probe_config = &world.probe_config;
         let kind = self.first_of([ItemKind::BasicProbe, ItemKind::DroneProbe])?;
-        let scanning = world.probes.iter().any(|probe| probe.owner == self.ship);
+        let scanning = world
+            .probes
+            .iter()
+            .any(|probe| probe.owner == self.ship && probe.kind.item() != ItemKind::Prospector);
         if scanning || !self.sight.tracks.is_empty() {
             return None;
         }
@@ -651,6 +656,18 @@ impl Carrier<'_> {
             .then(|| Launch::along(ItemKind::DroneProbe, offset))
     }
 
+    /// Its prospector, to look for crystals where it is headed, one at a time. It takes the
+    /// drone in again like any other thing it can use.
+    fn prospect(&self, world: &ItemWorld) -> Option<Launch> {
+        let is_out = world
+            .probes
+            .iter()
+            .any(|probe| probe.owner == self.ship && probe.kind.item() == ItemKind::Prospector);
+        // Launching one exposes it.
+        (self.has(ItemKind::Prospector) && !is_out && self.unwatched(world))
+            .then(|| Launch::along(ItemKind::Prospector, self.forward))
+    }
+
     /// What it remembers of the mining rig it sets on `rock` now.
     fn set_rig(&self, world: &ItemWorld, rock: Entity) -> Option<OwnRig> {
         let spot = self.rig_spot(world, rock)?;
@@ -659,7 +676,7 @@ impl Carrier<'_> {
             &world.config,
             &world.rig_config,
             &world.drill_config,
-            deposit?,
+            deposit.or_else(|| self.survey.deposit_in(rock))?,
         );
         Some(OwnRig {
             rock,
@@ -678,6 +695,7 @@ impl Carrier<'_> {
             self.here,
             self.turret,
             self.hold,
+            self.survey,
         )
         .ok()
         .filter(|spot| spot.rock == rock)

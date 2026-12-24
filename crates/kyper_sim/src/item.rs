@@ -28,6 +28,9 @@ pub enum ItemKind {
     BasicProbe,
     /// Flies out along the aim round the rocks in its way, then hovers and scans.
     DroneProbe,
+    /// Flies from rock to rock and finds the crystals in them, hidden ones too, then comes back
+    /// to be picked up.
+    Prospector,
     /// Fired along the aim; speeds up and explodes where it hits.
     Rocket,
     /// Dropped behind the ship: a proximity mine, live once the ship is clear.
@@ -54,11 +57,12 @@ pub enum ItemKind {
 }
 
 impl ItemKind {
-    pub const ALL: [ItemKind; 13] = [
+    pub const ALL: [ItemKind; 14] = [
         ItemKind::ShieldCharge,
         ItemKind::RepairKit,
         ItemKind::BasicProbe,
         ItemKind::DroneProbe,
+        ItemKind::Prospector,
         ItemKind::Rocket,
         ItemKind::EmpRocket,
         ItemKind::Mine,
@@ -79,6 +83,7 @@ impl ItemKind {
             ItemKind::WarpBeacon => true,
             ItemKind::BasicProbe
             | ItemKind::DroneProbe
+            | ItemKind::Prospector
             | ItemKind::Rocket
             | ItemKind::EmpRocket
             | ItemKind::EmpMine
@@ -121,6 +126,7 @@ impl ItemConfig {
             ItemKind::WarpBeacon => self.warp_beacon_ticks,
             ItemKind::BasicProbe
             | ItemKind::DroneProbe
+            | ItemKind::Prospector
             | ItemKind::Rocket
             | ItemKind::EmpRocket
             | ItemKind::EmpMine
@@ -250,6 +256,7 @@ pub(crate) fn use_items(
                             // Never used: `helps` keeps them out.
                             ItemKind::BasicProbe
                             | ItemKind::DroneProbe
+                            | ItemKind::Prospector
                             | ItemKind::Rocket
                             | ItemKind::EmpRocket
                             | ItemKind::EmpMine

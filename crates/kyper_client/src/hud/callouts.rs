@@ -8,6 +8,9 @@
 //! `[LB] TAKE`, with the view's player's own button; [`super::take_marks`] marks it in the
 //! world. The one on the beam names the attach button, which takes it too: `[A] TAKE`.
 //!
+//! The rocks with crystals that the ship's prospectors found (PLAN §3.4) get one too, wherever
+//! they are in view, but not the one the ship is clamped to.
+//!
 //! Only what the view draws gets one (PLAN §7.3): a pickup is drawn wherever its ship has
 //! a line of sight to it (it is fogged out of sight, like the rest of the plane), a
 //! canister as clearly as its [`DrawnClarity`](crate::glimpse::DrawnClarity) says. Callouts fade in and out with
@@ -45,6 +48,8 @@ const RANGE: f32 = 15.0;
 const FULL_RANGE: f32 = 11.0;
 /// At most this many callouts per view, the nearest.
 const MAX_CALLOUTS: usize = 6;
+/// And on at most this many rocks its prospectors found, the nearest in view.
+const MAX_FIND_CALLOUTS: usize = 5;
 /// A callout fades in or out over this time (s) when the thing comes into or drops out
 /// of sight.
 const FADE_SECS: f32 = 0.2;
@@ -52,6 +57,9 @@ const FADE_SECS: f32 = 0.2;
 const NO_ROOM_DIM: f32 = 0.45;
 /// The leader and the shelf are hairlines a little fainter than the text.
 const LINE_ALPHA: f32 = 0.7;
+
+/// Behind the label on a rock, whose crystals glow too brightly to read it on.
+const FIND_BACKING: Color = Color::srgba(0.01, 0.015, 0.03, 0.75);
 
 /// The leader rises at this angle from the horizontal, at least [`LEADER_RISE`] (px).
 const LEADER_ANGLE: f32 = std::f32::consts::FRAC_PI_3;
@@ -109,6 +117,8 @@ struct Description {
     name: Cow<'static, str>,
     detail: PromptText,
     room: Room,
+    /// Behind the label, if it lies on something bright.
+    backing: Color,
 }
 
 /// A view's callout on `target`, for the view its `ViewUi` targets. The root sits
@@ -159,6 +169,7 @@ fn describe_pickup(
         name,
         detail,
         room,
+        backing: Color::NONE,
     })
 }
 
@@ -175,6 +186,56 @@ fn describe_canister(canister: &Canister, config: &CanisterConfig) -> Descriptio
             config.capacity
         )],
         room: Room::Fits,
+        backing: Color::NONE,
+    }
+}
+
+/// What the callout on a rock says that the ship's prospectors found: as long as its crystals
+/// don't show, that nobody else knows of them.
+fn describe_find(deposit: &CrystalDeposit, shows: bool, drill_config: &DrillConfig) -> Description {
+    let thing = Thing::Crystal(deposit.kind);
+    let feeds = format!("FEEDS {:.1} DRILLS", deposit.drills_fed(drill_config));
+    Description {
+        icon: Some(Icon::Thing(thing)),
+        accent: crystal_color(deposit.kind),
+        rarity: thing.rarity(),
+        name: ui::thing_name(thing),
+        detail: if shows {
+            prompt![feeds]
+        } else {
+            prompt!["HIDDEN VEIN  ", feeds]
+        },
+        room: Room::Fits,
+        backing: FIND_BACKING,
+    }
+}
+
+/// The rocks that prospectors found, and where they are.
+#[derive(SystemParam)]
+struct Finds<'w, 's> {
+    drill_config: Res<'w, DrillConfig>,
+    surveys: Query<'w, 's, &'static Survey>,
+    rocks: Query<'w, 's, (&'static GlobalTransform, Has<CrystalDeposit>), With<Asteroid>>,
+}
+
+impl Finds<'_, '_> {
+    /// The rocks the prospectors of `ship` found.
+    fn of(&self, ship: Entity) -> impl Iterator<Item = Entity> {
+        let survey = self.surveys.get(ship).ok();
+        survey
+            .into_iter()
+            .flat_map(|survey| survey.finds.iter().map(|find| find.rock))
+    }
+
+    fn position(&self, rock: Entity) -> Option<Vec3> {
+        let (transform, _) = self.rocks.get(rock).ok()?;
+        Some(transform.translation())
+    }
+
+    fn describe(&self, ship: Entity, rock: Entity) -> Option<Description> {
+        let deposit = self.surveys.get(ship).ok()?.deposit_in(rock)?;
+        let (_, shows) = self.rocks.get(rock).ok()?;
+        Some(describe_find(deposit, shows, &self.drill_config))
     }
 }
 
@@ -332,12 +393,15 @@ fn update_callouts(
     time: Res<Time>,
     font: Res<UiFont>,
     take_prompt: TakePrompt,
-    canister_config: Res<CanisterConfig>,
+    finds: Finds,
     sight: LocalSight,
     views: Query<(Entity, &PlayerView, &Camera, &GlobalTransform)>,
     ships: Query<(&GlobalTransform, &Hold, &TractorBeam, &Clamp), Without<ShipInactive>>,
     pickups: Query<(Entity, &Pickup, &PickupState, &GlobalTransform)>,
-    canisters: Query<(Entity, &Canister, &GlobalTransform)>,
+    (canister_config, canisters): (
+        Res<CanisterConfig>,
+        Query<(Entity, &Canister, &GlobalTransform)>,
+    ),
     overlays: OverlayNodes,
     mut callouts: Query<(Entity, &mut Callout, &ViewUi, &mut Node, &UiGlobalTransform)>,
     laid_out: Query<(&ComputedNode, &UiGlobalTransform), With<CalloutPart>>,
@@ -364,6 +428,7 @@ fn update_callouts(
                     .map(|(.., transform)| transform.translation())
             })
             .ok()
+            .or_else(|| finds.position(entity))
     };
     for (camera_entity, view, camera, camera_transform) in &views {
         let Ok((ship_transform, hold, beam, clamp)) = ships.get(view.ship) else {
@@ -406,6 +471,7 @@ fn update_callouts(
                     let (_, canister, _) = canisters.get(entity).ok()?;
                     Some(describe_canister(canister, &canister_config))
                 })
+                .or_else(|| finds.describe(view.ship, entity))
         };
 
         // What the ship's beam holds counts as at the ship: called out in full however far
@@ -443,6 +509,19 @@ fn update_callouts(
             .collect();
         wanted.sort_by(|a, b| a.1.total_cmp(&b.1));
         wanted.truncate(MAX_CALLOUTS);
+        let in_view =
+            |screen: &Vec2| Rect::from_corners(Vec2::ZERO, viewport.size()).contains(*screen);
+        let mut found_rocks: Vec<(Entity, f32, f32)> = finds
+            .of(view.ship)
+            .filter(|&rock| clamp.rock() != Some(rock))
+            .filter_map(|rock| {
+                let point = finds.position(rock)?;
+                project(point).filter(in_view)?;
+                Some((rock, point.truncate().distance(ship), 1.0))
+            })
+            .collect();
+        found_rocks.sort_by(|a, b| a.1.total_cmp(&b.1));
+        wanted.extend(found_rocks.into_iter().take(MAX_FIND_CALLOUTS));
 
         // Ease the callouts there are, and drop those that faded out or lost their thing.
         let mut placed: Vec<Placed> = Vec::new();
@@ -482,8 +561,6 @@ fn update_callouts(
             }
             // Hidden outside its own view, so it can't show in the other half of a split
             // screen.
-            let in_view =
-                |screen: &Vec2| Rect::from_corners(Vec2::ZERO, viewport.size()).contains(*screen);
             let Some(screen) = project(thing).filter(in_view) else {
                 node.display = Display::None;
                 continue;
@@ -561,6 +638,10 @@ fn colour(
     }
     if let Ok((_, mut fill, ..)) = parts.get_mut(callout.leader) {
         fill.set_if_neq(BackgroundColor(line(LINE_ALPHA)));
+    }
+    if let Ok((_, mut fill, ..)) = parts.get_mut(callout.label) {
+        let alpha = description.backing.alpha() * callout.shown;
+        fill.set_if_neq(BackgroundColor(description.backing.with_alpha(alpha)));
     }
     if let Ok((_, _, mut border, _)) = parts.get_mut(callout.shelf) {
         border.set_if_neq(BorderColor::all(line(LINE_ALPHA)));
@@ -796,6 +877,7 @@ mod tests {
             .init_resource::<InventoryConfig>()
             .init_resource::<HoldConfig>()
             .init_resource::<CanisterConfig>()
+            .init_resource::<DrillConfig>()
             .init_resource::<RevealAll>()
             .init_resource::<avian2d::collider_tree::ColliderTrees>()
             .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
@@ -870,6 +952,42 @@ mod tests {
             .unwrap()
             .detail;
         app.world().get::<PromptText>(detail).unwrap().to_string()
+    }
+
+    /// A rock its prospector found is called out for the ship, however far off in view, until it
+    /// is clamped to it; that its vein is hidden, until the crystals show.
+    #[test]
+    fn finds_of_the_ships_prospectors_are_called_out() {
+        let (mut app, ship) = app_with_view();
+        let deposit = CrystalDeposit::feeding(CrystalKind::Rare, 1.3, &DrillConfig::default());
+        let place = |distance: f32| (Asteroid, GlobalTransform::from_xyz(distance, 0.0, 0.0));
+        let rock = app.world_mut().spawn(place(40.0)).id();
+        let out_of_view = app.world_mut().spawn(place(80.0)).id();
+        let mut survey = Survey::default();
+        survey.finds = [rock, out_of_view]
+            .map(|rock| Find { rock, deposit })
+            .to_vec();
+        app.world_mut().entity_mut(ship).insert(survey);
+        settle(&mut app);
+        assert_eq!(detail(&mut app, rock), "HIDDEN VEIN  FEEDS 1.3 DRILLS");
+        let callouts = |app: &mut App| {
+            let world = app.world_mut();
+            world.query::<&Callout>().iter(world).count()
+        };
+        assert_eq!(callouts(&mut app), 1);
+
+        app.world_mut().entity_mut(rock).insert(deposit);
+        settle(&mut app);
+        assert_eq!(detail(&mut app, rock), "FEEDS 1.3 DRILLS");
+
+        app.world_mut().entity_mut(ship).insert(Clamp::Approaching {
+            rock,
+            spot: Vec2::ZERO,
+            normal: Vec2::X,
+            until_tick: 1000,
+        });
+        settle(&mut app);
+        assert_eq!(callouts(&mut app), 0);
     }
 
     /// On a gamepad the pickup on the beam names confirm, the nearest other one the left

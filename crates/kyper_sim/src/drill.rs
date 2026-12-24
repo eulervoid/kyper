@@ -16,7 +16,7 @@ use bevy::{ecs::entity::EntityHashMap, prelude::*};
 use serde::{Deserialize, Serialize};
 
 use crate::clamp::Clamp;
-use crate::crystal::{CrystalDeposit, CrystalKind, Crystals};
+use crate::crystal::{CrystalDeposit, CrystalKind, Crystals, HiddenVein};
 use crate::hold::{Hold, HoldConfig};
 use crate::machine::Machine;
 use crate::rig::{MiningRig, RigConfig};
@@ -119,7 +119,8 @@ pub(crate) fn plugin(app: &mut App) {
         .add_systems(
             FixedUpdate,
             // Before the clamps run on, so a drill stops in the tick that fills the hold.
-            drill_deposits
+            (open_drilled_veins, drill_deposits)
+                .chain()
                 .in_set(SimSet::Control)
                 .after(crate::clamp::press_clamps)
                 .before(crate::clamp::run_clamps)
@@ -134,6 +135,28 @@ pub(crate) fn can_drill(
     hold_config: &HoldConfig,
 ) -> bool {
     deposit.is_some() && hold.room_for_crystals(hold_config) > 0
+}
+
+/// A drill that bites into a rock lays its hidden vein bare. (A ship's only starts in one its
+/// prospectors found: to any other the rock is bare.)
+fn open_drilled_veins(
+    mut commands: Commands,
+    tick: Res<SimTick>,
+    config: Res<DrillConfig>,
+    clamps: Query<&Clamp, Without<ShipInactive>>,
+    rigs: Query<&Machine, With<MiningRig>>,
+    veins: Query<&HiddenVein>,
+) {
+    let drilled = clamps
+        .iter()
+        .filter(|clamp| clamp.drill().bites(tick.0, &config))
+        .filter_map(Clamp::rock)
+        .chain(rigs.iter().filter_map(Machine::rock));
+    for rock in drilled {
+        if let Ok(vein) = veins.get(rock) {
+            vein.open(&mut commands.entity(rock));
+        }
+    }
 }
 
 /// Ships and rigs that drill a rock share what it yields and put the units they finish into

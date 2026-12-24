@@ -52,9 +52,11 @@ fn item_rarity(kind: ItemKind) -> Rarity {
         | ItemKind::Flare
         | ItemKind::Smoke
         | ItemKind::Decoy => Rarity::Common,
-        ItemKind::DroneProbe | ItemKind::EmpRocket | ItemKind::EmpMine | ItemKind::MiningRig => {
-            Rarity::Rare
-        }
+        ItemKind::DroneProbe
+        | ItemKind::Prospector
+        | ItemKind::EmpRocket
+        | ItemKind::EmpMine
+        | ItemKind::MiningRig => Rarity::Rare,
         ItemKind::WarpBeacon => Rarity::Legendary,
     }
 }

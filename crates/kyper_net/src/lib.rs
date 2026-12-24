@@ -8,6 +8,7 @@ pub mod client;
 pub mod contacts;
 mod correction;
 pub mod drift;
+pub mod finds;
 pub mod interest;
 pub mod iroh;
 pub mod protocol;

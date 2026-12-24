@@ -9,11 +9,15 @@
 //! share of its richness that turned to dust with it. Its fragments share the rest by area, so
 //! splitting a rock never makes it yield more. Ships collect pickups into their hold (see
 //! [`crate::pickup`]).
+//!
+//! Some rich deposits are [`HiddenVein`]s: the rock looks bare until it is cut open or a
+//! prospector finds what is in it ([`crate::survey`]).
 
 use std::f32::consts::TAU;
 use std::ops::RangeInclusive;
 
 use avian2d::prelude::*;
+use bevy::ecs::query::QueryData;
 use bevy::prelude::*;
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
@@ -174,6 +178,9 @@ pub struct CrystalConfig {
     /// crystals.
     pub rare_max_depth: f32,
     pub exotic_max_depth: f32,
+    /// Hidden veins of each kind in a match, on top of the other deposits, as far out as those.
+    pub rare_hidden_veins: usize,
+    pub exotic_hidden_veins: usize,
     /// Rocks smaller than this radius (m) hold no deposit: they break too easily.
     pub min_deposit_radius: f32,
     /// Motherlodes in a match, on top of the other deposits, both inclusive.
@@ -186,6 +193,7 @@ pub struct CrystalConfig {
     /// second that is.
     pub drills_fed: RangeInclusive<f32>,
     pub drills_fed_by_motherlode: RangeInclusive<f32>,
+    pub drills_fed_by_hidden_vein: RangeInclusive<f32>,
     /// A rock that keeps this many ships' drills busy counts as a motherlode: four rigs.
     pub motherlode_from: f32,
     /// Share of a rock's richness that shots and explosions blast out when it breaks; the
@@ -207,6 +215,8 @@ impl Default for CrystalConfig {
             common_deposits: 6,
             rare_deposits: 3,
             exotic_deposits: 2,
+            rare_hidden_veins: 2,
+            exotic_hidden_veins: 2,
             // 88 % and 64 % of the default field's area.
             rare_max_depth: 130.0,
             exotic_max_depth: 80.0,
@@ -217,6 +227,8 @@ impl Default for CrystalConfig {
             motherlode_radius: 10.5..=12.0,
             drills_fed: 0.6..=1.2,
             drills_fed_by_motherlode: 2.0..=2.4,
+            // Richer than what shows, short of a motherlode.
+            drills_fed_by_hidden_vein: 1.2..=1.5,
             motherlode_from: 1.6,
             break_release: 0.15,
             blasted_secs: 2.5,
@@ -233,6 +245,15 @@ impl CrystalConfig {
             CrystalKind::Common => self.common_deposits,
             CrystalKind::Rare => self.rare_deposits,
             CrystalKind::Exotic => self.exotic_deposits,
+        }
+    }
+
+    /// How many rocks hide a vein of `kind`.
+    pub fn hidden_veins(&self, kind: CrystalKind) -> usize {
+        match kind {
+            CrystalKind::Common => 0,
+            CrystalKind::Rare => self.rare_hidden_veins,
+            CrystalKind::Exotic => self.exotic_hidden_veins,
         }
     }
 
@@ -311,6 +332,37 @@ impl CrystalDeposit {
     }
 }
 
+/// A deposit in a rock that looks bare. Only the authority knows of it: it is never sent to
+/// clients, and nothing that shows tells such a rock from a bare one. It becomes an ordinary
+/// [`CrystalDeposit`], for everyone to see, once the rock is cut open: it breaks, loses a piece
+/// big enough to fly off as a rock, or a drill bites into it ([`crate::drill`]). Gun chips only
+/// scratch it.
+///
+/// Until then a ship only knows of it from its own prospectors ([`crate::survey::Survey`]).
+#[derive(Component, Reflect, Debug, Clone, Copy, PartialEq)]
+#[reflect(Component)]
+pub struct HiddenVein(pub CrystalDeposit);
+
+impl HiddenVein {
+    /// Lays the vein in `rock` bare.
+    pub(crate) fn open(self, rock: &mut EntityCommands) {
+        rock.remove::<HiddenVein>().insert(self.0);
+    }
+}
+
+/// What is in a rock, whether it shows or not. Only the authority sees the hidden ones.
+#[derive(QueryData)]
+pub(crate) struct RockContents {
+    deposit: Option<&'static CrystalDeposit>,
+    vein: Option<&'static HiddenVein>,
+}
+
+impl RockContentsItem<'_, '_> {
+    pub fn deposit(&self) -> Option<&CrystalDeposit> {
+        self.deposit.or(self.vein.map(|vein| &vein.0))
+    }
+}
+
 pub(crate) struct BrokenDeposit {
     pub blasted: CrystalDeposit,
     pub kept: CrystalDeposit,
@@ -324,13 +376,15 @@ fn whole_units(rng: &mut SimRng, amount: f32) -> u32 {
 }
 
 /// Picks the rocks that hold deposits among `rocks` (position and radius, in spawn order):
-/// for each kind, rarest first, random ones far enough out and big enough. Returns the
-/// index of each chosen rock and its kind.
+/// for each kind, rarest first, `count_of` random ones far enough out, big enough and not
+/// `taken`. Returns the index of each chosen rock and its kind.
 pub(crate) fn choose_deposit_rocks(
     rng: &mut SimRng,
     rocks: &[(Vec2, f32)],
     arena: &ArenaConfig,
     config: &CrystalConfig,
+    taken: &[usize],
+    count_of: impl Fn(CrystalKind) -> usize,
 ) -> Vec<(usize, CrystalKind)> {
     let mut chosen: Vec<(usize, CrystalKind)> = Vec::new();
     for kind in CrystalKind::BY_WORTH {
@@ -340,10 +394,11 @@ pub(crate) fn choose_deposit_rocks(
                 let (position, radius) = rocks[index];
                 radius >= config.min_deposit_radius
                     && arena.distance_to_edge(ArenaPart::Field, position) <= max_depth
-                    && chosen.iter().all(|(taken, _)| *taken != index)
+                    && !taken.contains(&index)
+                    && chosen.iter().all(|(other, _)| *other != index)
             })
             .collect();
-        for _ in 0..config.deposits(kind) {
+        for _ in 0..count_of(kind) {
             if candidates.is_empty() {
                 break;
             }
@@ -357,6 +412,7 @@ pub(crate) fn choose_deposit_rocks(
 pub(crate) fn plugin(app: &mut App) {
     app.register_type::<CrystalConfig>()
         .register_type::<CrystalDeposit>()
+        .register_type::<HiddenVein>()
         .init_resource::<CrystalConfig>()
         .add_systems(
             FixedUpdate,
@@ -422,10 +478,13 @@ fn spill_broken_deposits(
     pickup_config: Res<PickupConfig>,
     config: Res<CrystalConfig>,
     mut destroyed: MessageReader<Destroyed>,
-    asteroids: Query<(&CrystalDeposit, &LinearVelocity), With<Asteroid>>,
+    asteroids: Query<(RockContents, &LinearVelocity), With<Asteroid>>,
 ) {
     for event in destroyed.read() {
-        let Ok((deposit, lin_vel)) = asteroids.get(event.entity) else {
+        let Ok((contents, lin_vel)) = asteroids.get(event.entity) else {
+            continue;
+        };
+        let Some(deposit) = contents.deposit() else {
             continue;
         };
         let crystals = deposit.broken(&config).blasted.blasted(&mut rng, &config);
@@ -486,12 +545,15 @@ mod tests {
                 )
             })
             .collect();
-        let chosen = choose_deposit_rocks(&mut rng, &rocks, &arena, &config);
+        let chosen = choose_deposit_rocks(&mut rng, &rocks, &arena, &config, &[3], |kind| {
+            config.deposits(kind)
+        });
         assert_eq!(
             chosen.len(),
             config.common_deposits + config.rare_deposits + config.exotic_deposits
         );
         for (index, kind) in &chosen {
+            assert_ne!(*index, 3, "taken");
             let depth = arena.distance_to_edge(ArenaPart::Field, rocks[*index].0);
             assert!(depth <= config.max_depth(*kind));
             assert_eq!(chosen.iter().filter(|(other, _)| other == index).count(), 1);

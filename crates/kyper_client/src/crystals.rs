@@ -14,11 +14,13 @@ use bevy::{
 };
 use kyper_sim::prelude::*;
 
+use crate::LocalShip;
 use crate::asteroid_mesh::SURFACE_COLOR;
 use crate::lighting::{
     Finish, LampPlace, LightPool, RockCrystals, RockTextures, SceneBuffers, SceneMaterial,
     SightFog, rock_scene_material, scene_material,
 };
+use crate::prospecting::KnownDeposits;
 use crate::render::crystal_color;
 
 /// Different gem shapes; each crystal picks one. Two of each corner count.
@@ -381,36 +383,47 @@ impl FromWorld for RockMaterials {
 #[derive(Component)]
 struct RockLight;
 
-/// Keeps a rock's look and light on its deposit: a rock shot at grows poorer. The light
-/// follows the looks (F2) too.
+/// Keeps a rock's look and light on the deposit the local players know of in it: a rock shot at
+/// grows poorer, a hidden vein found by a prospector shows. The light follows the looks (F2)
+/// too.
 #[allow(clippy::type_complexity)]
 fn sync_deposits(
     assets: Option<Res<CrystalAssets>>,
     glows: RockGlows,
     looks: Res<CrystalLooks>,
-    mut deposits: Query<(
-        Entity,
-        Ref<CrystalDeposit>,
-        Ref<AsteroidShape>,
-        Option<&Children>,
-        Option<&mut MeshMaterial3d<SceneMaterial>>,
-    )>,
+    known_deposits: KnownDeposits,
+    changed_surveys: Query<(), (With<LocalShip>, Changed<Survey>)>,
+    mut rocks: Query<
+        (
+            Entity,
+            Option<Ref<CrystalDeposit>>,
+            Ref<AsteroidShape>,
+            Option<&Children>,
+            Option<&mut MeshMaterial3d<SceneMaterial>>,
+        ),
+        With<Asteroid>,
+    >,
     mut rock_lights: Query<&mut LightPool, With<RockLight>>,
     mut commands: Commands,
 ) {
     let Some(assets) = assets else { return };
-    for (rock, deposit, shape, children, material) in &mut deposits {
-        if !(looks.is_changed() || deposit.is_changed() || shape.is_changed()) {
+    let all_changed = looks.is_changed() || !changed_surveys.is_empty();
+    for (rock, showing, shape, children, material) in &mut rocks {
+        let deposit_changed = showing.is_some_and(|deposit| deposit.is_changed());
+        if !(all_changed || deposit_changed || shape.is_changed()) {
             continue;
         }
-        let wanted = glows.material(Some(&deposit));
+        let Some(deposit) = known_deposits.in_rock(rock) else {
+            continue;
+        };
+        let wanted = glows.material(Some(deposit));
         if let Some(mut material) = material
             && material.0 != *wanted
         {
             material.0 = wanted.clone();
         }
         let light = rock_light(
-            glows.glow(&deposit),
+            glows.glow(deposit),
             &shape,
             assets.look(deposit.kind),
             looks.light,

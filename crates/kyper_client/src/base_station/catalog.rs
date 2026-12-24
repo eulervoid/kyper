@@ -106,6 +106,9 @@ pub(super) fn description(
         Thing::Item(ItemKind::DroneProbe) => {
             "A PROBE THAT FLIES ITSELF: ROUND THE ROCKS IN ITS WAY TO A POINT, WHERE IT HOVERS AND SCANS."
         }
+        Thing::Item(ItemKind::Prospector) => {
+            "A DRONE THAT FLIES FROM ROCK TO ROCK AND MARKS THE CRYSTALS IN THEM, FOR YOU ALONE. FINDS HIDDEN VEINS: RICH ROCKS THAT LOOK BARE. COMES BACK AFTER A MINUTE: PICK IT UP AND USE IT AGAIN."
+        }
         Thing::Item(ItemKind::Rocket) => {
             "SPEEDS UP AND EXPLODES WHERE IT HITS: A DIRECT HIT TAKES A FULL SHIELD AND PART OF THE HULL. IT DOESN'T HOME."
         }
@@ -286,6 +289,7 @@ pub(super) fn usage(
         }
         Thing::Item(ItemKind::BasicProbe) => item_use("SHOT ALONG YOUR AIM; DRIFTS ON, SLOWING"),
         Thing::Item(ItemKind::DroneProbe) => item_use("FLIES OUT ALONG YOUR AIM"),
+        Thing::Item(ItemKind::Prospector) => item_use("STARTS WITH THE ROCKS ALONG YOUR AIM"),
         Thing::Item(ItemKind::Rocket | ItemKind::EmpRocket | ItemKind::Flare | ItemKind::Decoy) => {
             item_use("FIRED ALONG YOUR AIM")
         }

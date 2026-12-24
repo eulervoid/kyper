@@ -1,7 +1,7 @@
 //! What an AI ship starts a match with (`docs/PLAN.md` §8, §11.4): a weapon, a fitting of
-//! its own modules and now and then a mining rig, rolled at random, most of it common and a
-//! little rare. It is owned, so a kill drops it (§3.3), and better modules make a pilot
-//! bolder.
+//! its own modules and now and then a mining rig or a prospector, rolled at random, most of
+//! it common and a little rare. It is owned, so a kill drops it (§3.3), and better modules make
+//! a pilot bolder.
 
 use bevy::prelude::*;
 use rand::RngExt;
@@ -29,6 +29,8 @@ pub struct StartingGearOdds {
     pub stern_engines: Vec<(f32, Engine)>,
     /// The chance (0–1) that it carries a mining rig in its hold.
     pub mining_rig_chance: f64,
+    /// Likewise a prospector.
+    pub prospector_chance: f64,
 }
 
 impl Default for StartingGearOdds {
@@ -60,6 +62,7 @@ impl Default for StartingGearOdds {
             stern_engines: vec![(0.9, Engine::Large), (0.1, Engine::Vectored)],
             // One ship in a match of four, on average: prospectors twice as often.
             mining_rig_chance: 0.2,
+            prospector_chance: 0.1,
         }
     }
 }
@@ -79,6 +82,7 @@ impl StartingGearOdds {
                 favour(&mut odds.weapons, WeaponKind::MiningLaser, 5.0);
                 favour(&mut odds.shapes, StockFitting::Heavy, 4.0);
                 odds.mining_rig_chance = (odds.mining_rig_chance * 2.0).min(1.0);
+                odds.prospector_chance = (odds.prospector_chance * 4.0).min(1.0);
             }
             // Quick to a spill, and away from it.
             Temperament::Scavenger => {
@@ -127,11 +131,14 @@ impl StartingGearOdds {
 
     /// The items it carries in its hold.
     pub fn roll_items(&self, rng: &mut SimRng) -> Vec<ItemKind> {
-        if rng.random_bool(self.mining_rig_chance.clamp(0.0, 1.0)) {
-            vec![ItemKind::MiningRig]
-        } else {
-            Vec::new()
-        }
+        [
+            (self.mining_rig_chance, ItemKind::MiningRig),
+            (self.prospector_chance, ItemKind::Prospector),
+        ]
+        .into_iter()
+        .filter(|(chance, _)| rng.random_bool(chance.clamp(0.0, 1.0)))
+        .map(|(_, kind)| kind)
+        .collect()
     }
 }
 

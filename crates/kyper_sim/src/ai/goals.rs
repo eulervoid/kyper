@@ -58,6 +58,7 @@ use crate::ship::{Ship, ShipInactive};
 use crate::ship_end::ShipEndConfig;
 use crate::ship_stats::{ModuleConfig, ShipOutput, ShipStats};
 use crate::slice::CrossSection;
+use crate::survey::Survey;
 use crate::transport::{Transport, TransportConfig};
 use crate::weapon::{HitSurface, WeaponConfigs, WeaponKind, Weapons};
 
@@ -138,14 +139,14 @@ pub(crate) struct GoalWorld<'w, 's> {
     >,
     canisters: Query<'w, 's, (Entity, &'static Canister, &'static Position)>,
     pickups: Query<'w, 's, (Entity, &'static Position, &'static Pickup)>,
-    /// The rocks that hold crystals.
-    asteroids: Query<
+    /// Every rock, with the crystals that show in it.
+    rocks: Query<
         'w,
         's,
         (
             Entity,
             &'static Position,
-            &'static CrystalDeposit,
+            Option<&'static CrystalDeposit>,
             &'static Rotation,
             &'static CrossSection,
         ),
@@ -172,6 +173,28 @@ pub(crate) struct GoalWorld<'w, 's> {
     decoys: Query<'w, 's, &'static Decoy>,
 }
 
+impl GoalWorld<'_, '_> {
+    /// The crystals a ship with this `survey` knows of in `rock`: those that show, or a hidden
+    /// vein its own prospectors found.
+    fn known_deposit(&self, survey: &Survey, rock: Entity) -> Option<CrystalDeposit> {
+        let (_, _, showing, ..) = self.rocks.get(rock).ok()?;
+        showing.or_else(|| survey.deposit_in(rock)).copied()
+    }
+
+    /// The rocks it knows to hold crystals: each with where it is and its deposit.
+    fn known_deposits(
+        &self,
+        survey: &Survey,
+    ) -> impl Iterator<Item = (Entity, Vec2, CrystalDeposit)> {
+        self.rocks
+            .iter()
+            .filter_map(|(rock, position, showing, ..)| {
+                let deposit = showing.or_else(|| survey.deposit_in(rock))?;
+                Some((rock, position.0, *deposit))
+            })
+    }
+}
+
 /// A pilot about to choose: its ship, its goal so far, and what it makes of what it sees.
 struct Situation<'a> {
     ship: Entity,
@@ -184,6 +207,7 @@ struct Situation<'a> {
     hold: &'a Hold,
     mounts: &'a CanisterMounts,
     sight: &'a Sight,
+    survey: &'a Survey,
     shield: &'a Shield,
     health: &'a Health,
     item_use: &'a ItemUse,
@@ -246,7 +270,7 @@ impl Situation<'_> {
     /// Whether `rock` can be drilled out of the sentries' reach.
     fn has_safe_surface(&self, world: &GoalWorld, rock: Entity) -> bool {
         world
-            .asteroids
+            .rocks
             .get(rock)
             .is_ok_and(|(_, position, _, rotation, section)| {
                 safe_surface(
@@ -296,7 +320,7 @@ pub(crate) fn choose_goals(
             &Position,
             (&Hold, &CanisterMounts, &Clamp, &Salvage),
             &Weapons,
-            &Sight,
+            (&Sight, &Survey),
             (&Shield, &Health, &ItemUse, &Exposure),
             &Fitting,
             Has<StationaryFighter>,
@@ -311,7 +335,7 @@ pub(crate) fn choose_goals(
         position,
         (hold, mounts, clamp, salvage),
         weapons,
-        sight,
+        (sight, survey),
         (shield, health, item_use, exposure),
         fitting,
         stationary,
@@ -339,7 +363,7 @@ pub(crate) fn choose_goals(
         let weapon = combat_weapon(weapons, hold, &world.weapon_configs);
         pilot.rig = pilot
             .rig
-            .and_then(|rig| rigs::look_after(name, rig, here, sight, &world));
+            .and_then(|rig| rigs::look_after(name, rig, here, sight, survey, &world));
         let heard = noise_heard(ship, name, here, sight, &world);
         let enemies = known_enemies(sight, &world);
         update_suspicions(
@@ -389,6 +413,7 @@ pub(crate) fn choose_goals(
             hold,
             mounts,
             sight,
+            survey,
             shield,
             health,
             item_use,

@@ -33,6 +33,7 @@ use crate::salvage::Salvage;
 use crate::ship_color::ShipColor;
 use crate::ship_end::ShipEnd;
 use crate::ship_stats::{DirectionalThrust, ModuleConfig, ShipOutput, ShipStats};
+use crate::survey::Survey;
 use crate::tally::Tally;
 use crate::transport::BeaconCharge;
 use crate::turn_assist::{
@@ -83,7 +84,8 @@ use crate::{
     Observable,
     Exposure,
     Sight,
-    PartConditions
+    PartConditions,
+    Survey
 )]
 pub struct Ship;
 

@@ -50,6 +50,7 @@ mod net;
 mod part_damage;
 mod preferences;
 mod prompt;
+mod prospecting;
 mod ram;
 mod render;
 mod results;
@@ -160,7 +161,7 @@ fn main() -> AppExit {
             hud::plugin,
             (item_menu::plugin, inventory_overlay::plugin),
             glimpse::plugin,
-            (tracking::plugin, guards::plugin),
+            (tracking::plugin, prospecting::plugin, guards::plugin),
         ))
         .add_plugins((
             ui::plugin,

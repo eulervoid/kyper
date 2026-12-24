@@ -29,6 +29,7 @@ use crate::machine::{Machine, MachineBody, MachineKind, PackedUp, machine_bundle
 use crate::pickup::PickupConfig;
 use crate::rng::SimRng;
 use crate::ship::{Ship, ShipInactive, Turret};
+use crate::survey::Survey;
 use crate::weld::WeldStrength;
 use crate::{SimSet, is_authoritative};
 
@@ -111,7 +112,7 @@ pub enum RigRefusal {
     NoRig,
     /// No rock along the turret within `reach`.
     NoRockInReach,
-    /// The rock there has no crystals.
+    /// The rock there has no crystals, as far as the ship knows.
     NoCrystals,
 }
 
@@ -147,6 +148,7 @@ pub fn rig_spot(
     position: Vec2,
     turret: &Turret,
     hold: &Hold,
+    survey: &Survey,
 ) -> Result<RigSpot, RigRefusal> {
     if hold.count(ItemKind::MiningRig) == 0 {
         return Err(RigRefusal::NoRig);
@@ -159,7 +161,7 @@ pub fn rig_spot(
     let (_, _, deposit) = rocks
         .get(hit.entity)
         .map_err(|_| RigRefusal::NoRockInReach)?;
-    if deposit.is_none() {
+    if deposit.is_none() && survey.deposit_in(hit.entity).is_none() {
         return Err(RigRefusal::NoCrystals);
     }
     Ok(RigSpot {
@@ -204,7 +206,8 @@ pub(crate) fn plugin(app: &mut App) {
 }
 
 /// A press of the item button with a rig sets it where the turret points, if there is a
-/// rock with crystals there; the rig leaves the hold.
+/// rock with crystals there, showing or found by the ship's prospectors; the rig leaves the
+/// hold.
 #[allow(clippy::type_complexity)]
 fn set_rigs(
     mut commands: Commands,
@@ -220,15 +223,18 @@ fn set_rigs(
             &Position,
             &Turret,
             &mut Hold,
+            &Survey,
         ),
         (With<Ship>, Without<ShipInactive>),
     >,
 ) {
-    for (ship, name, input, previous, position, turret, mut hold) in &mut ships {
+    for (ship, name, input, previous, position, turret, mut hold, survey) in &mut ships {
         if pressed_item(input, previous) != Some(ItemKind::MiningRig) {
             continue;
         }
-        let Ok(spot) = rig_spot(&config, &spatial, &rocks, ship, position.0, turret, &hold) else {
+        let Ok(spot) = rig_spot(
+            &config, &spatial, &rocks, ship, position.0, turret, &hold, survey,
+        ) else {
             continue;
         };
         let Ok((rock_position, rock_rotation, _)) = rocks.get(spot.rock) else {

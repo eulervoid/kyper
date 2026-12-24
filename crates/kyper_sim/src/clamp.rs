@@ -29,6 +29,7 @@ use crate::light::{Exposure, LightConfig};
 use crate::ship::{Ship, ShipInactive};
 use crate::ship_stats::{ShipOutput, ShipStats};
 use crate::slice::CrossSection;
+use crate::survey::Survey;
 use crate::weld::{Weld, WeldStrength, Welded, weld_holds};
 use crate::{SimSet, SimTick};
 
@@ -444,7 +445,7 @@ pub(crate) fn run_clamps(
             &Rotation,
             &LinearVelocity,
             (&ShipStats, &ShipOutput),
-            &Hold,
+            (&Hold, &Survey),
             &mut Exposure,
             Has<ShipInactive>,
         ),
@@ -458,7 +459,7 @@ pub(crate) fn run_clamps(
         rotation,
         velocity,
         (stats, output),
-        hold,
+        (hold, survey),
         mut exposure,
         inactive,
     ) in &mut ships
@@ -468,6 +469,8 @@ pub(crate) fn run_clamps(
             continue;
         }
         let standoff = config.standoff(stats);
+        // What shows, or a hidden vein its prospectors found.
+        let known_deposit = |rock| deposits.get(rock).ok().or_else(|| survey.deposit_in(rock));
         let holds = |weld: &Weld, strain_ticks: &mut u32| {
             weld_holds(
                 weld,
@@ -521,7 +524,7 @@ pub(crate) fn run_clamps(
                 if !holds(&weld, &mut 0) {
                     Clamp::Open
                 } else if tick.0 >= until_tick {
-                    let deposit = deposits.get(weld.asteroid).ok();
+                    let deposit = known_deposit(weld.asteroid);
                     Clamp::Clamped {
                         weld,
                         strain_ticks: 0,
@@ -565,7 +568,7 @@ pub(crate) fn run_clamps(
                             drill: Drill::Idle,
                         },
                         Drill::Drilling { .. }
-                            if !can_drill(deposits.get(weld.asteroid).ok(), hold, &hold_config) =>
+                            if !can_drill(known_deposit(weld.asteroid), hold, &hold_config) =>
                         {
                             Clamp::Clamped {
                                 weld,

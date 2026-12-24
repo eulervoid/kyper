@@ -3,7 +3,8 @@
 //! second, travel and the risk of losing it all to an enemy included.
 //!
 //! A pilot judges by what a player could know: what a sealed hatch holds is reckoned from its
-//! table, not looked up. How rich a rock is shows.
+//! table, not looked up. How rich a rock is shows, and a hidden vein is a bare rock to it
+//! unless its own prospector found it.
 
 use bevy::prelude::*;
 
@@ -532,18 +533,17 @@ fn drilling(
     let (config, drill_config) = (&world.config, &world.drill_config);
     let clamped = rock_at_work(situation.clamp);
     world
-        .asteroids
-        .iter()
-        .filter(move |(rock, position, ..)| {
+        .known_deposits(situation.survey)
+        .filter(move |(rock, position, _)| {
             (situation.can_clamp || clamped == Some(*rock))
                 && situation.rig.is_none_or(|rig| rig.rock != *rock)
-                && position.0.distance(situation.here) <= config.mine_range
+                && position.distance(situation.here) <= config.mine_range
         })
-        .filter_map(move |(rock, position, deposit, ..)| {
+        .filter_map(move |(rock, position, deposit)| {
             let setup = if clamped == Some(rock) {
                 0.0
             } else {
-                approach_secs(situation, world, position.0, config.mining_standoff)
+                approach_secs(situation, world, position, config.mining_standoff)
                     + config.drill_setup_secs
             };
             let own_rate = drill_config.rate(deposit.kind);
@@ -552,7 +552,7 @@ fn drilling(
             let units = (situation.crystal_room as f32).min((spare_secs - setup) * rate);
             let job = Job {
                 goal: AiGoal::Mine { asteroid: rock },
-                site: position.0,
+                site: position,
                 credits: units * deposit.kind.credits() as f32,
                 secs: setup + units / rate,
             };

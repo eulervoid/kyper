@@ -16,6 +16,7 @@ use crate::light::Sight;
 use crate::machine::Machine;
 use crate::match_loop::DeathRule;
 use crate::rig::RigConfig;
+use crate::survey::Survey;
 
 /// The units a pilot waits for before it comes back to a rig on crystals of `kind`.
 fn units_per_visit(config: &AiConfig, rig_config: &RigConfig, kind: CrystalKind) -> u32 {
@@ -86,9 +87,11 @@ pub(super) fn look_after(
     rig: OwnRig,
     here: Vec2,
     sight: &Sight,
+    survey: &Survey,
     world: &GoalWorld,
 ) -> Option<OwnRig> {
-    let (_, rock_position, deposit, ..) = world.asteroids.get(rig.rock).ok()?;
+    let (_, rock_position, ..) = world.rocks.get(rig.rock).ok()?;
+    let deposit = world.known_deposit(survey, rig.rock)?;
     let there = rock_position.0.distance(here) <= world.config.rig_visit_radius * 0.5;
     if !there
         || world.tick.0 < rig.visit_from_tick
@@ -97,7 +100,7 @@ pub(super) fn look_after(
         return Some(rig);
     }
     own_rig_on(name, rig.rock, world).map(|_| OwnRig {
-        visit_from_tick: world.tick.0 + canister_ticks(world, deposit),
+        visit_from_tick: world.tick.0 + canister_ticks(world, &deposit),
         ..rig
     })
 }
@@ -147,25 +150,24 @@ pub(super) fn settings(
     };
     let own_rock = best_rock_to_drill(situation, world, spare_secs, chosen);
     world
-        .asteroids
-        .iter()
-        .filter(move |(rock, position, ..)| {
+        .known_deposits(situation.survey)
+        .filter(move |(rock, position, _)| {
             let is_free = !world.rigs.iter().any(|(_, rig)| drills_on(rig, *rock));
             ready
                 && is_free
                 && own_rock.is_some_and(|own_rock| own_rock != *rock)
-                && position.0.distance(situation.here) <= config.mine_range
+                && position.distance(situation.here) <= config.mine_range
         })
-        .filter_map(move |(rock, position, deposit, ..)| {
+        .filter_map(move |(rock, position, deposit)| {
             let units = units_per_visit(config, &world.rig_config, deposit.kind);
             let drilling_ticks =
-                drilling_ticks(&world.rig_config, &world.drill_config, deposit, units);
+                drilling_ticks(&world.rig_config, &world.drill_config, &deposit, units);
             let drilling_secs = drilling_ticks as f32 / TICK_HZ as f32;
-            let secs = approach_secs(situation, world, position.0, config.mining_standoff)
+            let secs = approach_secs(situation, world, position, config.mining_standoff)
                 + config.rig_visit_secs;
             (secs + drilling_secs <= spare_secs).then(|| Job {
                 goal: AiGoal::SetRig { rock },
-                site: position.0,
+                site: position,
                 credits: (units * deposit.kind.credits()) as f32,
                 secs,
             })
@@ -217,7 +219,7 @@ pub(super) fn pack_before_leaving(
         return None;
     }
     let rig = own_rig_on(situation.name, rock, world)?;
-    let (_, rock_position, ..) = world.asteroids.get(rock).ok()?;
+    let (_, rock_position, ..) = world.rocks.get(rock).ok()?;
     let approach = approach_secs(
         situation,
         world,
@@ -246,10 +248,11 @@ pub(super) fn pack_before_leaving(
 pub(super) fn visit(situation: &Situation, world: &GoalWorld, tick: u64) -> Option<Job> {
     let config = &world.config;
     let rig = situation.rig?;
-    let (_, rock_position, deposit, ..) = world.asteroids.get(rig.rock).ok()?;
+    let (_, rock_position, ..) = world.rocks.get(rig.rock).ok()?;
+    let deposit = world.known_deposit(situation.survey, rig.rock)?;
     let overdue_ticks = tick.checked_sub(rig.visit_from_tick)?;
     let canister_units = world.rig_config.canister_units(deposit.kind);
-    let more_canisters = (overdue_ticks / canister_ticks(world, deposit).max(1)) as u32;
+    let more_canisters = (overdue_ticks / canister_ticks(world, &deposit).max(1)) as u32;
     let out = units_per_visit(config, &world.rig_config, deposit.kind)
         .saturating_add(more_canisters.saturating_mul(canister_units));
     let free_mounts = situation

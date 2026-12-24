@@ -51,6 +51,7 @@ MODELS = {
     "nest": hazards.nest,
     "probe_basic": hazards.basic_probe,
     "probe_drone": hazards.drone_probe,
+    "prospector": hazards.prospector,
     "decoy": hazards.decoy,
     "guard_ship": hazards.guard_ship,
     "guard_scout": hazards.guard_scout,

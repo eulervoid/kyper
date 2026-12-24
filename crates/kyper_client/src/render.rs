@@ -97,6 +97,7 @@ use crate::{
 
 use crate::asteroid_mesh;
 use crate::crystals::RockGlows;
+use crate::prospecting::KnownDeposits;
 use crate::screen_marks::{ScreenMarkGizmos, ViewScreen, ViewScreens};
 
 pub fn plugin(app: &mut App) {
@@ -200,7 +201,7 @@ pub fn plugin(app: &mut App) {
                 draw_track_pointers,
                 draw_guard_arrival_pointers,
                 draw_zone_pointers,
-                draw_motherlode_pointers,
+                (draw_motherlode_pointers, draw_prospecting_pointers),
             )
                 .after(TransformSystems::Propagate),
         );
@@ -1033,6 +1034,7 @@ fn item_model(kind: ItemKind) -> (Model, f32) {
         ItemKind::RepairKit => (Model::RepairKit, 0.44),
         ItemKind::BasicProbe => (Model::BasicProbe, 0.75),
         ItemKind::DroneProbe => (Model::DroneProbe, 0.65),
+        ItemKind::Prospector => (Model::Prospector, 0.88),
         ItemKind::Rocket | ItemKind::EmpRocket => (Model::Rocket, 0.88),
         ItemKind::Mine | ItemKind::EmpMine => (Model::Mine, 0.7),
         ItemKind::Flare => (Model::Flare, 0.6),
@@ -1444,8 +1446,9 @@ fn fill_nests(
     }
 }
 
-/// A probe with a pink signal lamp on top: a belted ball with aerials (a basic probe) or a
-/// hexagonal body between four ducted thrusters (a drone).
+/// A probe with a pink signal lamp on top: a belted ball with aerials (a basic probe), a
+/// hexagonal body between four ducted thrusters (a drone), or such a drone under a wide detector
+/// hoop (a prospector).
 fn add_probe_visuals(
     add: On<Add<Probe>>,
     config: Res<ProbeConfig>,
@@ -1462,7 +1465,7 @@ fn add_probe_visuals(
     let mut entity = commands.entity(add.entity);
     let model = match probe.kind {
         ProbeKind::Basic => Model::BasicProbe,
-        ProbeKind::Drone { .. } => {
+        ProbeKind::Drone { .. } | ProbeKind::Prospector { .. } => {
             let layout = [Vec2::X, Vec2::Y, Vec2::NEG_X, Vec2::NEG_Y]
                 .map(|exhaust| Thruster {
                     position: exhaust * radius * 1.28,
@@ -1476,7 +1479,10 @@ fn add_probe_visuals(
                 layout,
                 color: PROBE_COLOR,
             });
-            Model::DroneProbe
+            match probe.kind {
+                ProbeKind::Prospector { .. } => Model::Prospector,
+                ProbeKind::Basic | ProbeKind::Drone { .. } => Model::DroneProbe,
+            }
         }
     };
     models.insert_visuals(model, &mut entity, Some(&materials.probe_light));
@@ -1563,8 +1569,8 @@ const PING_ARROW_SECS: f32 = 0.9;
 /// Alarm red, like the arrows to rival transports.
 const PING_ARROW_COLOR: Color = Color::srgb(1.0, 0.28, 0.22);
 
-/// Around each of the view's own probes: a marker ring, a faint ring where its scan
-/// reaches, and an arrow towards each tracked ship in its range (`crate::tracking`).
+/// Around each of the view's own probes: a marker ring, and, unless it is a prospector, which
+/// looks for no ships, a faint ring where its scan reaches and an arrow towards each tracked ship in its range (`crate::tracking`).
 fn draw_probe_scans<const VIEW: usize>(
     mut gizmos: Gizmos<PlaneMarkGizmos<VIEW>>,
     tick: Res<SimTick>,
@@ -1599,6 +1605,10 @@ fn draw_probe_scans<const VIEW: usize>(
                 PROBE_COLOR.with_alpha(PROBE_MARKER_ALPHA),
             )
             .resolution(16);
+        match probe.kind {
+            ProbeKind::Basic | ProbeKind::Drone { .. } => {}
+            ProbeKind::Prospector { .. } => continue,
+        }
         gizmos
             .circle(
                 centre,
@@ -2086,6 +2096,8 @@ enum PointerStyle {
     /// Hairlines with a gem in place of the shaft: tells the crystals' amber from the zones'
     /// orange.
     Gem,
+    /// Likewise, two thirds as big: for what is there for the player alone and can be many.
+    SmallGem,
     /// Half again as big, each line three logical pixels wide: for what must catch the eye.
     Bold,
 }
@@ -2144,6 +2156,7 @@ impl<'a> EdgePointers<'a> {
         let direction = offset.normalize();
         let (size, strokes): (f32, &[f32]) = match style {
             PointerStyle::Hairline | PointerStyle::Gem => (1.0, &[0.0]),
+            PointerStyle::SmallGem => (0.66, &[0.0]),
             PointerStyle::Bold => (1.5, &[-1.0, 0.0, 1.0]),
         };
         let tip = center + offset * scale;
@@ -2153,7 +2166,7 @@ impl<'a> EdgePointers<'a> {
         let mut lines = vec![[head_base - side, tip], [head_base + side, tip]];
         match style {
             PointerStyle::Hairline | PointerStyle::Bold => lines.push([tail, tip]),
-            PointerStyle::Gem => {
+            PointerStyle::Gem | PointerStyle::SmallGem => {
                 let middle = head_base.midpoint(tail);
                 let corners = [head_base, middle + side, tail, middle - side];
                 lines.extend((0..4).map(|index| [corners[index], corners[(index + 1) % 4]]));
@@ -2384,6 +2397,51 @@ fn draw_motherlode_pointers(
             if crystal_config.is_motherlode(deposit, &drill_config) {
                 let color = crystal_color(deposit.kind);
                 pointers.draw(&mut gizmos, position.0, color, PointerStyle::Gem);
+            }
+        }
+    }
+}
+
+/// At most this many arrows to a ship's finds, the nearest, so they stay readable.
+const MAX_FIND_POINTERS: usize = 5;
+
+/// For what a view's ship has its prospectors for: a small arrow with a gem towards each of the
+/// nearest rocks they found that is out of view (motherlodes have their own), and an arrow in the
+/// probes' pink towards each drone that is.
+fn draw_prospecting_pointers(
+    mut gizmos: Gizmos<ScreenMarkGizmos>,
+    crystal_config: Res<CrystalConfig>,
+    drill_config: Res<DrillConfig>,
+    screens: ViewScreens,
+    ships: Query<(&Survey, &Position), (With<Ship>, Without<ShipInactive>)>,
+    rocks: Query<&Position, With<Asteroid>>,
+    probes: Query<(&Probe, &Transform)>,
+) {
+    for screen in screens.iter() {
+        let ship = screen.view.ship;
+        let Ok((survey, here)) = ships.get(ship) else {
+            continue;
+        };
+        let pointers = EdgePointers::new(screen);
+        let mut finds: Vec<(f32, Vec2, CrystalKind)> = survey
+            .finds
+            .iter()
+            .filter(|find| !crystal_config.is_motherlode(&find.deposit, &drill_config))
+            .filter_map(|find| {
+                let position = rocks.get(find.rock).ok()?.0;
+                (!pointers.in_view(position))
+                    .then(|| (position.distance(here.0), position, find.deposit.kind))
+            })
+            .collect();
+        finds.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, position, kind) in finds.into_iter().take(MAX_FIND_POINTERS) {
+            let color = crystal_color(kind);
+            pointers.draw(&mut gizmos, position, color, PointerStyle::SmallGem);
+        }
+        for (probe, transform) in &probes {
+            if probe.owner == ship && probe.kind.item() == ItemKind::Prospector {
+                let drone = transform.translation.truncate();
+                pointers.draw(&mut gizmos, drone, PROBE_COLOR, PointerStyle::Hairline);
             }
         }
     }
@@ -2902,12 +2960,13 @@ fn orient_turrets(
 /// of is drawn as one.
 fn add_asteroid_visuals(
     insert: On<Insert<ShadowCaster>>,
-    rocks: Query<(&AsteroidShape, Option<&RockMesh>, Option<&CrystalDeposit>)>,
+    rocks: Query<(&AsteroidShape, Option<&RockMesh>)>,
+    known_deposits: KnownDeposits,
     glows: RockGlows,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
-    let Ok((shape, rock, deposit)) = rocks.get(insert.entity) else {
+    let Ok((shape, rock)) = rocks.get(insert.entity) else {
         return;
     };
     let mesh = match rock {
@@ -2916,7 +2975,11 @@ fn add_asteroid_visuals(
     };
     commands.entity(insert.entity).insert((
         Mesh3d(meshes.add(mesh)),
-        MeshMaterial3d(glows.material(deposit).clone()),
+        MeshMaterial3d(
+            glows
+                .material(known_deposits.in_rock(insert.entity))
+                .clone(),
+        ),
     ));
 }
 

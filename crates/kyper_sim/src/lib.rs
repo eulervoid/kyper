@@ -49,6 +49,7 @@ pub mod item;
 pub mod light;
 pub mod loadout;
 mod loadout_fitting;
+pub mod machine;
 pub mod match_loop;
 pub mod megastructure;
 pub mod mine;
@@ -128,6 +129,10 @@ pub mod prelude {
     pub use crate::loadout::{
         Gear, Haul, LastSegment, Loadout, LoadoutFitting, OwnPart, OwnParts, OwnSegment, TakenIn,
     };
+    pub use crate::machine::{
+        Machine, MachineAlarm, MachineBodies, MachineBody, MachineConfig, MachineKind,
+        MachineState, MachineTrouble, PackRefusal, Packing, machine_to_pack,
+    };
     pub use crate::match_loop::{
         DeathRule, MAX_SHIPS, MatchResults, MatchSettings, MatchState, PLAYER_SPAWNS, PlaceWorld,
         RunningMatch, ShipFate, ShipResult, player_name,
@@ -142,7 +147,7 @@ pub mod prelude {
     pub use crate::probe::{Probe, ProbeConfig, ProbeKind};
     pub use crate::procedural_rock::RockFamily;
     pub use crate::rarity::Rarity;
-    pub use crate::rig::{MiningRig, RigConfig, RigRefusal, RigRocks, RigSpot, RigState, rig_spot};
+    pub use crate::rig::{MiningRig, RigConfig, RigRefusal, RigRocks, RigSpot, rig_spot};
     pub use crate::rng::SimRng;
     pub use crate::rock_mesh::RockMesh;
     pub use crate::rocket::RocketConfig;
@@ -323,7 +328,7 @@ impl Plugin for SimPlugin {
                     canister::plugin,
                     canister_mount::plugin,
                     (clamp::plugin, drill::plugin),
-                    rig::plugin,
+                    (machine::plugin, rig::plugin),
                 ),
                 (transport::plugin, docking::plugin, extraction_zone::plugin),
                 // Hazards.

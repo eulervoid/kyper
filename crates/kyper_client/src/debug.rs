@@ -1642,10 +1642,10 @@ fn set_rig_once(
     mut set: Local<bool>,
     config: Res<RigConfig>,
     local_ships: Res<LocalShips>,
-    ships: Query<&Position, With<Ship>>,
+    ships: Query<(&Position, &Name), With<Ship>>,
     rocks: Query<(Entity, &CrossSection, &Position, &Rotation), With<CrystalDeposit>>,
 ) {
-    let Some(ship) = local_ships.0.first().and_then(|&ship| ships.get(ship).ok()) else {
+    let Some((ship, name)) = local_ships.0.first().and_then(|&ship| ships.get(ship).ok()) else {
         return;
     };
     if *set {
@@ -1674,7 +1674,7 @@ fn set_rig_once(
         return;
     };
     *set = true;
-    spawn_rig(&mut commands, &config, spot, pose);
+    spawn_rig(&mut commands, &config, name.clone(), spot, pose);
     info!("KYPER_RIG: rig set at {}", spot.surface);
 }
 

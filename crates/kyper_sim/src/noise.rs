@@ -20,8 +20,8 @@ use crate::health::ShieldBroken;
 use crate::input::ShipInput;
 use crate::item::ItemUse;
 use crate::light::{LightConfig, Sight};
+use crate::machine::Machine;
 use crate::match_loop::MatchState;
-use crate::rig::{MiningRig, RigState};
 use crate::ship::{Propulsion, Ship, ShipInactive};
 use crate::ship_end::ShipEnd;
 use crate::weapon::{Projectile, Weapons};
@@ -185,7 +185,7 @@ pub(crate) fn make_noises(
         ),
         (With<Ship>, Without<ShipInactive>),
     >,
-    rigs: Query<(Entity, &Position, &MiningRig)>,
+    machines: Query<(Entity, &Position, &Machine)>,
     beams: Query<(Entity, &Position, &TractorBeam), Without<ShipInactive>>,
     positions: Query<&Position>,
 ) {
@@ -204,10 +204,9 @@ pub(crate) fn make_noises(
             noises.make(NoiseKind::GatheringSpace, ship, position.0, *tick);
         }
     }
-    for (rig, position, mining_rig) in &rigs {
-        match mining_rig.state {
-            RigState::Drilling { .. } => noises.make(NoiseKind::Drill, rig, position.0, *tick),
-            RigState::Loose => {}
+    for (entity, position, machine) in &machines {
+        if machine.is_working() {
+            noises.make(NoiseKind::Drill, entity, position.0, *tick);
         }
     }
     for (holder, position, beam) in &beams {

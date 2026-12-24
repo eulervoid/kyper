@@ -228,6 +228,8 @@ pub struct AiConfig {
     /// How long (s) a pilot reckons a visit to its rig takes once there: beam the canisters
     /// and reel them in.
     pub rig_visit_secs: f32,
+    /// With this long (s) left beyond what it takes to pack its rig up, a pilot goes to do it.
+    pub rig_pack_window_secs: f32,
     /// Cruise speed (m/s).
     pub cruise_speed: f32,
     /// How long (ticks) a pilot searches for an enemy it lost before it gives up, if it
@@ -417,6 +419,7 @@ impl Default for AiConfig {
             rig_canisters_per_visit: 1,
             rig_visit_radius: 40.0,
             rig_visit_secs: 10.0,
+            rig_pack_window_secs: 10.0,
             cruise_speed: 14.0,
             // Three or four places.
             search_ticks: 12 * TICK_HZ as u32,

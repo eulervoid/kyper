@@ -1317,7 +1317,7 @@ mod tests {
         assert_inside(Model::SentryBase, -half_size, half_size);
         let half_size = CanisterConfig::default().half_size;
         assert_inside(Model::Canister, -half_size, half_size);
-        let half_size = RigConfig::default().half_size;
+        let half_size = RigConfig::default().body.half_size;
         assert_inside(Model::RigBase, -half_size, half_size);
         // The hazards fill their bodies; what sticks out (aerials, claws, prongs) is small.
         for (model, radius) in [

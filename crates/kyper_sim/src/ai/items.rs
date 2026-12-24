@@ -350,6 +350,7 @@ impl Carrier<'_> {
             | AiGoal::Evacuate { .. }
             | AiGoal::Stash { .. }
             | AiGoal::TendRig { .. }
+            | AiGoal::PackRig { .. }
             | AiGoal::Mine { .. }
             | AiGoal::Bank { .. }
             | AiGoal::Collect { .. }
@@ -668,11 +669,11 @@ impl Carrier<'_> {
     /// rig is set into or that flies into it, the pilot's own ship first of all, tears it off
     /// at once.
     fn rig(&self, world: &ItemWorld, rock: Entity) -> Option<Launch> {
-        let config = &world.rig_config;
+        let body = &world.rig_config.body;
         let spot = self.rig_spot(world, rock)?;
-        let pose = standing_pose(config, &spot);
+        let pose = standing_pose(body, &spot);
         let in_the_way = world.spatial.shape_intersections(
-            &Collider::rectangle(config.half_size.x * 2.0, config.half_size.y * 2.0),
+            &Collider::rectangle(body.half_size.x * 2.0, body.half_size.y * 2.0),
             pose.translation,
             pose.rotation.as_radians(),
             &SpatialQueryFilter::from_excluded_entities([rock]),

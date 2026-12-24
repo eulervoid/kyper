@@ -57,7 +57,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (
-                draw_progress_ring,
+                draw_search_rings,
                 update_prompt,
                 (watch_salvage, move_reeled_loot).chain(),
             )
@@ -270,7 +270,7 @@ pub(crate) fn search_progress(
 
 /// A ring around the lamp of each derelict a local ship's beam searches, filling up once
 /// for each thing it finds.
-fn draw_progress_ring(
+fn draw_search_rings(
     tick: Res<SimTick>,
     config: Res<SalvageConfig>,
     ships: Query<&Salvage, With<LocalShip>>,
@@ -292,27 +292,33 @@ fn draw_progress_ring(
         else {
             continue;
         };
-        gizmos
-            .circle(
-                Isometry3d::from_translation(center),
-                RING_RADIUS,
-                colors::LINE,
-            )
-            .resolution(48);
-        // Grows clockwise from the top. `arc_3d` lies in the XZ plane and sweeps
-        // counter-clockwise from +X: tilt it into the screen plane and start it so it ends
-        // at the top.
-        let start = FRAC_PI_2 - progress * TAU;
-        let rotation = Quat::from_rotation_z(start) * Quat::from_rotation_x(FRAC_PI_2);
-        gizmos
-            .arc_3d(
-                progress * TAU,
-                RING_RADIUS,
-                Isometry3d::new(center, rotation),
-                MARKER_COLOR,
-            )
-            .resolution(48);
+        draw_progress_ring(&mut gizmos, center, RING_RADIUS, progress, MARKER_COLOR);
     }
+}
+
+/// A ring at `center` that fills up clockwise from the top with `progress` (`0..=1`).
+pub(crate) fn draw_progress_ring(
+    gizmos: &mut Gizmos,
+    center: Vec3,
+    radius: f32,
+    progress: f32,
+    color: Color,
+) {
+    gizmos
+        .circle(Isometry3d::from_translation(center), radius, colors::LINE)
+        .resolution(48);
+    // `arc_3d` lies in the XZ plane and sweeps counter-clockwise from +X: tilt it into the
+    // screen plane and start it so it ends at the top.
+    let start = FRAC_PI_2 - progress * TAU;
+    let rotation = Quat::from_rotation_z(start) * Quat::from_rotation_x(FRAC_PI_2);
+    gizmos
+        .arc_3d(
+            progress * TAU,
+            radius,
+            Isometry3d::new(center, rotation),
+            color,
+        )
+        .resolution(48);
 }
 
 #[derive(Component)]

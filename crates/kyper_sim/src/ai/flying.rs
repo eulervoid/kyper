@@ -29,9 +29,10 @@ use crate::drill::Drill;
 use crate::extraction_zone::ExtractionZone;
 use crate::grappler::Grappler;
 use crate::health::{Health, Shield};
-use crate::hold::{Hold, HoldConfig};
+use crate::hold::{Hold, HoldConfig, Thing};
 use crate::input::{CarriedCanister, InventoryAction, ShipInput, Steering};
 use crate::inventory::{InventoryConfig, within_reach};
+use crate::item::ItemKind;
 use crate::light::Sight;
 use crate::megastructure::{MegastructureOpenings, MegastructureSegment};
 use crate::pickup::Pickup;
@@ -126,6 +127,7 @@ impl FlightWorld<'_, '_> {
             }
             AiGoal::SetRig { .. }
             | AiGoal::TendRig { .. }
+            | AiGoal::PackRig { .. }
             | AiGoal::Collect { .. }
             | AiGoal::Salvage { .. }
             | AiGoal::Mine { .. } => goal.errand().and_then(|target| self.destination(target)),
@@ -167,6 +169,7 @@ impl FlightWorld<'_, '_> {
             | AiGoal::Stash { .. }
             | AiGoal::SetRig { .. }
             | AiGoal::TendRig { .. }
+            | AiGoal::PackRig { .. }
             | AiGoal::Bank { .. }
             | AiGoal::Collect { .. }
             | AiGoal::Salvage { .. }
@@ -409,6 +412,7 @@ pub(super) fn fly_to_goals(
             AiGoal::TendRig { rock, canister } => {
                 tend_rig(&cockpit, &world, &mut next, rock, canister)
             }
+            AiGoal::PackRig { rig } => pack_rig(&cockpit, &world, &mut next, rig),
             AiGoal::Raid { transport } => raid(&cockpit, &world, &mut next, transport),
             AiGoal::Bank {
                 canister,
@@ -1153,6 +1157,45 @@ fn tend_rig(
         }
     }
     cockpit.steer(world, cockpit.velocity, target, speed, 6.0)
+}
+
+/// Back to its rig, beam it, throw out what has to go to make room for it, and hold still
+/// while it packs it up.
+fn pack_rig(
+    cockpit: &Cockpit,
+    world: &FlightWorld,
+    next: &mut ShipInput,
+    rig: Entity,
+) -> FlightCourse {
+    let config = &world.config;
+    let surface = cockpit
+        .rig
+        .and_then(|own_rig| surface_near(world, own_rig.rock, own_rig.surface));
+    let (Ok((target, _)), Some(surface)) = (world.bodies.get(rig), surface) else {
+        return FlightCourse::STOP;
+    };
+    next.aim = target.0 - cockpit.here;
+    next.beam = beam_onto(
+        cockpit.beam,
+        rig,
+        cockpit.barrel,
+        next.aim,
+        config.fire_tolerance,
+        world.beam_config.range * 0.5,
+    );
+    if cockpit.beam.target() == Some(rig) {
+        next.brake = true;
+        match cockpit.sense.room_for(Thing::Item(ItemKind::MiningRig)) {
+            Room::Fits => next.attach = true,
+            // A press acts once, so it lets go every other tick to press again.
+            Room::Drop(action) if world.tick.0.is_multiple_of(2) => next.inventory = Some(action),
+            Room::Drop(_) | Room::None => {}
+        }
+        return FlightCourse::STOP;
+    }
+    let station = surface.off(config.mining_standoff * 2.0);
+    let speed = config.cruise_speed * 0.6;
+    cockpit.steer(world, cockpit.velocity, station, speed, 6.0)
 }
 
 /// Keep pace at a standoff on our side, lead it and keep up a steady fire.

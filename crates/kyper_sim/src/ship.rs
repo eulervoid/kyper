@@ -24,6 +24,7 @@ use crate::input::{PointHeading, PreviousShipInput, ShipInput, Steering};
 use crate::item::ItemUse;
 use crate::light::{Exposure, Observable, Sight};
 use crate::loadout::{Haul, Loadout, TakenIn};
+use crate::machine::Packing;
 use crate::match_loop::{DeathRule, MatchSettings, MatchState, RunningMatch};
 use crate::obstacle::Obstacles;
 use crate::part_damage::PartConditions;
@@ -71,6 +72,7 @@ use crate::{
     CanisterMounts,
     ItemUse,
     Salvage,
+    Packing,
     Loadout,
     TakenIn,
     Haul,

@@ -73,7 +73,7 @@ pub fn plugin(app: &mut App) {
                 ),
                 (
                     count::<Nest>,
-                    count::<MiningRig>,
+                    (count::<Machine>, count::<MiningRig>, count::<Packing>),
                     count::<Sentry>,
                     count::<Derelict>,
                     count::<Salvage>,

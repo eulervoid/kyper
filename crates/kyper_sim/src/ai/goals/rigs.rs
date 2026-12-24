@@ -1,17 +1,21 @@
 //! The mining rig a pilot carries, as jobs ([`super::jobs`]): set it on a rock that pays,
-//! then come back for its canisters. The pilot remembers one rig at a time ([`OwnRig`]).
+//! then come back for its canisters, and pack it up before leaving the arena. The pilot
+//! remembers one rig at a time ([`OwnRig`]).
 
 use bevy::prelude::*;
 
-use super::jobs::{Job, approach_secs, best_rock_to_drill};
+use super::jobs::{Job, approach_secs, best_rock_to_drill, is_open};
 use super::{GoalWorld, Situation, nearest};
 use crate::TICK_HZ;
 use crate::ai::{AiConfig, AiGoal, OwnRig};
 use crate::crystal::{CrystalDeposit, CrystalKind};
 use crate::drill::DrillConfig;
+use crate::hold::Thing;
 use crate::item::ItemKind;
 use crate::light::Sight;
-use crate::rig::{MiningRig, RigConfig};
+use crate::machine::Machine;
+use crate::match_loop::DeathRule;
+use crate::rig::RigConfig;
 
 /// The units a pilot waits for before it comes back to a rig on crystals of `kind`.
 fn units_per_visit(config: &AiConfig, rig_config: &RigConfig, kind: CrystalKind) -> u32 {
@@ -44,29 +48,41 @@ pub(in crate::ai) fn ticks_to_first_visit(
 
 /// The units a second that all rigs on `rock` together could drill out of crystals of `kind`.
 pub(super) fn rigs_rate(world: &GoalWorld, rock: Entity, kind: CrystalKind) -> f32 {
-    let rigs = world.rigs.iter().filter(|rig| drills_on(rig, rock)).count();
+    let rigs = world
+        .rigs
+        .iter()
+        .filter(|(_, rig)| drills_on(rig, rock))
+        .count();
     rigs as f32 * world.rig_config.rate(kind, &world.drill_config)
 }
 
 /// Whether `rig` drills on `rock`.
-fn drills_on(rig: &MiningRig, rock: Entity) -> bool {
+fn drills_on(rig: &Machine, rock: Entity) -> bool {
     rig.rock() == Some(rock)
 }
 
-/// Whether `source` is the rig the pilot set itself.
-pub(super) fn is_own_rig(own_rig: Option<OwnRig>, world: &GoalWorld, source: Entity) -> bool {
-    own_rig.is_some_and(|own| {
-        world
-            .rigs
-            .get(source)
-            .is_ok_and(|rig| drills_on(rig, own.rock))
-    })
+/// The rig the pilot named `name` set, while it drills on `rock`.
+fn own_rig_on(name: &Name, rock: Entity, world: &GoalWorld) -> Option<Entity> {
+    world
+        .rigs
+        .iter()
+        .find(|(_, rig)| rig.owner == *name && drills_on(rig, rock))
+        .map(|(entity, _)| entity)
+}
+
+/// Whether `source` is a rig the pilot named `name` set itself.
+pub(super) fn is_own_rig(name: &Name, world: &GoalWorld, source: Entity) -> bool {
+    world
+        .rigs
+        .get(source)
+        .is_ok_and(|(_, rig)| rig.owner == *name)
 }
 
 /// What a pilot at `here` still wants of the `rig` it set: `None` once its rock is gone, or
-/// it is back there and finds neither a canister nor a rig still drilling. If the rig needs
+/// it is back there and finds neither a canister nor its rig still drilling. If the rig needs
 /// more time, it visits again later.
 pub(super) fn look_after(
+    name: &Name,
     rig: OwnRig,
     here: Vec2,
     sight: &Sight,
@@ -80,8 +96,7 @@ pub(super) fn look_after(
     {
         return Some(rig);
     }
-    let drills = world.rigs.iter().any(|other| drills_on(other, rig.rock));
-    drills.then(|| OwnRig {
+    own_rig_on(name, rig.rock, world).map(|_| OwnRig {
         visit_from_tick: world.tick.0 + canister_ticks(world, deposit),
         ..rig
     })
@@ -135,7 +150,7 @@ pub(super) fn settings(
         .asteroids
         .iter()
         .filter(move |(rock, position, ..)| {
-            let is_free = !world.rigs.iter().any(|rig| drills_on(rig, *rock));
+            let is_free = !world.rigs.iter().any(|(_, rig)| drills_on(rig, *rock));
             ready
                 && is_free
                 && own_rock.is_some_and(|own_rock| own_rock != *rock)
@@ -176,6 +191,53 @@ pub(super) fn fetch_before_leaving(
     let due_secs = rig.visit_from_tick.saturating_sub(world.tick.0) as f32 / TICK_HZ as f32;
     let job = visit(situation, world, rig.visit_from_tick.max(world.tick.0))?;
     (due_secs <= job.secs && job.secs.max(due_secs + config.rig_visit_secs) <= spare_secs)
+        .then_some(job.goal)
+}
+
+/// Before the pilot leaves, with its hold full enough or its time nearly up, back to its rig to
+/// pack it up, if there is time and it is worth more than what it has to throw out for it and
+/// the risk of going there. Not once it is on its way out, nor if it stays in the arena.
+pub(super) fn pack_before_leaving(
+    situation: &Situation,
+    world: &GoalWorld,
+    spare_secs: f32,
+) -> Option<AiGoal> {
+    let config = &world.config;
+    let leaving = matches!(
+        situation.goal,
+        AiGoal::CallTransport { .. } | AiGoal::Evacuate { .. }
+    );
+    let packing = matches!(situation.goal, AiGoal::PackRig { .. });
+    let stays = match world.settings.death_rule {
+        DeathRule::Permadeath => false,
+        DeathRule::Respawn => true,
+    };
+    let rock = situation.rig?.rock;
+    if leaving || stays || !situation.enemies.is_empty() {
+        return None;
+    }
+    let rig = own_rig_on(situation.name, rock, world)?;
+    let (_, rock_position, ..) = world.asteroids.get(rock).ok()?;
+    let approach = approach_secs(
+        situation,
+        world,
+        rock_position.0,
+        config.mining_standoff * 2.0,
+    );
+    let job = Job {
+        goal: AiGoal::PackRig { rig },
+        site: rock_position.0,
+        credits: situation.sense.gain_of(Thing::Item(ItemKind::MiningRig)),
+        // It may have to come all the way back.
+        secs: approach * 2.0 + world.machine_config.pack_ticks as f32 / TICK_HZ as f32,
+    };
+    let time_to_go = packing
+        || situation.fill >= situation.evacuate_fill
+        || spare_secs - job.secs <= config.rig_pack_window_secs;
+    (time_to_go
+        && job.secs <= spare_secs
+        && is_open(&job, situation, world)
+        && job.pay(situation, world) > 0.0)
         .then_some(job.goal)
 }
 

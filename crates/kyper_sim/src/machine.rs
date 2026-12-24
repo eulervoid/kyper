@@ -1,0 +1,522 @@
+//! Machines (`docs/PLAN.md` §6.4, §12.5): what players set up on rocks and leave to work on
+//! its own. What they have in common is here: whose it is, the weld onto its rock, its work
+//! lights and noise ([`crate::noise`]), packing it up, and telling its owner about trouble. What
+//! a machine does is its own module's ([`crate::rig`]).
+//!
+//! A ship packs a machine up into its hold ([`Packing`]) by holding it on its beam and the
+//! attach button down: that takes a while and exposes the ship. Anyone can, but it takes
+//! another ship than the owner's longer. A packed machine is the item it was set up from
+//! again, as good as new: a hold counts its items by kind, so damage isn't kept.
+
+use avian2d::prelude::*;
+use bevy::{
+    ecs::{
+        entity::{EntityHashSet, MapEntities},
+        system::SystemParam,
+    },
+    prelude::*,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::asteroid::Asteroid;
+use crate::beam::TractorBeam;
+use crate::clamp::Clamp;
+use crate::health::{Damage, Destroyed, Health};
+use crate::hold::{Hold, HoldConfig, Thing};
+use crate::input::ShipInput;
+use crate::item::ItemKind;
+use crate::light::{Exposure, LightConfig, LightSource};
+use crate::match_loop::MatchState;
+use crate::rig::RigConfig;
+use crate::ship::{Ship, ShipInactive};
+use crate::slice::CrossSection;
+use crate::weld::{Weld, WeldJoint, WeldStrength, Welded, joint_load, weld_holds};
+use crate::{SimRole, SimSet, SimTick, is_authoritative};
+
+#[derive(Resource, Reflect, Debug, Clone)]
+#[reflect(Resource)]
+pub struct MachineConfig {
+    /// How long (ticks) its owner's ship takes to pack a machine up.
+    pub pack_ticks: u32,
+    /// How long (ticks) any other ship takes.
+    pub steal_ticks: u32,
+    /// Its owner hears of the same trouble with a machine again only after it has been free of
+    /// it this long (ticks).
+    pub alarm_pause_ticks: u32,
+}
+
+impl Default for MachineConfig {
+    fn default() -> Self {
+        Self {
+            pack_ticks: 6 * 64,
+            steal_ticks: 12 * 64,
+            alarm_pause_ticks: 10 * 64,
+        }
+    }
+}
+
+/// The body of a kind of machine, in that kind's own config.
+#[derive(Reflect, Debug, Clone)]
+pub struct MachineBody {
+    pub half_size: Vec2,
+    pub density: f32,
+    pub max_health: f32,
+    /// The radius (m) of the pool its work lights light while it works (a [`LightSource`]'s
+    /// `pool_radius`).
+    pub light_radius: f32,
+    /// What pull tears it off its rock: a beam can, a hit can't.
+    pub strength: WeldStrength,
+}
+
+/// The [`MachineBody`] of each kind of machine.
+#[derive(SystemParam)]
+pub struct MachineBodies<'w> {
+    rig: Res<'w, RigConfig>,
+}
+
+impl MachineBodies<'_> {
+    pub fn of(&self, kind: MachineKind) -> &MachineBody {
+        match kind {
+            MachineKind::MiningRig => &self.rig.body,
+        }
+    }
+}
+
+#[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MachineKind {
+    MiningRig,
+}
+
+impl MachineKind {
+    /// The item it is set up from, and packed up into.
+    pub fn item(self) -> ItemKind {
+        match self {
+            MachineKind::MiningRig => ItemKind::MiningRig,
+        }
+    }
+}
+
+/// Something a ship set up on a rock.
+#[derive(Component, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[reflect(Component)]
+#[component(map_entities)]
+#[require(crate::light::Observable, RecentAlarms, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
+pub struct Machine {
+    pub kind: MachineKind,
+    /// The `Name` of the ship that set it up, unique in its match. Not its entity: a client
+    /// doesn't have ships it can't see, and a ship whose player left is gone.
+    pub owner: Name,
+    pub state: MachineState,
+}
+
+#[derive(Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum MachineState {
+    /// Welded onto its rock and at work. `strain_ticks` counts the ticks in a row the weld
+    /// has been pulled harder than it holds.
+    Working { weld: Weld, strain_ticks: u32 },
+    /// Torn off its rock, or the rock broke up: it works no more.
+    Loose,
+}
+
+impl Machine {
+    /// The rock it works on.
+    pub fn rock(&self) -> Option<Entity> {
+        self.weld().map(|weld| weld.asteroid)
+    }
+
+    pub fn is_working(&self) -> bool {
+        match self.state {
+            MachineState::Working { .. } => true,
+            MachineState::Loose => false,
+        }
+    }
+}
+
+impl Welded for Machine {
+    fn weld(&self) -> Option<&Weld> {
+        match &self.state {
+            MachineState::Working { weld, .. } => Some(weld),
+            MachineState::Loose => None,
+        }
+    }
+}
+
+impl MapEntities for Machine {
+    fn map_entities<M: EntityMapper>(&mut self, mapper: &mut M) {
+        match &mut self.state {
+            MachineState::Working { weld, .. } => weld.map_entities(mapper),
+            MachineState::Loose => {}
+        }
+    }
+}
+
+/// Physics of a machine. Network clients add this to replicated machines.
+pub fn machine_physics(body: &MachineBody) -> impl Bundle + use<> {
+    (
+        RigidBody::Dynamic,
+        Collider::rectangle(body.half_size.x * 2.0, body.half_size.y * 2.0),
+        ColliderDensity(body.density),
+    )
+}
+
+/// A `kind` of machine of the ship named `owner`, at work at `pose`, welded onto `rock`, which
+/// stands at `rock_pose`.
+pub(crate) fn machine_bundle(
+    kind: MachineKind,
+    owner: Name,
+    body: &MachineBody,
+    pose: Isometry2d,
+    rock: Entity,
+    rock_pose: Isometry2d,
+) -> impl Bundle + use<> {
+    (
+        Machine {
+            kind,
+            owner,
+            state: MachineState::Working {
+                weld: Weld::new(rock, rock_pose, pose),
+                strain_ticks: 0,
+            },
+        },
+        machine_physics(body),
+        Health::new(body.max_health),
+        Position(pose.translation),
+        Rotation::from(pose.rotation),
+        Transform::from_translation(pose.translation.extend(0.0))
+            .with_rotation(Quat::from_rotation_z(pose.rotation.as_radians())),
+    )
+}
+
+/// Whether a ship packs up the machine on its beam.
+#[derive(Component, Reflect, Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[reflect(Component)]
+#[component(map_entities)]
+pub enum Packing {
+    #[default]
+    Idle,
+    /// `machine` is in the hold at `done_tick`.
+    Working { machine: Entity, done_tick: u64 },
+}
+
+impl MapEntities for Packing {
+    fn map_entities<M: EntityMapper>(&mut self, mapper: &mut M) {
+        match self {
+            Packing::Working { machine, .. } => *machine = mapper.get_mapped(*machine),
+            Packing::Idle => {}
+        }
+    }
+}
+
+impl MachineConfig {
+    /// How long (ticks) the ship named `ship` takes to pack `machine` up.
+    pub fn ticks_to_pack(&self, machine: &Machine, ship: &Name) -> u32 {
+        if machine.owner == *ship {
+            self.pack_ticks
+        } else {
+            self.steal_ticks
+        }
+    }
+}
+
+/// Why holding the attach button packs nothing up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackRefusal {
+    NoMachineOnBeam,
+    /// The hold hasn't enough room for this kind of machine.
+    NoRoom(MachineKind),
+}
+
+/// The machine a ship packs up while it holds the attach button, or why it can't. A client
+/// tells its player by this, too.
+pub fn machine_to_pack<'a>(
+    beam: &TractorBeam,
+    hold: &Hold,
+    hold_config: &HoldConfig,
+    machine_of: impl FnOnce(Entity) -> Option<&'a Machine>,
+) -> Result<(Entity, &'a Machine), PackRefusal> {
+    let (entity, machine) = beam
+        .target()
+        .and_then(|target| Some((target, machine_of(target)?)))
+        .ok_or(PackRefusal::NoMachineOnBeam)?;
+    if hold.fits(Thing::Item(machine.kind.item()), hold_config) {
+        Ok((entity, machine))
+    } else {
+        Err(PackRefusal::NoRoom(machine.kind))
+    }
+}
+
+/// Trouble with a machine, for its owner. Written by the authority; the server passes it on to
+/// the owner's client, wherever their ship is.
+#[derive(Message, Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MachineAlarm {
+    /// [`Machine::owner`].
+    pub owner: Name,
+    pub kind: MachineKind,
+    pub trouble: MachineTrouble,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MachineTrouble {
+    /// Someone else hit it.
+    UnderFire,
+    /// Another ship began to pack it up.
+    BeingStolen,
+    /// Another ship has packed it up.
+    Stolen,
+    Destroyed,
+}
+
+/// Until when a machine's owner isn't told again of trouble that goes on. Only the authority
+/// keeps it.
+#[derive(Component, Debug, Default, Clone, Copy, PartialEq)]
+pub(crate) struct RecentAlarms {
+    under_fire_until: u64,
+    being_stolen_until: u64,
+}
+
+/// `machine` was just packed up, and is about to be despawned. Only on the authority.
+#[derive(Message, Debug, Clone, Copy)]
+pub(crate) struct PackedUp {
+    pub machine: Entity,
+}
+
+pub(crate) fn plugin(app: &mut App) {
+    app.register_type::<MachineConfig>()
+        .register_type::<Machine>()
+        .register_type::<Packing>()
+        .init_resource::<MachineConfig>()
+        .add_message::<MachineAlarm>()
+        .add_message::<PackedUp>()
+        .add_systems(
+            FixedUpdate,
+            (
+                (
+                    pack_machines,
+                    // What a machine has to leave behind goes in between.
+                    despawn_packed_machines.run_if(is_authoritative),
+                )
+                    .chain()
+                    .in_set(SimSet::Beams)
+                    .after(crate::salvage::reveal_hatch_contents),
+                warn_owners
+                    .in_set(SimSet::Destruction)
+                    // Blasts do their damage in the next tick.
+                    .before(crate::explosion::apply_blasts)
+                    .run_if(is_authoritative),
+                (release_machines, light_machines)
+                    .chain()
+                    .in_set(SimSet::Gameplay)
+                    .before(crate::pickup::pull_crystals)
+                    .before(crate::arena::soft_boundary),
+            ),
+        );
+}
+
+/// A machine pulled too hard for too long, or whose rock is gone or chipped away under it,
+/// comes loose.
+pub(crate) fn release_machines(
+    bodies: MachineBodies,
+    joints: Query<&JointForces>,
+    rocks: Query<&CrossSection, With<Asteroid>>,
+    mut machines: Query<(&mut Machine, Option<&WeldJoint>)>,
+) {
+    for (mut machine, joint) in &mut machines {
+        let MachineState::Working {
+            weld,
+            mut strain_ticks,
+        } = machine.state
+        else {
+            continue;
+        };
+        let body = bodies.of(machine.kind);
+        let holds = weld_holds(
+            &weld,
+            &mut strain_ticks,
+            body.strength,
+            body.half_size.y,
+            joint_load(joint, &joints),
+            &rocks,
+        );
+        let state = if holds {
+            MachineState::Working { weld, strain_ticks }
+        } else {
+            MachineState::Loose
+        };
+        // Marked changed, and so sent, only when it is.
+        if machine.state != state {
+            machine.state = state;
+        }
+    }
+}
+
+/// Machines at work carry their work lights as a [`LightSource`]; loose ones are dark.
+fn light_machines(
+    mut commands: Commands,
+    bodies: MachineBodies,
+    machines: Query<(Entity, &Machine, Has<LightSource>)>,
+) {
+    for (entity, machine, lit) in &machines {
+        match (machine.is_working(), lit) {
+            (true, false) => {
+                commands.entity(entity).insert(LightSource {
+                    pool_radius: bodies.of(machine.kind).light_radius,
+                    cone_direction: Vec2::Y,
+                    cone_range: 0.0,
+                    cone_half_angle: 0.0,
+                });
+            }
+            (false, true) => {
+                commands.entity(entity).remove::<LightSource>();
+            }
+            (true, true) | (false, false) => {}
+        }
+    }
+}
+
+/// While a ship holds the attach button with a machine on its beam that fits into its hold, it
+/// packs it up. Letting go of either starts over. Predicted, but only the authority puts the
+/// machine into the hold: until it has, a client's stays at the end of its way.
+#[allow(clippy::type_complexity)]
+pub(crate) fn pack_machines(
+    tick: Res<SimTick>,
+    role: Res<SimRole>,
+    config: Res<MachineConfig>,
+    hold_config: Res<HoldConfig>,
+    light: Res<LightConfig>,
+    mut machines: Query<(&Machine, &mut RecentAlarms)>,
+    mut ships: Query<
+        (
+            &Name,
+            &ShipInput,
+            &TractorBeam,
+            &Clamp,
+            &mut Hold,
+            &mut Packing,
+            &mut Exposure,
+            Has<ShipInactive>,
+        ),
+        With<Ship>,
+    >,
+    mut packed_up: MessageWriter<PackedUp>,
+    mut alarms: MessageWriter<MachineAlarm>,
+) {
+    // Two ships may be done with the same machine in the same tick: the first gets it.
+    let mut gone = EntityHashSet::default();
+    for (name, input, beam, clamp, mut hold, mut packing, mut exposure, inactive) in &mut ships {
+        // The attach button is about the rock while the ship is on one.
+        let asks = input.attach && !inactive && *clamp == Clamp::Open;
+        let to_pack = asks
+            .then(|| {
+                machine_to_pack(beam, &hold, &hold_config, |entity| {
+                    machines.get(entity).ok().map(|(machine, _)| machine)
+                })
+            })
+            .and_then(Result::ok)
+            .filter(|(entity, _)| !gone.contains(entity));
+        let Some((entity, machine)) = to_pack else {
+            packing.set_if_neq(Packing::Idle);
+            continue;
+        };
+        let is_theft = machine.owner != *name;
+        let alarm = |trouble| MachineAlarm {
+            owner: machine.owner.clone(),
+            kind: machine.kind,
+            trouble,
+        };
+        // Packing a machine up is loud.
+        exposure.until_tick = exposure
+            .until_tick
+            .max(tick.0 + light.exposure_ticks as u64);
+        let done_tick = match *packing {
+            Packing::Working {
+                machine: before,
+                done_tick,
+            } if before == entity => done_tick,
+            Packing::Working { .. } | Packing::Idle => {
+                let done_tick = tick.0 + config.ticks_to_pack(machine, name) as u64;
+                *packing = Packing::Working {
+                    machine: entity,
+                    done_tick,
+                };
+                done_tick
+            }
+        };
+        if !role.is_authoritative() {
+            continue;
+        }
+        if tick.0 >= done_tick {
+            hold.add(Thing::Item(machine.kind.item()), &hold_config);
+            packing.set_if_neq(Packing::Idle);
+            gone.insert(entity);
+            packed_up.write(PackedUp { machine: entity });
+            if is_theft {
+                alarms.write(alarm(MachineTrouble::Stolen));
+            }
+        } else if is_theft {
+            let being_stolen = alarm(MachineTrouble::BeingStolen);
+            if let Ok((_, mut recent)) = machines.get_mut(entity)
+                && is_news(&mut recent.being_stolen_until, *tick, &config)
+            {
+                alarms.write(being_stolen);
+            }
+        }
+    }
+}
+
+/// Whether trouble at `tick` is new, going by until when it was old (`until_tick`), which
+/// this puts off.
+fn is_news(until_tick: &mut u64, tick: SimTick, config: &MachineConfig) -> bool {
+    let is_new = tick.0 >= *until_tick;
+    *until_tick = tick.0 + config.alarm_pause_ticks as u64;
+    is_new
+}
+
+pub(crate) fn despawn_packed_machines(
+    mut commands: Commands,
+    mut packed_up: MessageReader<PackedUp>,
+) {
+    for PackedUp { machine } in packed_up.read() {
+        commands.entity(*machine).despawn();
+    }
+}
+
+/// Tells owners that their machines are shot at by someone else, or destroyed by anything.
+pub(crate) fn warn_owners(
+    tick: Res<SimTick>,
+    config: Res<MachineConfig>,
+    mut damage: MessageReader<Damage>,
+    mut destroyed: MessageReader<Destroyed>,
+    ships: Query<&Name, With<Ship>>,
+    mut machines: Query<(&Machine, &mut RecentAlarms)>,
+    mut alarms: MessageWriter<MachineAlarm>,
+) {
+    let mut lost = EntityHashSet::default();
+    for event in destroyed.read() {
+        if let Ok((machine, _)) = machines.get(event.entity)
+            && lost.insert(event.entity)
+        {
+            alarms.write(MachineAlarm {
+                owner: machine.owner.clone(),
+                kind: machine.kind,
+                trouble: MachineTrouble::Destroyed,
+            });
+        }
+    }
+    for hit in damage.read() {
+        // Without a source it is the arena's doing.
+        let Some(source) = hit.source.filter(|_| !lost.contains(&hit.target)) else {
+            continue;
+        };
+        let Ok((machine, mut recent)) = machines.get_mut(hit.target) else {
+            continue;
+        };
+        let by_owner = ships.get(source).is_ok_and(|name| *name == machine.owner);
+        if !by_owner && is_news(&mut recent.under_fire_until, *tick, &config) {
+            alarms.write(MachineAlarm {
+                owner: machine.owner.clone(),
+                kind: machine.kind,
+                trouble: MachineTrouble::UnderFire,
+            });
+        }
+    }
+}

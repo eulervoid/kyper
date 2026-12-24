@@ -34,7 +34,8 @@ pub struct ShipInput {
     pub reel: f32,
     pub brake: bool,
     /// A press attaches the ship to what its beam holds, or lets go: it clamps onto a rock and
-    /// drills it (`crate::clamp`), or docks with its transport (`crate::docking`).
+    /// drills it (`crate::clamp`), or docks with its transport (`crate::docking`). Held, it packs up a
+    /// machine (`crate::machine`).
     pub attach: bool,
     /// Ship lights on. Lights let you see into shadows but make you visible.
     pub lights: bool,

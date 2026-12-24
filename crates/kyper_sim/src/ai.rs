@@ -238,6 +238,10 @@ pub enum AiGoal {
         rock: Entity,
         canister: Option<Entity>,
     },
+    /// Before it leaves the arena, take the mining rig `rig` it set back into its hold.
+    PackRig {
+        rig: Entity,
+    },
     /// Shoot down a rival's transport for its load.
     Raid {
         transport: Entity,
@@ -299,6 +303,7 @@ impl AiGoal {
             | AiGoal::Stash { .. }
             | AiGoal::SetRig { .. }
             | AiGoal::TendRig { .. }
+            | AiGoal::PackRig { .. }
             | AiGoal::Bank { .. }
             | AiGoal::Collect { .. }
             | AiGoal::Salvage { .. }
@@ -319,6 +324,7 @@ impl AiGoal {
             AiGoal::Salvage { body } => Some(body),
             AiGoal::Mine { asteroid } => Some(asteroid),
             AiGoal::SetRig { rock } | AiGoal::TendRig { rock, .. } => Some(rock),
+            AiGoal::PackRig { rig } => Some(rig),
             AiGoal::CallTransport { zone } => Some(zone),
             AiGoal::Idle
             | AiGoal::ShootSeeker { .. }

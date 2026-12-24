@@ -141,6 +141,9 @@ pub struct OwnProfile(pub Profile);
 /// Lobby messages: few, and each must arrive, in order.
 pub struct LobbyChannel;
 
+/// [`MachineAlarm`]s, server to the machine's owner only, during a match.
+pub struct MachineAlarmChannel;
+
 pub struct ProtocolPlugin;
 
 /// Roll back on a different beam state/target or a noticeably different rope length;
@@ -283,6 +286,14 @@ impl Plugin for ProtocolPlugin {
         app.register_message::<OwnProfile>()
             .add_direction(NetworkDirection::ServerToClient);
 
+        app.add_channel::<MachineAlarmChannel>(ChannelSettings {
+            mode: ChannelMode::OrderedReliable(ReliableSettings::default()),
+            ..default()
+        })
+        .add_direction(NetworkDirection::ServerToClient);
+        app.register_message::<MachineAlarm>()
+            .add_direction(NetworkDirection::ServerToClient);
+
         app.component::<Name>().replicate();
         app.component::<ServerMatch>().replicate();
         app.component::<ServerSettings>().replicate();
@@ -365,8 +376,12 @@ impl Plugin for ProtocolPlugin {
         app.component::<ItemUse>().replicate().predict();
         // Clamping on, pushing and letting go are predicted; units are drilled by the server.
         app.component::<Clamp>().replicate().predict();
-        // Set and stored by the server; clients see it drill and tear loose.
+        // Set up by the server; clients see it tear loose in prediction. What a rig has in
+        // store only the server changes.
+        app.component::<Machine>().replicate().predict();
         app.component::<MiningRig>().replicate().predict();
+        // Predicted, but the server alone puts what is packed up into the hold.
+        app.component::<Packing>().replicate().predict();
         app.component::<Canister>()
             .replicate()
             .predict()
@@ -858,16 +873,11 @@ mod tests {
         assert!(at.length() < 100.0, "the one nearby: {at}");
     }
 
-    /// A rival behind a rock, out of hearing, tows a canister that another rock hides. Both are
-    /// sent only while part of the beam between them is in view, and are never seen.
-    #[test]
-    fn a_hidden_ship_is_sent_while_its_beam_is_in_view() {
-        use crate::interest::{Interest, LINGER_TICKS};
-        use kyper_sim::asteroid::{AsteroidFieldConfig, asteroid_bundle};
-        use kyper_sim::canister::canister_bundle;
+    /// Despawns the match's rocks, hazards, wrecks and megastructure, so that nothing gets in
+    /// the way of the ship in the middle.
+    fn clear_arena(server: &mut App) {
         use kyper_sim::megastructure::MegastructureSegment;
 
-        let (mut server, mut client, ship) = joined_match();
         let world = server.world_mut();
         let field: Vec<Entity> = world
             .query_filtered::<Entity, (
@@ -884,6 +894,19 @@ mod tests {
         for entity in field {
             world.despawn(entity);
         }
+    }
+
+    /// A rival behind a rock, out of hearing, tows a canister that another rock hides. Both are
+    /// sent only while part of the beam between them is in view, and are never seen.
+    #[test]
+    fn a_hidden_ship_is_sent_while_its_beam_is_in_view() {
+        use crate::interest::{Interest, LINGER_TICKS};
+        use kyper_sim::asteroid::{AsteroidFieldConfig, asteroid_bundle};
+        use kyper_sim::canister::canister_bundle;
+
+        let (mut server, mut client, ship) = joined_match();
+        clear_arena(&mut server);
+        let world = server.world_mut();
         let rock_config = world.resource::<AsteroidFieldConfig>().clone();
         for (at, radius) in [(Vec2::new(25.0, 0.0), 8.0), (Vec2::new(25.0, 21.0), 5.0)] {
             let shape = AsteroidShape::procedural(RockFamily::Boulder, 7, radius);
@@ -1182,5 +1205,108 @@ mod tests {
             state.is_none()
         });
         assert_eq!(kits(server.world(), ship), 1);
+    }
+
+    /// A client steals the rig of a rival it can't see: it knows whose it is, sees itself pack
+    /// it up, and gets it once. Only the owner is told, however far off.
+    #[test]
+    fn a_client_steals_a_rig_and_hears_of_its_own() {
+        use kyper_sim::hold::Hold;
+        use lightyear::prelude::input::native::ActionState;
+
+        #[derive(Resource, Default)]
+        struct Heard(Vec<MachineAlarm>);
+
+        let (mut server, mut client, ship) = joined_match();
+        clear_arena(&mut server);
+        client.init_resource::<Heard>().add_systems(
+            Last,
+            |mut alarms: MessageReader<MachineAlarm>, mut heard: ResMut<Heard>| {
+                heard.0.extend(alarms.read().cloned());
+            },
+        );
+        let world = server.world_mut();
+        world.resource_mut::<MachineConfig>().steal_ticks = 64;
+        world.entity_mut(ship).insert(Name::new("Client"));
+        client
+            .world_mut()
+            .resource_mut::<MachineConfig>()
+            .steal_ticks = 64;
+        let body = world.resource::<RigConfig>().body.clone();
+        let rig_of = |owner: &str, at: Vec2| {
+            (
+                MiningRig {
+                    store: Crystals::of(CrystalKind::Common, 5),
+                },
+                Machine {
+                    kind: MachineKind::MiningRig,
+                    owner: Name::new(owner.to_string()),
+                    state: MachineState::Loose,
+                },
+                kyper_sim::machine::machine_physics(&body),
+                Health::new(body.max_health),
+                Position(at),
+            )
+        };
+        let rivals = world.spawn(rig_of("Rival", Vec2::new(0.0, 12.0))).id();
+        let own = world.spawn(rig_of("Client", Vec2::new(0.0, -180.0))).id();
+        update_until(&mut server, &mut client, "the rig", |_, client| {
+            on_client(client, ship)
+                .is_some_and(|ship| client.get::<ActionState<ShipInput>>(ship).is_some())
+                && on_client(client, rivals)
+                    .is_some_and(|rig| client.get::<RigidBody>(rig).is_some())
+        });
+        let own_ship = on_client(client.world(), ship).unwrap();
+        let shown = on_client(client.world(), rivals).unwrap();
+        let machine = client.world().get::<Machine>(shown).unwrap();
+        assert_eq!(machine.owner, Name::new("Rival"));
+        client
+            .world_mut()
+            .get_mut::<ActionState<ShipInput>>(own_ship)
+            .unwrap()
+            .0 = ShipInput {
+            aim: Vec2::Y,
+            beam: true,
+            attach: true,
+            ..default()
+        };
+        update_until(
+            &mut server,
+            &mut client,
+            "the packing",
+            |_, client| matches!(client.get::<Packing>(own_ship), Some(Packing::Working { machine, .. }) if *machine == shown),
+        );
+        let rigs =
+            |world: &World, ship| world.get::<Hold>(ship).unwrap().count(ItemKind::MiningRig);
+        update_until(&mut server, &mut client, "the rig aboard", |_, client| {
+            rigs(client, own_ship) == 1 && client.query::<&Machine>().iter(client).next().is_none()
+        });
+        assert_eq!(rigs(server.world(), ship), 1);
+        assert_eq!(
+            client.world().get::<Packing>(own_ship),
+            Some(&Packing::Idle)
+        );
+
+        // Its own, out there and never sent, is destroyed.
+        assert!(on_client(client.world(), own).is_none());
+        server.world_mut().write_message(kyper_sim::health::Damage {
+            target: own,
+            amount: 1000.0,
+            point: Vec2::ZERO,
+            direction: Vec2::X,
+            area: kyper_sim::health::HitArea::Point,
+            source: None,
+        });
+        update_until(&mut server, &mut client, "the alarm", |_, client| {
+            !client.resource::<Heard>().0.is_empty()
+        });
+        assert_eq!(
+            client.world().resource::<Heard>().0,
+            [MachineAlarm {
+                owner: Name::new("Client"),
+                kind: MachineKind::MiningRig,
+                trouble: MachineTrouble::Destroyed,
+            }]
+        );
     }
 }

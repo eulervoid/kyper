@@ -1,4 +1,4 @@
-//! Welds: a body (a clamped ship, a mining rig, a sentry) fixed onto an asteroid with a
+//! Welds: a body (a clamped ship, a machine, a sentry) fixed onto an asteroid with a
 //! `FixedJoint`.
 //!
 //! The [`Weld`] is part of the body's state, so it replicates with it. The joint entity
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::SimSet;
 use crate::asteroid::Asteroid;
 use crate::clamp::Clamp;
-use crate::rig::MiningRig;
+use crate::machine::Machine;
 use crate::sentry::Sentry;
 use crate::slice::CrossSection;
 
@@ -92,7 +92,7 @@ pub(crate) fn plugin(app: &mut App) {
         FixedUpdate,
         (
             sync_weld_joints::<Clamp>,
-            sync_weld_joints::<MiningRig>,
+            sync_weld_joints::<Machine>,
             sync_weld_joints::<Sentry>,
         )
             .after(SimSet::Gameplay),

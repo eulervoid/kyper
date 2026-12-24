@@ -19,7 +19,7 @@ use crate::GameState;
 use crate::bindings::ShipBindings;
 use crate::camera::PlayerView;
 use crate::input::{ControlledShip, InventoryWorld};
-use crate::render::{BEAM_Z, PointerGizmos};
+use crate::render::{BEAM_Z, PlaneMarkGizmos};
 use crate::ui::colors;
 
 /// The reach shows fully while a thing is this close (m) past it, and fades out with the
@@ -84,7 +84,7 @@ fn close_in_scale(secs: f32) -> f32 {
 }
 
 fn draw_take_marks<const VIEW: usize>(
-    mut gizmos: Gizmos<PointerGizmos<VIEW>>,
+    mut gizmos: Gizmos<PlaneMarkGizmos<VIEW>>,
     mut marks: Local<TakeMarks>,
     time: Res<Time>,
     inventory: InventoryWorld,

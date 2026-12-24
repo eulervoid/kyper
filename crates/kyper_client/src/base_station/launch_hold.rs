@@ -5,6 +5,7 @@ use bevy::{input_focus::InputFocus, prelude::*, ui::InteractionDisabled, ui_widg
 
 use super::{LaunchButton, PageSet, ShownPlayer, show_launch, shown_device};
 use crate::button_labels::{ButtonCaps, PadButton};
+use crate::controls_screen;
 use crate::prompt::{PromptText, prompt};
 use crate::roster::Roster;
 use crate::ui::{self, GAP, TEXT_SIZE, UiFont, colors};
@@ -15,7 +16,10 @@ const HOLD_SECS: f32 = 0.8;
 pub(super) fn plugin(app: &mut App) {
     app.init_resource::<LaunchHold>().add_systems(
         Update,
-        (hold_to_launch, show_launch_hold)
+        (
+            hold_to_launch.run_if(not(controls_screen::is_open)),
+            show_launch_hold,
+        )
             .chain()
             // Which says whether there is anything to launch.
             .after(show_launch)

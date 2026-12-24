@@ -30,9 +30,7 @@ const FONT_UNITS: f32 = 50.0;
 
 pub(super) fn size(cap: ButtonCap) -> Vec2 {
     let width = match cap {
-        ButtonCap::Key(_)
-        | ButtonCap::Keys(_)
-        | ButtonCap::Mouse(MouseCap::Button(MouseButton::Other(_))) => {
+        ButtonCap::Key(_) | ButtonCap::Mouse(MouseCap::Button(MouseButton::Other(_))) => {
             text_width(&cap.to_string()) + 6.0
         }
         ButtonCap::Unbound => LETTER_WIDTH + 6.0,
@@ -61,7 +59,7 @@ pub(super) fn draw(sketch: &mut Sketch, cap: ButtonCap) {
     let center = (width / 2.0, MIDDLE);
     sketch.ink = OUTLINE_INK;
     match cap {
-        ButtonCap::Key(_) | ButtonCap::Keys(_) => key(sketch, width, &cap.to_string()),
+        ButtonCap::Key(_) => key(sketch, width, &cap.to_string()),
         ButtonCap::Unbound => {
             sketch.dash = Some(2.0);
             sketch.polygon(&key_outline(width));
@@ -78,12 +76,12 @@ pub(super) fn draw(sketch: &mut Sketch, cap: ButtonCap) {
         ButtonCap::Bumper(name) => {
             shoulder(sketch, width, 2.5, 4.5);
             sketch.ink = 1.0;
-            letters(sketch, name, center.0);
+            letters(sketch, name, center.0, CAP_BASELINE);
         }
         ButtonCap::Trigger(name) => {
             shoulder(sketch, width, 0.5, 3.0);
             sketch.ink = 1.0;
-            letters(sketch, name, center.0);
+            letters(sketch, name, center.0, CAP_BASELINE);
         }
         ButtonCap::DPad(part) => d_pad(sketch, part),
         ButtonCap::StickClick(side) => {
@@ -124,11 +122,11 @@ fn key_outline(width: f32) -> [Point; 4] {
 fn key(sketch: &mut Sketch, width: f32, name: &str) {
     sketch.polygon(&key_outline(width));
     sketch.ink = 1.0;
-    letters(sketch, name, width / 2.0);
+    letters(sketch, name, width / 2.0, CAP_BASELINE);
 }
 
-/// `text` in the pixel font, centred on `middle`.
-fn letters(sketch: &mut Sketch, text: &str, middle: f32) {
+/// `text` in the pixel font, centred on `middle` and standing on `baseline`.
+pub(super) fn letters(sketch: &mut Sketch, text: &str, middle: f32, baseline: f32) {
     let font = FontRef::new(FONT).expect("the font is one of the game's assets");
     let (characters, outlines) = (font.charmap(), font.outline_glyphs());
     let mut left = middle - text_width(text) / 2.0;
@@ -138,7 +136,11 @@ fn letters(sketch: &mut Sketch, text: &str, middle: f32) {
             .and_then(|glyph| outlines.get(glyph));
         if let Some(glyph) = glyph {
             sketch.fill_path(|path| {
-                let mut pen = LetterPen { path, left };
+                let mut pen = LetterPen {
+                    path,
+                    left,
+                    baseline,
+                };
                 let settings = DrawSettings::unhinted(Size::unscaled(), LocationRef::default());
                 // A letter that can't be drawn is left out, like one the font doesn't have.
                 let _ = glyph.draw(settings, &mut pen);
@@ -148,15 +150,16 @@ fn letters(sketch: &mut Sketch, text: &str, middle: f32) {
     }
 }
 
-/// Draws a letter of the font standing on [`CAP_BASELINE`] from `left` on.
+/// Draws a letter of the font standing on `baseline` from `left` on.
 struct LetterPen<'a> {
     path: &'a mut PathBuilder,
     left: f32,
+    baseline: f32,
 }
 
 impl LetterPen<'_> {
     fn at(&self, x: f32, y: f32) -> Point {
-        (self.left + x / FONT_UNITS, CAP_BASELINE - y / FONT_UNITS)
+        (self.left + x / FONT_UNITS, self.baseline - y / FONT_UNITS)
     }
 }
 
@@ -187,9 +190,10 @@ impl OutlinePen for LetterPen<'_> {
     }
 }
 
-fn face_mark(sketch: &mut Sketch, face: FaceCap, (x, y): Point) {
+pub(super) fn face_mark(sketch: &mut Sketch, face: FaceCap, (x, y): Point) {
     match face {
-        FaceCap::Letter(letter) => letters(sketch, letter.encode_utf8(&mut [0; 4]), x),
+        // The capitals are 8 px high.
+        FaceCap::Letter(letter) => letters(sketch, letter.encode_utf8(&mut [0; 4]), x, y + 4.0),
         FaceCap::Cross => {
             sketch.line((x - 2.8, y - 2.8), (x + 2.8, y + 2.8));
             sketch.line((x + 2.8, y - 2.8), (x - 2.8, y + 2.8));
@@ -245,7 +249,6 @@ fn d_pad(sketch: &mut Sketch, part: DPadCap) {
         DPadCap::Down => ((5.0, 10.0), (10.0, 15.0)),
         DPadCap::Left => ((1.0, 6.0), (6.0, 11.0)),
         DPadCap::Right => ((9.0, 6.0), (14.0, 11.0)),
-        DPadCap::Whole => return,
     };
     sketch.ink = 1.0;
     sketch.fill_polygon(&[from, (to.0, from.1), to, (from.0, to.1)]);
@@ -383,12 +386,6 @@ fn mouse(sketch: &mut Sketch, part: MouseCap) {
         MouseCap::Button(MouseButton::Middle) => {
             sketch.ink = 1.0;
             sketch.fill_polygon(&wheel);
-        }
-        MouseCap::Wheel => {
-            sketch.ink = 1.0;
-            sketch.fill_polygon(&[(6.5, 2.4), (8.5, 4.6), (4.5, 4.6)]);
-            sketch.fill_polygon(&[(6.5, 13.0), (8.5, 10.8), (4.5, 10.8)]);
-            sketch.line((middle, 4.6), (middle, 10.8));
         }
         // The thumb's, on the left side: forward before back.
         MouseCap::Button(MouseButton::Forward) => {

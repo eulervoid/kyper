@@ -13,6 +13,7 @@ mod canister;
 mod cargo_scan;
 mod child_server;
 mod confirmed;
+mod controls_screen;
 mod crystals;
 mod debug;
 mod depot;
@@ -173,7 +174,11 @@ fn main() -> AppExit {
         ))
         .add_plugins((
             ui::plugin,
-            (base_station::plugin, preferences::plugin),
+            (
+                base_station::plugin,
+                preferences::plugin,
+                controls_screen::plugin,
+            ),
             match_menu::plugin,
             (results::plugin, scroll_list::plugin),
             models::plugin,

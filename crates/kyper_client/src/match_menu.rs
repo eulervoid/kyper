@@ -1,7 +1,7 @@
 //! The in-match menu, opened with Start on a gamepad or Escape on the keyboard, one page:
 //! Continue, Exit (to the base station, without results; a player who joined another game
-//! leaves it, and their ship stays behind as a derelict), the preferences and the opener's
-//! controls.
+//! leaves it, and their ship stays behind as a derelict), the preferences and the way to the
+//! controls screen, which shows the opener's device (`controls_screen`).
 //!
 //! Either local player opens it with their own device; it covers every view, and whoever
 //! opened it navigates it. Start or Escape on any local device closes it again, as does
@@ -20,11 +20,12 @@ use bevy::{
 use kyper_sim::prelude::*;
 
 use crate::button_labels::{ButtonCaps, ButtonLayout, ButtonLayouts, PadButton};
+use crate::controls_screen::{self, ControlsButton, ControlsHost, ControlsScreen};
 use crate::device_takeover::DeviceTakeover;
 use crate::headline::{HeadlineKind, HeadlineSize, headline};
 use crate::input::{PlayerController, ShipInputGate};
 use crate::key_hints::{KeyHint, hint_line};
-use crate::preferences::{ControlList, spawn_preference_rows};
+use crate::preferences::spawn_preference_rows;
 use crate::prompt::PromptText;
 use crate::roster::{InputDevice, LocalPlayers, Roster};
 use crate::ui::{self, DefaultFocus, GAP, Stepper, TEXT_SIZE, UiFont, colors};
@@ -35,7 +36,7 @@ pub const MENU_KEY: KeyCode = KeyCode::Escape;
 pub const MENU_BUTTON: GamepadButton = GamepadButton::Start;
 /// Closes the menu too; the keyboard has no such key.
 pub const BACK_BUTTON: PadButton = PadButton::Cancel;
-const MENU_WIDTH: f32 = 900.0;
+const MENU_WIDTH: f32 = 640.0;
 const ACTIONS_WIDTH: f32 = 250.0;
 
 pub fn plugin(app: &mut App) {
@@ -43,6 +44,8 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Update,
             toggle_menu
+                // The controls screen closes first.
+                .run_if(not(controls_screen::is_open))
                 .run_if(in_state(GameState::Match))
                 .run_if(in_state(MatchState::Running)),
         )
@@ -154,7 +157,7 @@ fn follow_takeover(
 /// Start / Escape and the cancel button from the local players' devices. That is the one their
 /// ships' actions are bound for: the press that changes a gamepad's type still counts as what it
 /// was, so it doesn't also close the menu.
-fn toggle_menu(
+pub(crate) fn toggle_menu(
     keys: Res<ButtonInput<KeyCode>>,
     gamepads: Query<&Gamepad>,
     controllers: Query<(&InputDevice, &ButtonLayout), With<PlayerController>>,
@@ -262,6 +265,7 @@ fn show_menu(
         .insert((
             Name::new("Match menu"),
             MenuScreen,
+            ControlsHost,
             DespawnOnExit(MatchState::Running),
             ui::screen(),
             // Dims the game.
@@ -311,21 +315,26 @@ fn show_menu(
                                 .spawn(ui::menu_button(font, "Exit to base station"))
                                 .observe(exit_match);
                             actions.spawn(font.text(exit_note, TEXT_SIZE, colors::SECONDARY_TEXT));
-                            actions.spawn((
-                                font.label("Settings"),
-                                Node {
-                                    margin: UiRect::top(px(GAP)),
-                                    ..default()
-                                },
-                            ));
-                            actions
+                        });
+                        body.spawn(Node {
+                            flex_grow: 1.0,
+                            flex_basis: px(0),
+                            flex_direction: FlexDirection::Column,
+                            row_gap: px(GAP),
+                            ..default()
+                        })
+                        .with_children(|settings| {
+                            settings.spawn(font.label("Settings"));
+                            settings
                                 .spawn(Node {
                                     flex_direction: FlexDirection::Column,
                                     ..default()
                                 })
-                                .with_children(|rows| spawn_preference_rows(rows, font, opener));
+                                .with_children(|rows| spawn_preference_rows(rows, font));
+                            settings
+                                .spawn((ControlsButton, ui::menu_button(font, "Controls")))
+                                .observe(open_controls);
                         });
-                        body.spawn(ControlList::bundle(opener));
                     });
                 panel.spawn(ui::rule());
                 panel.spawn((
@@ -372,6 +381,16 @@ fn restore_focus(
             focus.set(item, FocusCause::Navigated);
         }
         commands.entity(screen).remove::<FocusedBefore>();
+    }
+}
+
+fn open_controls(
+    _: On<Activate>,
+    menu: Res<State<MatchMenu>>,
+    mut controls: ResMut<ControlsScreen>,
+) {
+    if let MatchMenu::Open { opener, .. } = *menu.get() {
+        controls.open(opener);
     }
 }
 
@@ -458,7 +477,7 @@ mod tests {
     }
 
     /// The menu open in a match for a player on a gamepad, whose confirm button is pressed on
-    /// the CONTROLLER row: it changes the type in the same frame. Returns the app and the pad.
+    /// a row that changes the type of their controller in the same frame. Returns the app and the pad.
     fn app_with_open_menu(bound: ButtonLayout, chosen: ButtonLayout) -> (App, Entity) {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, StatesPlugin, InputPlugin))

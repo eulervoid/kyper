@@ -82,16 +82,18 @@ pub(super) struct StationArea;
 /// Takes the room beside the panel, but no more than the station fills in height, so that on a
 /// wide screen the two stay together.
 pub(super) fn station_area() -> impl Bundle {
-    (
-        StationArea,
-        Node {
-            height: percent(100),
-            flex_grow: 1.0,
-            flex_basis: px(0),
-            max_width: vh(80),
-            ..default()
-        },
-    )
+    (StationArea, station_room())
+}
+
+/// The room itself, for a screen that lies over the base station's.
+pub(crate) fn station_room() -> Node {
+    Node {
+        height: percent(100),
+        flex_grow: 1.0,
+        flex_basis: px(0),
+        max_width: vh(80),
+        ..default()
+    }
 }
 
 fn spawn_station(models: Res<Models>, mut commands: Commands) {

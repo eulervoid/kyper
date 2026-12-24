@@ -23,6 +23,7 @@ use bevy_enhanced_input::prelude::EnhancedInputSystems;
 use crate::GameState;
 use crate::bindings::SavedControls;
 use crate::button_labels::{ButtonLayouts, PadButton};
+use crate::controls_screen;
 use crate::debug;
 use crate::roster::{InputDevice, LocalPlayers, Roster};
 
@@ -42,7 +43,9 @@ pub fn plugin(app: &mut App) {
             (
                 leave_disconnected_gamepads,
                 // Screenshots don't depend on who plays on this machine meanwhile.
-                follow_used_device.run_if(|| !debug::screenshot_requested()),
+                follow_used_device
+                    .run_if(|| !debug::screenshot_requested())
+                    .run_if(not(controls_screen::captures_input)),
             )
                 .chain()
                 .in_set(DeviceTakeover),

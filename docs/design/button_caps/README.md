@@ -13,7 +13,8 @@ Every prompt draws the button it names as it looks on the player's device
   the inventory overlay's hints, for Xbox, PlayStation, Switch and keyboard.
 - `item-menu@2x.png`: the item menu's hint.
 - `details@2x.png`: item descriptions at the base station, for Xbox, PlayStation and keyboard.
-- `base-station-*.png`: the controls list and the hints; the PlayStation one after the type
+- `base-station-*.png`: the hints, and the list of controls before it got a screen of its own
+  (`../controls`); the PlayStation one after the type
   was changed on that page.
 
 Screenshots: `KYPER_CONTROLLER=xbox|playstation|switch` (none for the keyboard).

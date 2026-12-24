@@ -177,8 +177,6 @@ impl LayoutChoice {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ButtonCap {
     Key(KeyCode),
-    /// Several keys that read as one: `WASD`.
-    Keys(&'static str),
     Mouse(MouseCap),
     Face(FaceCap),
     /// The upper shoulder button, by what is printed on it.
@@ -199,7 +197,6 @@ pub enum ButtonCap {
 pub enum MouseCap {
     Button(MouseButton),
     Move,
-    Wheel,
 }
 
 /// What a controller prints on a face button.
@@ -219,8 +216,6 @@ pub enum DPadCap {
     Down,
     Left,
     Right,
-    /// All four.
-    Whole,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -250,9 +245,8 @@ impl fmt::Display for ButtonCap {
                 return formatter.write_str(&mouse_label(button));
             }
             ButtonCap::Face(FaceCap::Letter(letter)) => return write!(formatter, "{letter}"),
-            ButtonCap::Keys(name) | ButtonCap::Bumper(name) | ButtonCap::Trigger(name) => name,
+            ButtonCap::Bumper(name) | ButtonCap::Trigger(name) => name,
             ButtonCap::Mouse(MouseCap::Move) => "MOUSE",
-            ButtonCap::Mouse(MouseCap::Wheel) => "WHEEL",
             ButtonCap::Face(FaceCap::Cross) => "CROSS",
             ButtonCap::Face(FaceCap::Circle) => "CIRCLE",
             ButtonCap::Face(FaceCap::Square) => "SQUARE",
@@ -261,7 +255,6 @@ impl fmt::Display for ButtonCap {
             ButtonCap::DPad(DPadCap::Down) => "DOWN",
             ButtonCap::DPad(DPadCap::Left) => "LEFT",
             ButtonCap::DPad(DPadCap::Right) => "RIGHT",
-            ButtonCap::DPad(DPadCap::Whole) => "D-PAD",
             ButtonCap::Stick(StickSide::Left) => "LEFT STICK",
             ButtonCap::Stick(StickSide::Right) => "RIGHT STICK",
             ButtonCap::StickClick(StickSide::Left) => "LEFT STICK CLICK",
@@ -368,9 +361,7 @@ impl ButtonCaps<'_, '_> {
     pub fn action(&self, device: InputDevice, action: ShipAction) -> ButtonCap {
         let bindings = self.bindings.of_device(device);
         match bindings.input(action) {
-            Some(BoundInput::Pad(button)) => bindings.layout().cap(button),
-            Some(BoundInput::Key(key)) => ButtonCap::Key(key),
-            Some(BoundInput::Mouse(button)) => ButtonCap::Mouse(MouseCap::Button(button)),
+            Some(input) => input.cap(bindings.layout()),
             None => ButtonCap::Unbound,
         }
     }

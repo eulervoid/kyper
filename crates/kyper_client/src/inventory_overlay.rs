@@ -35,6 +35,7 @@ use crate::GameState;
 use crate::bindings::{BoundInput, ShipAction};
 use crate::button_labels::{ButtonCap, ButtonCaps, MouseCap, PadButton};
 use crate::camera::{PlayerView, ViewArea, ViewUi};
+use crate::discovery::{Glint, HatchDiscovered};
 use crate::hud;
 use crate::icons::{Icon, IconNode, accent_color};
 use crate::input::{BeamLock, ControlledShip, InventoryWorld};
@@ -262,7 +263,8 @@ impl Listing {
                         loot @ (Loot::Item(_)
                         | Loot::Weapon(_)
                         | Loot::Module(_)
-                        | Loot::DamagedPart(_)),
+                        | Loot::DamagedPart(_)
+                        | Loot::Valuable(_)),
                     ) => {
                         let Some(thing) = loot.thing() else { continue };
                         thing_row(key, thing, 1)
@@ -333,7 +335,12 @@ impl Listing {
         let row = self.row(key).filter(|_| key.column() == Column::Nearby)?;
         match row.contents {
             Contents::Things {
-                thing: Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_) | Thing::DamagedPart(_),
+                thing:
+                    Thing::Item(_)
+                    | Thing::Weapon(_)
+                    | Thing::Module(_)
+                    | Thing::DamagedPart(_)
+                    | Thing::Valuable(_),
                 ..
             } if !self.fits(row) => Some(*row),
             Contents::Things { .. } | Contents::Unsearched(_) | Contents::Canister { .. } => None,
@@ -344,7 +351,11 @@ impl Listing {
     fn throw_count(&self, thing: Thing) -> u32 {
         match thing {
             Thing::Crystal(_) => self.batch_units,
-            Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_) | Thing::DamagedPart(_) => 1,
+            Thing::Item(_)
+            | Thing::Weapon(_)
+            | Thing::Module(_)
+            | Thing::DamagedPart(_)
+            | Thing::Valuable(_) => 1,
         }
     }
 
@@ -366,7 +377,8 @@ impl Listing {
                     Thing::Item(_)
                     | Thing::Weapon(_)
                     | Thing::Module(_)
-                    | Thing::DamagedPart(_) => press,
+                    | Thing::DamagedPart(_)
+                    | Thing::Valuable(_) => press,
                 };
                 [press, most]
                     .into_iter()
@@ -776,7 +788,7 @@ impl OpenOverlay {
             (RowKey::Hold(_), Contents::Things { thing, .. }) => match thing {
                 Thing::Item(_) => Some(ConfirmAction::Use),
                 Thing::Weapon(_) => Some(ConfirmAction::Equip),
-                Thing::Module(_) | Thing::DamagedPart(_) => None,
+                Thing::Module(_) | Thing::DamagedPart(_) | Thing::Valuable(_) => None,
                 Thing::Crystal(_) => listing.fill_target.map(|_| ConfirmAction::IntoCanister),
             },
         }
@@ -836,7 +848,7 @@ pub fn plugin(app: &mut App) {
     )
     .add_systems(
         Update,
-        (update_panels, fill_search_bars)
+        (update_panels, fill_search_bars, glint_rows)
             .chain()
             .run_if(in_state(GameState::Match)),
     )
@@ -1099,6 +1111,15 @@ enum RowTail {
 #[derive(Component)]
 struct SearchFill;
 
+/// Over the row of a hatch: a light in the class's colour that runs across it when the hatch
+/// reveals something rare ([`glint_rows`]).
+#[derive(Component)]
+struct RowGlint(NearbyRow);
+
+/// Width (logical px) of the light on a row, and how strongly it covers the row at most.
+const ROW_GLINT_WIDTH: f32 = 46.0;
+const ROW_GLINT_OPACITY: f32 = 0.7;
+
 /// How a row stands out besides the focus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RowMark {
@@ -1329,6 +1350,10 @@ fn panel_look(
                 thing: Thing::Module(_) | Thing::DamagedPart(_),
                 ..
             } => "MODULES",
+            Contents::Things {
+                thing: Thing::Valuable(_),
+                ..
+            } => "VALUABLES",
             // Never in a hold.
             Contents::Unsearched(_) => continue,
             // Not in the hold, so not in its weight.
@@ -1543,6 +1568,39 @@ fn fill_search_bars(
         if node.width != width {
             node.width = width;
         }
+    }
+}
+
+/// Runs the glint of a discovery over its row, along with the one on the hatch
+/// (`crate::discovery`), in the view of the player who made it.
+fn glint_rows(
+    views: Query<&PlayerView>,
+    glints: Query<&Glint>,
+    mut rows: Query<(&RowGlint, &ViewUi, &mut Node, &mut BackgroundColor)>,
+) {
+    for (row, camera, mut node, mut background) in &mut rows {
+        let ship = views.get(camera.0).ok().map(|view| view.ship);
+        let glint = glints.iter().find(|glint| {
+            let HatchDiscovered {
+                ship: finder,
+                derelict,
+                spot,
+                ..
+            } = glint.discovered;
+            Some(finder) == ship && row.0 == NearbyRow::Hatch { derelict, spot }
+        });
+        let color = match glint {
+            Some(glint) => {
+                let left = px(glint.progress() * (LIST_WIDTH - ROW_GLINT_WIDTH));
+                if node.left != left {
+                    node.left = left;
+                }
+                colors::rarity(glint.discovered.class)
+                    .with_alpha(ROW_GLINT_OPACITY * glint.strength())
+            }
+            None => Color::NONE,
+        };
+        background.set_if_neq(BackgroundColor(color));
     }
 }
 
@@ -1895,6 +1953,24 @@ fn spawn_row(commands: &mut Commands, font: &UiFont, row: &RowLook) -> Entity {
                 .id(),
         ],
     };
+    let glint = match row.key {
+        RowKey::Nearby(hatch @ NearbyRow::Hatch { .. }) => Some(
+            commands
+                .spawn((
+                    RowGlint(hatch),
+                    Node {
+                        position_type: PositionType::Absolute,
+                        width: px(ROW_GLINT_WIDTH),
+                        height: percent(100),
+                        ..default()
+                    },
+                    BackgroundColor(Color::NONE),
+                    Pickable::IGNORE,
+                ))
+                .id(),
+        ),
+        RowKey::Nearby(NearbyRow::Pickup(_) | NearbyRow::Canister { .. }) | RowKey::Hold(_) => None,
+    };
     commands
         .spawn((
             OverlayRowNode(row.key),
@@ -1910,6 +1986,7 @@ fn spawn_row(commands: &mut Commands, font: &UiFont, row: &RowLook) -> Entity {
             BackgroundColor(background),
             BorderColor::all(marker),
         ))
+        .add_children(glint.as_slice())
         .add_children(&[icon, name])
         .add_children(&tail)
         .id()

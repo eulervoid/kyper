@@ -39,11 +39,13 @@ use crate::megastructure::MegastructureFootprint;
 use crate::mine::{Harm, Mine, hazard_spots};
 use crate::part_damage::{DamagedPart, PartConditions};
 use crate::pickup::Pickup;
+use crate::rarity::Rarity;
 use crate::rng::SimRng;
 use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipInactive};
 use crate::ship_stats::{ModuleConfig, ShipStats};
 use crate::slice::{CrossSection, ShadowCaster};
+use crate::valuable::Valuable;
 use crate::weapon::{WeaponKind, Weapons};
 use crate::{SimSet, SimTick, is_authoritative};
 
@@ -82,7 +84,8 @@ impl Default for SalvageConfig {
             // salvages a wreck or two per raid finds one every two or three raids; a large
             // core, strong jets or a double engine one hatch in a hundred, a vectored engine, vectored jets
             // or a fusion core one in 200. Probes, flares and decoys are mostly in
-            // satellites.
+            // satellites. One hatch in 18 holds a relic or a data core: one every three or
+            // four such raids.
             wreck_loot: LootTable {
                 shield_charge: 0.21,
                 repair_kit: 0.12,
@@ -107,6 +110,10 @@ impl Default for SalvageConfig {
                 strong_jets: 0.01,
                 vectored_jets: 0.005,
                 cargo_pod: 0.05,
+                relic: 0.03,
+                rare_data_core: 0.03,
+                exotic_data_core: 0.012,
+                legendary_data_core: 0.003,
                 nothing: 0.01,
                 min_crystals: 6,
                 max_crystals: 16,
@@ -135,6 +142,10 @@ impl Default for SalvageConfig {
                 strong_jets: 0.0,
                 vectored_jets: 0.0,
                 cargo_pod: 0.0,
+                relic: 0.0,
+                rare_data_core: 0.0,
+                exotic_data_core: 0.0,
+                legendary_data_core: 0.0,
                 nothing: 0.0,
                 min_crystals: 0,
                 max_crystals: 0,
@@ -190,6 +201,10 @@ pub struct LootTable {
     pub strong_jets: f32,
     pub vectored_jets: f32,
     pub cargo_pod: f32,
+    pub relic: f32,
+    pub rare_data_core: f32,
+    pub exotic_data_core: f32,
+    pub legendary_data_core: f32,
     pub nothing: f32,
     /// Crystal units in a hatch that holds crystals, both inclusive.
     pub min_crystals: u32,
@@ -253,6 +268,19 @@ impl LootTable {
                 Loot::Module(Module::Jets(Jets::Vectored)),
             ),
             (self.cargo_pod, Loot::Module(Module::CargoPod)),
+            (self.relic, Loot::Valuable(Valuable::Relic)),
+            (
+                self.rare_data_core,
+                Loot::Valuable(Valuable::DataCore(Rarity::Rare)),
+            ),
+            (
+                self.exotic_data_core,
+                Loot::Valuable(Valuable::DataCore(Rarity::Exotic)),
+            ),
+            (
+                self.legendary_data_core,
+                Loot::Valuable(Valuable::DataCore(Rarity::Legendary)),
+            ),
             (self.nothing, Loot::Nothing),
         ]
     }
@@ -268,6 +296,7 @@ pub enum Loot {
     Module(Module),
     /// Out of a derelict ship.
     DamagedPart(DamagedPart),
+    Valuable(Valuable),
     Crystals {
         kind: CrystalKind,
         units: u32,
@@ -283,6 +312,7 @@ impl Loot {
             Loot::Weapon(kind) => Some(Pickup::Weapon(kind)),
             Loot::Module(module) => Some(Pickup::Module(module)),
             Loot::DamagedPart(part) => Some(Pickup::DamagedPart(part)),
+            Loot::Valuable(kind) => Some(Pickup::Valuable(kind)),
             Loot::Crystals { kind, units } => Some(Pickup::Crystals { kind, units }),
         }
     }
@@ -295,6 +325,20 @@ impl Loot {
             Loot::Weapon(kind) => Some(Thing::Weapon(kind)),
             Loot::Module(module) => Some(Thing::Module(module)),
             Loot::DamagedPart(part) => Some(Thing::DamagedPart(part)),
+            Loot::Valuable(kind) => Some(Thing::Valuable(kind)),
+        }
+    }
+
+    /// The class of what is in the hatch, crystals too; `None` if that is nothing.
+    pub fn rarity(self) -> Option<Rarity> {
+        match self {
+            Loot::Crystals { kind, .. } => Some(Thing::Crystal(kind).rarity()),
+            Loot::Nothing
+            | Loot::Item(_)
+            | Loot::Weapon(_)
+            | Loot::Module(_)
+            | Loot::DamagedPart(_)
+            | Loot::Valuable(_) => self.thing().map(Thing::rarity),
         }
     }
 }
@@ -751,6 +795,7 @@ fn abandon_ship(
             Thing::Weapon(kind) => Loot::Weapon(kind),
             Thing::Module(module) => Loot::Module(module),
             Thing::DamagedPart(part) => Loot::DamagedPart(part),
+            Thing::Valuable(kind) => Loot::Valuable(kind),
             Thing::Crystal(kind) => Loot::Crystals { kind, units: count },
         })
         .collect();

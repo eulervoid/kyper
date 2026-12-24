@@ -2068,7 +2068,11 @@ fn loose_units(app: &mut App) -> u32 {
     q.iter(app.world())
         .map(|pickup| match pickup {
             Pickup::Crystals { units, .. } => *units,
-            Pickup::Item(_) | Pickup::Weapon(_) | Pickup::Module(_) | Pickup::DamagedPart(_) => 0,
+            Pickup::Item(_)
+            | Pickup::Weapon(_)
+            | Pickup::Module(_)
+            | Pickup::DamagedPart(_)
+            | Pickup::Valuable(_) => 0,
         })
         .sum()
 }
@@ -10565,7 +10569,8 @@ fn ship_death_drops_items() {
             Pickup::Crystals { .. }
             | Pickup::Weapon(_)
             | Pickup::Module(_)
-            | Pickup::DamagedPart(_) => None,
+            | Pickup::DamagedPart(_)
+            | Pickup::Valuable(_) => None,
         })
         .collect();
     dropped.sort_by_key(|kind| *kind as u8);
@@ -10654,7 +10659,8 @@ fn a_found_weapon_goes_into_the_hold_swaps_in_and_drops_on_death() {
             Pickup::Crystals { .. }
             | Pickup::Item(_)
             | Pickup::Module(_)
-            | Pickup::DamagedPart(_) => None,
+            | Pickup::DamagedPart(_)
+            | Pickup::Valuable(_) => None,
         })
         .collect();
     let [(cannon, WeaponKind::ChargeCannon)] = dropped[..] else {
@@ -10882,6 +10888,7 @@ fn wreck_hatches_hold_weapons_and_modules_at_their_odds() {
     let mut launchers = 0;
     let mut modules = 0;
     let mut large_cores = 0;
+    let mut valuables = 0;
     for _ in 0..rolls {
         match config.wreck_loot.roll(&mut rng) {
             Loot::Weapon(WeaponKind::MiningLaser) => lasers += 1,
@@ -10905,34 +10912,14 @@ fn wreck_hatches_hold_weapons_and_modules_at_their_odds() {
                 }
             }
             Loot::DamagedPart(_) => panic!("wrecks hold whole modules"),
+            Loot::Valuable(_) => valuables += 1,
             Loot::Nothing | Loot::Item(_) | Loot::Crystals { .. } => {}
         }
     }
     let share = |count: i32| count as f32 / rolls as f32;
     // What each weight comes to as a share of all of them.
     let table = &config.wreck_loot;
-    let total = table.shield_charge
-        + table.repair_kit
-        + table.basic_probe
-        + table.drone_probe
-        + table.rocket
-        + table.mine
-        + table.flare
-        + table.smoke
-        + table.decoy
-        + table.crystals
-        + table.mining_laser
-        + table.charge_cannon
-        + table.grenade_launcher
-        + table.large_engine
-        + table.large_core
-        + table.fusion_core
-        + table.double_engine
-        + table.vectored_engine
-        + table.strong_jets
-        + table.vectored_jets
-        + table.cargo_pod
-        + table.nothing;
+    let total: f32 = table.odds(1).iter().map(|(weight, _)| weight).sum();
     let odds = |weight: f32| weight / total;
     let module_weight = table.large_engine
         + table.large_core
@@ -10956,6 +10943,13 @@ fn wreck_hatches_hold_weapons_and_modules_at_their_odds() {
         (share(launchers) - odds(table.grenade_launcher)).abs() < 0.01,
         "grenade launchers: {}",
         share(launchers)
+    );
+    // A player opens some five wreck hatches a match (one or two wrecks of 3–4), so finds a relic
+    // or a data core in every third or fourth.
+    let matches_per_valuable = 1.0 / (1.0 - (1.0 - share(valuables)).powi(5));
+    assert!(
+        (3.0..=4.5).contains(&matches_per_valuable),
+        "a valuable in {matches_per_valuable} matches"
     );
     // A wreck has 3–4 hatches, so about one in four holds a module.
     assert!(
@@ -13446,6 +13440,7 @@ fn an_ai_ship_starts_with_gear_of_its_own_and_drops_it() {
             Pickup::Module(module) => dropped_modules.push(*module),
             Pickup::Item(kind) => dropped_items.push(*kind),
             Pickup::DamagedPart(part) => panic!("{part:?} of an unhurt ship"),
+            Pickup::Valuable(kind) => panic!("{kind:?} of a ship without any"),
             Pickup::Crystals { .. } => {}
         }
     }

@@ -270,7 +270,11 @@ pub(crate) fn take_from_hatches(
         }
         let left = match contents.of(spot) {
             Loot::Nothing => continue,
-            loot @ (Loot::Item(_) | Loot::Weapon(_) | Loot::Module(_) | Loot::DamagedPart(_)) => {
+            loot @ (Loot::Item(_)
+            | Loot::Weapon(_)
+            | Loot::Module(_)
+            | Loot::DamagedPart(_)
+            | Loot::Valuable(_)) => {
                 let Some(thing) = loot.thing() else { continue };
                 if !hold.add(thing, &hold_config) {
                     continue;

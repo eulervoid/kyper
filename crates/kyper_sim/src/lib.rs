@@ -75,6 +75,7 @@ pub mod smoke;
 pub mod tally;
 pub mod transport;
 pub mod turn_assist;
+pub mod valuable;
 pub mod weapon;
 pub mod weld;
 
@@ -162,6 +163,7 @@ pub mod prelude {
         TransportState, WarpOut,
     };
     pub use crate::turn_assist::{HullTurn, TurnAssist, TurnAssistConfig};
+    pub use crate::valuable::Valuable;
     pub use crate::weapon::{
         Cannon, CannonConfig, Charge, ChargeCannon, ChargeCannonConfig, GrenadeLauncher,
         GrenadeLauncherConfig, Heat, HitSurface, MiningLaser, MiningLaserBeam, MiningLaserConfig,

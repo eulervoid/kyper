@@ -15,6 +15,7 @@ mod confirmed;
 mod crystals;
 mod debug;
 mod device_takeover;
+mod discovery;
 mod docking;
 mod dualsense;
 mod dust_motes;
@@ -165,7 +166,7 @@ fn main() -> AppExit {
             (results::plugin, scroll_list::plugin),
             models::plugin,
             ship_model::plugin,
-            salvage::plugin,
+            (salvage::plugin, discovery::plugin),
             audio::plugin,
             hit::plugin,
             ram::plugin,

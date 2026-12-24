@@ -836,7 +836,19 @@ pub fn thing_name(thing: Thing) -> Cow<'static, str> {
         Thing::DamagedPart(DamagedPart { module, condition }) => {
             format!("{} {}%", module_name(module), condition.percent()).into()
         }
+        Thing::Valuable(kind) => valuable_name(kind).into(),
         Thing::Crystal(kind) => crystal_name(kind).into(),
+    }
+}
+
+/// What a valuable is called in menus: a data core with the class of what it holds.
+pub fn valuable_name(kind: Valuable) -> &'static str {
+    match kind {
+        Valuable::Relic => "RELIC",
+        Valuable::DataCore(Rarity::Common) => "COMMON DATA CORE",
+        Valuable::DataCore(Rarity::Rare) => "RARE DATA CORE",
+        Valuable::DataCore(Rarity::Exotic) => "EXOTIC DATA CORE",
+        Valuable::DataCore(Rarity::Legendary) => "LEGENDARY DATA CORE",
     }
 }
 

@@ -1592,7 +1592,13 @@ pub(crate) fn loot_crystals(
     }
     match pickups.get(entity).cloned() {
         Ok(Pickup::Crystals { kind, units }) => Crystals::of(kind, units),
-        Ok(Pickup::Item(_) | Pickup::Weapon(_) | Pickup::Module(_) | Pickup::DamagedPart(_))
+        Ok(
+            Pickup::Item(_)
+            | Pickup::Weapon(_)
+            | Pickup::Module(_)
+            | Pickup::DamagedPart(_)
+            | Pickup::Valuable(_),
+        )
         | Err(_) => Crystals::NONE,
     }
 }

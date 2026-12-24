@@ -1,4 +1,4 @@
-"""What ships carry and drop (`ItemKind` in `kyper_sim`), and the bracket every pickup
+"""What ships carry and drop (`ItemKind` and `Valuable` in `kyper_sim`), and the bracket every pickup
 hangs in.
 
 Each item is some 0.5 m across, round the origin, its long axis along Y. `team` is the
@@ -6,7 +6,7 @@ band the client lights in the item's own colour, as on its icon. A probe, mine, 
 mining rig is shown by its own model instead, smaller.
 """
 
-from build123d import Box, Compound, Cone, Pos, Rot
+from build123d import Box, Compound, Cone, Pos, RegularPolygon, Rot, Sphere, extrude
 
 from . import style
 from .common import MIN_Z, block, cylinder_y, disc, paint, ring, rod, slab
@@ -86,3 +86,30 @@ def rocket():
     pieces.append(paint(Pos(0, -330, 0) * Rot(90, 0, 0) * Cone(56, 78, 70, align=MIN_Z), style.DARK, "nozzle"))
     pieces.append(cylinder_y(0, -412, -396, 0, 60, style.GLOW, "motor"))
     return Compound(children=pieces, label="item_rocket")
+
+
+def relic():
+    """An orrery from a crewed ship: tarnished rings, tilted into each other, round a lit
+    globe. Nothing else a ship carries is round and open."""
+    outer = Rot(0, 0, 25) * ring(300, 262, 34, -17)
+    middle = Rot(38, 0, 0) * Rot(0, 0, -20) * ring(236, 206, 28, -14)
+    inner = Rot(0, -48, 0) * ring(182, 158, 24, -12)
+    pieces = [paint(outer, style.FOIL, "ring"), paint(middle, style.COPPER, "ring"), paint(inner, style.BLEACHED_COPPER, "ring")]
+    pieces.append(paint(Sphere(96), style.TEAM, "globe"))
+    pieces.append(cylinder_y(0, -300, -90, 0, 13, style.FOIL, "axis"))
+    pieces.append(cylinder_y(0, 90, 300, 0, 13, style.FOIL, "axis"))
+    for i in range(12):
+        pieces.append(paint(Rot(0, 0, i * 30) * Pos(281, 0, 17) * Box(26, 8, 8, align=MIN_Z), style.DARK, "mark"))
+    return Compound(children=pieces, label="item_relic")
+
+
+def data_core():
+    """A hexagonal memory block in an armoured cradle, `team` its lit tracks."""
+    hexagon = lambda radius, z, height: Pos(0, 0, z) * extrude(RegularPolygon(radius, 6), height)
+    pieces = [paint(hexagon(250, -100, 150), style.PANEL, "block"), paint(hexagon(196, 50, 22), style.DARK, "lid")]
+    pieces.append(paint(hexagon(96, 72, 26), style.TEAM, "die"))
+    for i in range(6):
+        turn = Rot(0, 0, i * 60)
+        pieces.append(paint(turn * Pos(138, 0, 72) * Box(76, 16, 10, align=MIN_Z), style.TEAM, "track"))
+        pieces.append(paint(turn * Rot(0, 0, 30) * Pos(226, 0, -112) * Box(52, 120, 196, align=MIN_Z), style.PLATE, "guard"))
+    return Compound(children=pieces, label="item_data_core")

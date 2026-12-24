@@ -214,7 +214,11 @@ fn add_pickup_gem(
             ));
         }
         // Items, weapons and modules get their look in `render`.
-        Pickup::Item(_) | Pickup::Weapon(_) | Pickup::Module(_) | Pickup::DamagedPart(_) => {}
+        Pickup::Item(_)
+        | Pickup::Weapon(_)
+        | Pickup::Module(_)
+        | Pickup::DamagedPart(_)
+        | Pickup::Valuable(_) => {}
     }
 }
 

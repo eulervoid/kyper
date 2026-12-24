@@ -245,7 +245,11 @@ pub(super) const CRYSTALS_PER_STEP: u32 = 10;
 fn step_count(thing: Thing) -> u32 {
     match thing {
         Thing::Crystal(_) => CRYSTALS_PER_STEP,
-        Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_) | Thing::DamagedPart(_) => 1,
+        Thing::Item(_)
+        | Thing::Weapon(_)
+        | Thing::Module(_)
+        | Thing::DamagedPart(_)
+        | Thing::Valuable(_) => 1,
     }
 }
 
@@ -342,7 +346,11 @@ impl LoadoutDraft {
     pub(super) fn damaged_part_in(&self, slot: ShipSlot) -> Option<DamagedPart> {
         match self.thing_in(slot)? {
             Thing::DamagedPart(part) => Some(part),
-            Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_) | Thing::Crystal(_) => None,
+            Thing::Item(_)
+            | Thing::Weapon(_)
+            | Thing::Module(_)
+            | Thing::Valuable(_)
+            | Thing::Crystal(_) => None,
         }
     }
 
@@ -506,7 +514,11 @@ impl LoadoutDraft {
             // Damaged or not.
             let whole = |thing: Thing| match thing {
                 Thing::DamagedPart(part) => Thing::Module(part.module),
-                Thing::Crystal(_) | Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_) => thing,
+                Thing::Crystal(_)
+                | Thing::Item(_)
+                | Thing::Weapon(_)
+                | Thing::Module(_)
+                | Thing::Valuable(_) => thing,
             };
             !is_new && whole(thing) == free
         });
@@ -690,7 +702,7 @@ impl LoadoutDraft {
 
     /// The draft with a step more of `thing` in the hold ([`step_count`]), as far as `stash`
     /// can spare it and there is room; `None` if there is none of either. Modules only go on
-    /// the ship.
+    /// the ship, and valuables are of no use in a match.
     pub(super) fn with_carried(
         &self,
         thing: Thing,
@@ -700,7 +712,7 @@ impl LoadoutDraft {
     ) -> Option<Self> {
         match thing {
             Thing::Crystal(_) | Thing::Item(_) | Thing::Weapon(_) => {}
-            Thing::Module(_) | Thing::DamagedPart(_) => return None,
+            Thing::Module(_) | Thing::DamagedPart(_) | Thing::Valuable(_) => return None,
         }
         let free_grams = self
             .hold_capacity_grams(modules)

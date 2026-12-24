@@ -347,7 +347,8 @@ fn collections(situation: &Situation, world: &GoalWorld) -> impl Iterator<Item =
                 Pickup::Item(_)
                 | Pickup::Weapon(_)
                 | Pickup::Module(_)
-                | Pickup::DamagedPart(_) => situation.sense.gain_of(pickup.thing()?),
+                | Pickup::DamagedPart(_)
+                | Pickup::Valuable(_) => situation.sense.gain_of(pickup.thing()?),
             };
             (credits > 0.0).then(|| Job {
                 goal: AiGoal::Collect { pickup: entity },

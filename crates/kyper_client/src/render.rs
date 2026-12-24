@@ -964,7 +964,8 @@ fn create_pickup_assets(
         .into_iter()
         .map(Thing::Item)
         .chain(WeaponKind::ALL.map(Thing::Weapon))
-        .chain(Module::ALL.map(Thing::Module));
+        .chain(Module::ALL.map(Thing::Module))
+        .chain(Valuable::ALL.map(Thing::Valuable));
     let accents = things
         .map(|thing| {
             let color = accent_color(thing, LOOSE_MODULE_COLOR);
@@ -993,6 +994,14 @@ fn item_model(kind: ItemKind) -> (Model, f32) {
         ItemKind::Smoke => (Model::Smoke, 0.5),
         ItemKind::Decoy => (Model::Decoy, 0.7),
         ItemKind::MiningRig => (Model::RigBase, 2.4),
+    }
+}
+
+/// The model that shows a valuable, and how long (m) its longest side is built.
+fn valuable_model(kind: Valuable) -> (Model, f32) {
+    match kind {
+        Valuable::Relic => (Model::Relic, 0.6),
+        Valuable::DataCore(_) => (Model::DataCore, 0.5),
     }
 }
 
@@ -1030,12 +1039,13 @@ fn add_pickup_visuals(
     };
     let mut entity = commands.entity(add.entity);
     entity.insert_if_new(Visibility::default());
+    let shown_whole = |(model, length): (Model, f32)| {
+        let transform = Transform::from_scale(Vec3::splat(PICKUP_LENGTH / length));
+        (Some(model), transform, 1.0)
+    };
     let (model, transform, bracket_scale) = match thing {
-        Thing::Item(kind) => {
-            let (model, length) = item_model(kind);
-            let transform = Transform::from_scale(Vec3::splat(PICKUP_LENGTH / length));
-            (Some(model), transform, 1.0)
-        }
+        Thing::Item(kind) => shown_whole(item_model(kind)),
+        Thing::Valuable(kind) => shown_whole(valuable_model(kind)),
         Thing::Weapon(kind) => {
             let length = turret_reach(kind) + TURRET_BACK;
             let scale = PICKUP_LENGTH / length;

@@ -90,6 +90,7 @@ struct SalvageAssets {
     charge_cannon: Handle<SceneMaterial>,
     grenade_launcher: Handle<SceneMaterial>,
     module: Handle<SceneMaterial>,
+    valuables: [(Valuable, Handle<SceneMaterial>); Valuable::ALL.len()],
 }
 
 impl FromWorld for SalvageAssets {
@@ -143,6 +144,10 @@ impl FromWorld for SalvageAssets {
             charge_cannon: glowing(CHARGE_CANNON_COLOR, 3.0),
             grenade_launcher: glowing(GRENADE_LAUNCHER_COLOR, 3.0),
             module: glowing(MODULE_COLOR, 3.0),
+            valuables: Valuable::ALL.map(|kind| {
+                let class = Thing::Valuable(kind).rarity();
+                (kind, glowing(colors::rarity(class), 3.0))
+            }),
         }
     }
 }
@@ -440,11 +445,19 @@ impl HoldCount {
                 count(&self.0) > count(&before.0)
             })
             .map(Pickup::DamagedPart);
+        let valuables = Valuable::ALL
+            .into_iter()
+            .filter(|&kind| {
+                let count = |gear: &Gear| gear.count_of(Thing::Valuable(kind));
+                count(&self.0) > count(&before.0)
+            })
+            .map(Pickup::Valuable);
         crystals
             .chain(items)
             .chain(weapons)
             .chain(modules)
             .chain(damaged)
+            .chain(valuables)
     }
 }
 
@@ -500,6 +513,12 @@ fn watch_salvage(
                     Pickup::Weapon(WeaponKind::ChargeCannon) => &assets.charge_cannon,
                     Pickup::Weapon(WeaponKind::GrenadeLauncher) => &assets.grenade_launcher,
                     Pickup::Module(_) | Pickup::DamagedPart(_) => &assets.module,
+                    Pickup::Valuable(kind) => {
+                        match assets.valuables.iter().find(|(own, _)| *own == kind) {
+                            Some((_, material)) => material,
+                            None => continue,
+                        }
+                    }
                 };
                 commands.spawn((
                     Name::new("Reeled loot"),

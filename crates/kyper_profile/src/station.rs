@@ -354,6 +354,14 @@ impl Station {
         things_with_recipe().filter(move |&thing| thing.rarity() == rarity && !self.knows(thing))
     }
 
+    /// The things, whole, whose blueprints bringing out `gear` would teach.
+    pub fn new_blueprints(&self, gear: &Gear) -> BTreeSet<Thing> {
+        let things = gear.entries().map(|(thing, _)| thing.whole());
+        things
+            .filter(|&thing| has_recipe(thing) && !self.knows(thing))
+            .collect()
+    }
+
     /// Learns the blueprint of `thing`, of the whole one if it is damaged; nothing if it has no
     /// recipe or is known already.
     pub(crate) fn learn(&mut self, thing: Thing) {
@@ -640,5 +648,26 @@ mod tests {
         }));
         assert!(station.knows(LAUNCHER) && station.knows(VECTORED_ENGINE));
         assert_eq!(station.learned_blueprints.len(), 2);
+    }
+
+    /// Each once, whatever its condition, and only what is unknown.
+    #[test]
+    fn gear_teaches_what_is_unknown() {
+        let mut station = Station::default();
+        station.learn(LAUNCHER);
+        let mut gear = Gear::default();
+        for thing in [
+            LAUNCHER,
+            VECTORED_ENGINE,
+            Thing::DamagedPart(DamagedPart {
+                module: Module::Engine(Engine::Vectored),
+                condition: ConditionPercent::new(30),
+            }),
+            Thing::Item(ItemKind::RepairKit),
+            Thing::Item(ItemKind::WarpBeacon),
+        ] {
+            gear.push(thing);
+        }
+        assert_eq!(station.new_blueprints(&gear), [VECTORED_ENGINE].into());
     }
 }

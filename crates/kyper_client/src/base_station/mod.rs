@@ -7,6 +7,7 @@
 //! - **Loadout** ([`loadout_tab`]): the stash, what the hold takes in, and the ship with its
 //!   slots.
 //! - **Trade** ([`trade_tab`]): the stash to sell from, and everything there is to buy.
+//! - **Station** ([`station_tab`]): fabricators to build, things to make, data cores to decode.
 //! - **Match** ([`match_tab`]): who plays, hosting and joining, the match's rules.
 //! - **Settings** (`preferences`): steering, graphics and the controls.
 //!
@@ -35,6 +36,7 @@ mod loadout_tab;
 mod match_tab;
 mod profiles;
 mod ship_drawing;
+mod station_tab;
 mod trade_tab;
 
 use bevy::{
@@ -48,7 +50,7 @@ use bevy::{
     ui_widgets::{Activate, Button, TextInput},
 };
 use kyper_net::protocol::{LobbyChannel, Readiness, ServerMatch, ServerRoster, SetReadiness};
-use kyper_profile::{gear_price, is_for_sale, price, repair_cost, sell_price};
+use kyper_profile::{Station, gear_price, is_for_sale, price, repair_cost, sell_price};
 use kyper_sim::prelude::*;
 use lightyear::prelude::{LocalId, MessageSender};
 
@@ -63,7 +65,7 @@ use crate::key_hints::{KeyHint, hint_line};
 use crate::net::{own_seat, server_match_status};
 use crate::preferences::{ControlList, Preference, spawn_preference_rows};
 use crate::prompt::{PromptText, prompt};
-use crate::roster::{InputDevice, Roster};
+use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster};
 use crate::ui::{self, DefaultFocus, GAP, TEXT_SIZE, UiFont, colors};
 use crate::units;
 use crate::{GameState, net};
@@ -73,6 +75,7 @@ use match_tab::{Connection, MatchRule};
 use profiles::LocalProfiles;
 pub(crate) use profiles::{Profiles, ServerProfile};
 pub(crate) use ship_drawing::{PREVIEW_ORIGIN, preview_camera};
+pub(crate) use station_tab::StationNews;
 
 pub fn plugin(app: &mut App) {
     app.add_plugins((
@@ -81,11 +84,14 @@ pub fn plugin(app: &mut App) {
         launch_hold::plugin,
         loadout_tab::plugin,
         trade_tab::plugin,
+        station_tab::plugin,
         match_tab::plugin,
     ))
     .init_resource::<LocalProfiles>()
     .init_resource::<Tab>()
     .init_resource::<ShownPlayer>()
+    .init_resource::<StationsBeforeMatch>()
+    .add_systems(OnEnter(GameState::Match), remember_stations)
     .add_observer(switch_tab)
     .add_observer(switch_player)
     .add_systems(
@@ -148,6 +154,28 @@ enum PageSet {
     Show,
 }
 
+/// The stations of the players on this machine as the match began: what they learnt in it is what
+/// these don't know. Once joined, the server may send what the match taught before or after its
+/// results. Empty if the match leaves the profiles alone (quickstart runs).
+#[derive(Resource, Default)]
+pub(crate) struct StationsBeforeMatch(pub(crate) Vec<Station>);
+
+fn remember_stations(
+    session: Res<net::Session>,
+    taken: Option<Res<TakenLoadouts>>,
+    profiles: Profiles,
+    mut before: ResMut<StationsBeforeMatch>,
+) {
+    let settles = match *session {
+        net::Session::Local => taken.is_some(),
+        net::Session::Join { .. } => true,
+    };
+    let stations = (0..MAX_LOCAL_PLAYERS)
+        .filter(|_| settles)
+        .map_while(|player| Some(profiles.get(player)?.station.clone()));
+    before.0 = stations.collect();
+}
+
 /// The loadouts local players took out of their stashes into the running match.
 #[derive(Resource)]
 struct TakenLoadouts(Vec<TakenLoadout>);
@@ -205,6 +233,8 @@ pub(crate) enum Tab {
     Loadout,
     /// Selling out of the stash and buying into it.
     Trade,
+    /// Building fabricators, making things and decoding data cores.
+    Station,
     /// Who plays, and by which rules.
     Match,
     /// Steering, graphics and the controls.
@@ -212,12 +242,19 @@ pub(crate) enum Tab {
 }
 
 impl Tab {
-    pub(crate) const ALL: [Tab; 4] = [Tab::Loadout, Tab::Trade, Tab::Match, Tab::Settings];
+    pub(crate) const ALL: [Tab; 5] = [
+        Tab::Loadout,
+        Tab::Trade,
+        Tab::Station,
+        Tab::Match,
+        Tab::Settings,
+    ];
 
     pub(crate) fn caption(self) -> &'static str {
         match self {
             Tab::Loadout => "LOADOUT",
             Tab::Trade => "TRADE",
+            Tab::Station => "STATION",
             Tab::Match => "MATCH",
             Tab::Settings => "SETTINGS",
         }
@@ -646,6 +683,7 @@ fn open_page(
         .with_children(|page| match content.tab {
             Tab::Loadout => loadout_tab::spawn_loadout_tab(page, &font),
             Tab::Trade => trade_tab::spawn_trade_tab(page, &font),
+            Tab::Station => station_tab::spawn_station_tab(page, &font),
             Tab::Match => match_tab::spawn_match_tab(page, &font, content.connection),
             Tab::Settings => {
                 page.spawn(Node {
@@ -801,16 +839,31 @@ fn tint_row_icons(
     for (row, children) in &rows {
         let focused = focus.get() == Some(row);
         for child in children {
-            let Ok((&IconNode(Icon::Thing(thing)), mut image, mut tile)) = icons.get_mut(*child)
-            else {
+            let Ok((&IconNode(icon), mut image, mut tile)) = icons.get_mut(*child) else {
                 continue;
             };
-            let (color, tile_color) = match (focused, thing.rarity()) {
+            let (accent, class) = match icon {
+                Icon::Thing(thing) => (accent_color(thing, livery), thing.rarity()),
+                Icon::Silhouette(thing) => {
+                    let class = thing.rarity();
+                    (station_tab::silhouette_color(class), class)
+                }
+                Icon::Fabricator(_) => (colors::TEXT, Rarity::Common),
+                Icon::Shield
+                | Icon::Hull
+                | Icon::NoItem
+                | Icon::Clamp(_)
+                | Icon::Signal(_)
+                | Icon::Banked
+                | Icon::Evac(_)
+                | Icon::Cap(_) => continue,
+            };
+            let (color, tile_color) = match (focused, class) {
                 (true, Rarity::Common) => (colors::TEXT_ON_HIGHLIGHT, Color::NONE),
                 (true, Rarity::Rare | Rarity::Exotic | Rarity::Legendary) => {
-                    (accent_color(thing, livery), colors::TEXT_ON_HIGHLIGHT)
+                    (accent, colors::TEXT_ON_HIGHLIGHT)
                 }
-                (false, _) => (accent_color(thing, livery), Color::NONE),
+                (false, _) => (accent, Color::NONE),
             };
             tile.set_if_neq(BackgroundColor(tile_color));
             if image.color != color {
@@ -956,7 +1009,7 @@ fn block_way_up(
     mut navigation: ResMut<DirectionalNavigationMap>,
 ) {
     match *tab {
-        Tab::Loadout | Tab::Trade => return,
+        Tab::Loadout | Tab::Trade | Tab::Station => return,
         Tab::Match | Tab::Settings => {}
     }
     for column in page.iter() {
@@ -1029,7 +1082,7 @@ fn show_key_hints(
     session: Res<net::Session>,
     player: Res<ShownPlayer>,
     loadout: loadout_tab::LoadoutView,
-    trades: Query<&trade_tab::Trade>,
+    (trades, station_rows): (Query<&trade_tab::Trade>, Query<&station_tab::StationRow>),
     (steppers, code_fields): (Query<&ui::Stepper>, Query<(), With<match_tab::CodeField>>),
     mut line: Single<&mut PromptText, With<KeyHintLine>>,
 ) {
@@ -1038,6 +1091,9 @@ fn show_key_hints(
         if let Ok(trade) = trades.get(focused) {
             let profile = loadout.profiles.get(player.0).zip(loadout.draft());
             profile.map_or(Vec::new(), |(profile, draft)| trade.hints(profile, &draft))
+        } else if let Ok(row) = station_rows.get(focused) {
+            let profile = loadout.profiles.get(player.0).zip(loadout.draft());
+            profile.map_or(Vec::new(), |(profile, draft)| row.hints(profile, &draft))
         } else if let Ok(stepper) = steppers.get(focused) {
             vec![stepper.hint()]
         } else if code_fields.contains(focused) {

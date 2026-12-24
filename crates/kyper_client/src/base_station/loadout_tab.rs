@@ -34,6 +34,7 @@ use super::ship_drawing::{
     self, CROSS, SHEET_SIZE, SLOT_CONE, SlotNode, draw_ship, neighbour, show_slots,
     spawn_drafting_sheet,
 };
+use super::station_tab::StationRow;
 use super::{
     ARROW_WIDTH, COUNT_WIDTH, Description, FreePart, ICON_SIZE, LaunchButton, PageSet, RowThing,
     ShownPlayer, Tab, catalog, cell, icon, list, row_name, spawn_thing,
@@ -224,6 +225,7 @@ pub(super) struct LoadoutView<'w, 's> {
     hold_rows: Query<'w, 's, &'static HoldRow>,
     slot_nodes: Query<'w, 's, &'static SlotNode>,
     swatches: Query<'w, 's, &'static ColorSwatch>,
+    station_rows: Query<'w, 's, &'static StationRow>,
 }
 
 impl LoadoutView<'_, '_> {
@@ -266,9 +268,17 @@ impl LoadoutView<'_, '_> {
         }
     }
 
-    /// `draft` with the change that confirming would make now, or for a thing in the stash
-    /// the one it would most likely lead to.
+    /// `draft` with the change that confirming would make now, or for a thing in the stash, or one
+    /// the station could make, the one it would most likely lead to.
     pub(super) fn changed_draft(&self, draft: &LoadoutDraft) -> Option<LoadoutDraft> {
+        let station_row = self
+            .focus
+            .get()
+            .and_then(|focused| self.station_rows.get(focused).ok());
+        if let Some(row) = station_row {
+            let thing = row.known_recipe(self.profiles.get(self.player.0)?)?;
+            return Some(draft.fitted(draft.best_slot(thing)?, thing)?.0);
+        }
         let (slot, thing) = match (*self.picked, self.focused_row()) {
             (Picked::Slot(slot), Some(StashRow::Thing(thing))) => (slot, thing),
             (Picked::Slot(slot), Some(StashRow::Repair(_))) => return Some(draft.repaired(slot)),

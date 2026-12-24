@@ -416,7 +416,7 @@ impl Profile {
     /// they came out in.
     pub fn settle(&mut self, ship: &ShipResult, hold: &HoldConfig, modules: &ModuleConfig) {
         self.stash.bank(&ship.haul);
-        for (thing, _) in ship.haul.extracted.entries() {
+        for thing in self.station.new_blueprints(&ship.haul.extracted) {
             self.station.learn(thing);
         }
         let parts = &ship.haul.extracted_parts;

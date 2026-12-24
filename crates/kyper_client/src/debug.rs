@@ -23,7 +23,7 @@
 //! another device takes over. `KYPER_QUICKSTART=<secs>` also sets the match length. With
 //! `KYPER_QUICKSTART_PLAYERS=2`, a second local player joins without a device, flown by
 //! the AI, so split-screen can be checked with a screenshot. Quickstart matches fly the
-//! free loadout and leave the profiles alone. `KYPER_QUICKSTART=loadout|trade|match|settings`
+//! free loadout and leave the profiles alone. `KYPER_QUICKSTART=loadout|trade|station|match|settings`
 //! stays at the base station instead, on that tab, where a second player joins on the keyboard if
 //! the first one has a gamepad (`KYPER_CONTROLLER`). `KYPER_PRESS=e,down,enter` presses those keys
 //! there one after the other, or on the results or the in-match menu, to check in a screenshot

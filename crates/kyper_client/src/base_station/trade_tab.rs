@@ -118,11 +118,8 @@ fn sell_requests(
     }
     // The draft can't fly yet, and what it no longer takes still belongs to the ship that last
     // could: that one is given up.
-    let free_ship = Loadout {
-        carried: draft.carried.clone(),
-        ..default()
-    };
-    vec![ProfileRequest::SetLoadout(Box::new(free_ship)), sell]
+    let free_ship = Box::new(draft.with_free_ship());
+    vec![ProfileRequest::SetLoadout(free_ship), sell]
 }
 
 /// Sells all the shown player's stash can spare of a thing: what the ALL button and X or West

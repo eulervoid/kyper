@@ -289,6 +289,8 @@ fn spawn_report(
 struct ListRow {
     icon: Icon,
     color: Color,
+    /// `None` for what is more than one thing.
+    rarity: Option<Rarity>,
     name: Cow<'static, str>,
     count: u32,
     /// What it adds to the value gained, or takes off it; `None` for what was only brought
@@ -347,6 +349,7 @@ fn changed_part_row(part: &ChangedPart, name: Cow<'static, str>, livery: Color) 
     ListRow {
         icon: Icon::Thing(thing),
         color: accent_color(thing, livery),
+        rarity: Some(thing.rarity()),
         name,
         count: 1,
         value: Some(part.value_gained()),
@@ -364,13 +367,18 @@ struct NamedThings {
 
 impl NamedThings {
     fn row(self, value: Option<i64>, livery: Color) -> ListRow {
-        let (icon, color) = match &*self.name {
-            SHIP_MODULES => (Icon::Hull, colors::TEXT),
-            _ => (Icon::Thing(self.thing), accent_color(self.thing, livery)),
+        let (icon, color, rarity) = match &*self.name {
+            SHIP_MODULES => (Icon::Hull, colors::TEXT, None),
+            _ => (
+                Icon::Thing(self.thing),
+                accent_color(self.thing, livery),
+                Some(self.thing.rarity()),
+            ),
         };
         ListRow {
             icon,
             color,
+            rarity,
             name: self.name,
             count: self.count,
             value,
@@ -449,7 +457,7 @@ fn spawn_row(rows: &mut ChildSpawnerCommands, font: &UiFont, row: &ListRow) {
         ..default()
     })
     .with_children(|cells| {
-        cells.spawn((
+        let mut icon = cells.spawn((
             IconNode(row.icon),
             ImageNode::default().with_color(row.color),
             Node {
@@ -459,8 +467,12 @@ fn spawn_row(rows: &mut ChildSpawnerCommands, font: &UiFont, row: &ListRow) {
                 ..default()
             },
         ));
+        if let Some(rarity) = row.rarity {
+            icon.insert(ui::thing_frame(rarity));
+        }
+        let name_color = row.rarity.map_or(colors::TEXT, colors::thing_name);
         cells.spawn((
-            font.text(&*row.name, TEXT_SIZE, colors::TEXT),
+            font.text(&*row.name, TEXT_SIZE, name_color),
             Node {
                 flex_grow: 1.0,
                 ..default()

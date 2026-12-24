@@ -221,6 +221,16 @@ pub struct MenuItem;
 #[derive(Component)]
 pub struct OwnHighlight;
 
+/// The colour of a text in a [`MenuItem`] while that has neither the focus nor is disabled, if it
+/// isn't [`colors::TEXT`].
+#[derive(Component)]
+pub struct RestingColor(pub Color);
+
+/// The frame round the icon of a thing of this class. It takes no room.
+pub fn thing_frame(rarity: Rarity) -> Outline {
+    Outline::new(px(1), px(0), colors::thing_frame(rarity))
+}
+
 /// A button above a screen's page, like its tabs. The screen leads the focus there by hand:
 /// automatic navigation would find it from anywhere, and a lost focus never goes there.
 #[derive(Component, Default)]
@@ -657,26 +667,32 @@ fn highlight_menu_items(
         ),
         (With<MenuItem>, Without<OwnHighlight>),
     >,
-    mut texts: Query<&mut TextColor>,
+    mut texts: Query<(&mut TextColor, Option<&RestingColor>)>,
 ) {
     for (item, mut background, mut border, children, disabled, stepper) in &mut items {
         let focused = focus.get() == Some(item);
         let adjusting = stepper == Some(&Stepper::Adjusting);
+        // `None`: each text in its resting colour.
         let (fill, line, text) = match (focused, disabled, adjusting) {
-            (_, true, _) => (Color::NONE, colors::LINE, colors::SECONDARY_TEXT),
+            (_, true, _) => (Color::NONE, colors::LINE, Some(colors::SECONDARY_TEXT)),
             (true, false, true) => (
                 colors::EMPHASIS,
                 colors::EMPHASIS,
-                colors::TEXT_ON_HIGHLIGHT,
+                Some(colors::TEXT_ON_HIGHLIGHT),
             ),
-            (true, false, false) => (colors::FOCUS, colors::FOCUS, colors::TEXT_ON_HIGHLIGHT),
-            (false, false, _) => (Color::NONE, colors::TEXT, colors::TEXT),
+            (true, false, false) => (
+                colors::FOCUS,
+                colors::FOCUS,
+                Some(colors::TEXT_ON_HIGHLIGHT),
+            ),
+            (false, false, _) => (Color::NONE, colors::TEXT, None),
         };
         background.set_if_neq(BackgroundColor(fill));
         border.set_if_neq(BorderColor::all(line));
         for child in children {
-            if let Ok(mut color) = texts.get_mut(*child) {
-                color.set_if_neq(TextColor(text));
+            if let Ok((mut color, resting)) = texts.get_mut(*child) {
+                let resting = resting.map_or(colors::TEXT, |resting| resting.0);
+                color.set_if_neq(TextColor(text.unwrap_or(resting)));
             }
         }
     }

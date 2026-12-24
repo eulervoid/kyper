@@ -1,6 +1,7 @@
 //! Callouts on the loose things near each view's ship, like those of a technical drawing:
 //! a dot on the thing, a hairline leader at a fixed angle up to an elbow, and a shelf
-//! with what it is above (its icon and name, in its colour) and its weight below, or
+//! with what it is above (its icon in its colour, its name in its class's, PLAN §12.2) and its
+//! weight below, or
 //! `NO ROOM` and dimmed when the hold can't take it (PLAN §3.4). Item, weapon and module
 //! pickups get one, and canisters (their units); loose crystals don't, there are too many.
 //! The one the take button would take (PLAN §6.9) says so after its weight:
@@ -33,7 +34,7 @@ use crate::icons::{Icon, IconNode, accent_color};
 use crate::input::{ControlledShip, InventoryWorld};
 use crate::inventory_overlay::{InventoryOverlay, OverlayNodes};
 use crate::prompt::{PromptText, prompt};
-use crate::render::{CRYSTAL_COLOR, LOOSE_MODULE_COLOR, LocalSight, crystal_color};
+use crate::render::{LOOSE_MODULE_COLOR, LocalSight, crystal_color};
 use crate::roster::InputDevice;
 use crate::ui::{self, UiFont, colors};
 use crate::units;
@@ -101,7 +102,10 @@ enum Room {
 /// What a callout says about its thing.
 struct Description {
     icon: Option<Icon>,
-    color: Color,
+    /// The icon's.
+    accent: Color,
+    /// The name and the lines are in its colour; common ones stay quiet.
+    rarity: Rarity,
     name: Cow<'static, str>,
     detail: PromptText,
     room: Room,
@@ -150,7 +154,8 @@ fn describe_pickup(
     };
     Some(Description {
         icon: Some(Icon::Thing(thing)),
-        color: accent_color(thing, LOOSE_MODULE_COLOR),
+        accent: accent_color(thing, LOOSE_MODULE_COLOR),
+        rarity: thing.rarity(),
         name,
         detail,
         room,
@@ -158,13 +163,11 @@ fn describe_pickup(
 }
 
 fn describe_canister(canister: &Canister, config: &CanisterConfig) -> Description {
-    let color = canister
-        .crystals
-        .best_kind()
-        .map_or(CRYSTAL_COLOR, crystal_color);
+    let best_kind = canister.crystals.best_kind().unwrap_or_default();
     Description {
         icon: None,
-        color,
+        accent: crystal_color(best_kind),
+        rarity: Thing::Crystal(best_kind).rarity(),
         name: "CANISTER".into(),
         detail: prompt![format!(
             "{} / {} UNITS",
@@ -547,18 +550,25 @@ fn colour(
             Room::Fits => 1.0,
             Room::NoRoom => NO_ROOM_DIM,
         };
-    let accent = |alpha: f32| description.color.with_alpha(alpha * ink);
+    let line_color = match description.rarity {
+        Rarity::Common => colors::SECONDARY_TEXT,
+        Rarity::Rare | Rarity::Exotic | Rarity::Legendary => colors::rarity(description.rarity),
+    };
+    let line = |alpha: f32| line_color.with_alpha(alpha * ink);
+    let accent = description.accent.with_alpha(ink);
     if let Ok((_, mut fill, ..)) = parts.get_mut(callout.dot) {
-        fill.set_if_neq(BackgroundColor(accent(1.0)));
+        fill.set_if_neq(BackgroundColor(line(1.0)));
     }
     if let Ok((_, mut fill, ..)) = parts.get_mut(callout.leader) {
-        fill.set_if_neq(BackgroundColor(accent(LINE_ALPHA)));
+        fill.set_if_neq(BackgroundColor(line(LINE_ALPHA)));
     }
     if let Ok((_, _, mut border, _)) = parts.get_mut(callout.shelf) {
-        border.set_if_neq(BorderColor::all(accent(LINE_ALPHA)));
+        border.set_if_neq(BorderColor::all(line(LINE_ALPHA)));
     }
     if let Ok((_, mut color)) = texts.get_mut(callout.name) {
-        color.set_if_neq(TextColor(colors::HUD_HIGHLIGHT.with_alpha(ink)));
+        color.set_if_neq(TextColor(
+            colors::thing_name(description.rarity).with_alpha(ink),
+        ));
     }
     if let Ok((prompt, mut color)) = texts.get_mut(callout.detail) {
         if let Some(mut prompt) = prompt {
@@ -570,9 +580,9 @@ fn colour(
     }
     if let Some(icon) = callout.icon
         && let Ok(mut image) = icons.get_mut(icon)
-        && image.color != accent(1.0)
+        && image.color != accent
     {
-        image.color = accent(1.0);
+        image.color = accent;
     }
 }
 

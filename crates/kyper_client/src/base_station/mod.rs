@@ -765,32 +765,46 @@ fn icon(thing: Thing) -> impl Bundle {
     )
 }
 
-/// Tints each row's icon in its thing's accent colour, or in the text's ink on the
-/// focused row, whose fill would wash the accent out.
+/// Tints each row's icon in its thing's accent colour and frames it in its class's. The fill of
+/// the focused row would wash both out: there a common thing's icon is in the text's ink, and
+/// any other on a dark tile.
 fn tint_row_icons(
     focus: Res<InputFocus>,
     player: Res<ShownPlayer>,
     profiles: Profiles,
     rows: Query<(Entity, &Children), (With<ui::MenuItem>, Without<ui::OwnHighlight>)>,
-    mut icons: Query<(&IconNode, &mut ImageNode), Without<DetailsIcon>>,
+    mut icons: Query<(&IconNode, &mut ImageNode, &mut BackgroundColor), Without<DetailsIcon>>,
 ) {
     let livery = profiles.livery(player.0);
     for (row, children) in &rows {
         let focused = focus.get() == Some(row);
         for child in children {
-            let Ok((&IconNode(Icon::Thing(thing)), mut image)) = icons.get_mut(*child) else {
+            let Ok((&IconNode(Icon::Thing(thing)), mut image, mut tile)) = icons.get_mut(*child)
+            else {
                 continue;
             };
-            let color = if focused {
-                colors::TEXT_ON_HIGHLIGHT
-            } else {
-                accent_color(thing, livery)
+            let (color, tile_color) = match (focused, thing.rarity()) {
+                (true, Rarity::Common) => (colors::TEXT_ON_HIGHLIGHT, Color::NONE),
+                (true, Rarity::Rare | Rarity::Exotic | Rarity::Legendary) => {
+                    (accent_color(thing, livery), colors::TEXT_ON_HIGHLIGHT)
+                }
+                (false, _) => (accent_color(thing, livery), Color::NONE),
             };
+            tile.set_if_neq(BackgroundColor(tile_color));
             if image.color != color {
                 image.color = color;
             }
         }
     }
+}
+
+/// A thing's icon and name in a row, in the colours of its class.
+fn spawn_thing(row: &mut ChildSpawnerCommands, font: &UiFont, thing: Thing) {
+    row.spawn((icon(thing), ui::thing_frame(thing.rarity())));
+    row.spawn((
+        row_name(font, &ui::thing_name(thing)),
+        ui::RestingColor(colors::thing_name(thing.rarity())),
+    ));
 }
 
 fn row_name(font: &UiFont, name: &str) -> impl Bundle {

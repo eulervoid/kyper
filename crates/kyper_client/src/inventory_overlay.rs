@@ -1079,6 +1079,8 @@ struct RowLook {
     key: RowKey,
     icon: Icon,
     accent: Color,
+    /// `None` for a sealed hatch: nothing gives away what it holds.
+    rarity: Option<Rarity>,
     name: Cow<'static, str>,
     tail: RowTail,
     focused: bool,
@@ -1112,16 +1114,18 @@ enum RowMark {
 }
 
 fn row_look(row: &Row, listing: &Listing, open: &OpenOverlay, livery: Color) -> RowLook {
-    let (icon, accent, name, count) = match row.contents {
+    let (icon, accent, rarity, name, count) = match row.contents {
         Contents::Things { thing, count } => (
             Icon::Thing(thing),
             accent_color(thing, livery),
+            Some(thing.rarity()),
             ui::thing_name(thing),
             count.to_string(),
         ),
         Contents::Unsearched(search) => (
             Icon::NoItem,
             colors::HUD_TEXT,
+            None,
             match search {
                 Search::Waiting => "???",
                 Search::Running => "SEARCHING",
@@ -1129,10 +1133,13 @@ fn row_look(row: &Row, listing: &Listing, open: &OpenOverlay, livery: Color) -> 
             .into(),
             String::new(),
         ),
-        // Tinted in its most valuable kind's colour.
+        // Tinted in its most valuable kind's colour, and of its class.
         Contents::Canister { crystals, capacity } => (
             Icon::Thing(Thing::Crystal(crystals.best_kind().unwrap_or_default())),
             crystals.best_kind().map_or(colors::HUD_TEXT, crystal_color),
+            crystals
+                .best_kind()
+                .map(|kind| Thing::Crystal(kind).rarity()),
             "CANISTER".into(),
             format!("{:02}/{:02}", crystals.units(), capacity),
         ),
@@ -1152,6 +1159,7 @@ fn row_look(row: &Row, listing: &Listing, open: &OpenOverlay, livery: Color) -> 
         key: row.key,
         icon,
         accent,
+        rarity,
         name,
         tail: match row.contents {
             Contents::Unsearched(search) => RowTail::Search(search),
@@ -1796,21 +1804,27 @@ fn spawn_row(commands: &mut Commands, font: &UiFont, row: &RowLook) -> Entity {
         RowMark::NoRoom | RowMark::Unsearched => NO_ROOM_DIM,
         RowMark::Plain | RowMark::MakesRoom | RowMark::Wanted => 1.0,
     };
-    let (ink, accent, background) = match (row.focused, row.mark) {
-        (true, _) => (
-            colors::TEXT_ON_HIGHLIGHT,
-            colors::TEXT_ON_HIGHLIGHT,
-            colors::HUD_HIGHLIGHT,
-        ),
-        (false, RowMark::MakesRoom | RowMark::Wanted) => {
-            (colors::EMPHASIS, row.accent, Color::NONE)
+    let class = row.rarity.unwrap_or(Rarity::Common);
+    let (ink, background) = match (row.focused, row.mark) {
+        (true, _) => (colors::TEXT_ON_HIGHLIGHT, colors::HUD_HIGHLIGHT),
+        (false, RowMark::MakesRoom | RowMark::Wanted) => (colors::EMPHASIS, Color::NONE),
+        (false, RowMark::Plain | RowMark::NoRoom | RowMark::Unsearched) => {
+            (colors::thing_name(class).with_alpha(dim), Color::NONE)
         }
-        (false, RowMark::Plain | RowMark::NoRoom | RowMark::Unsearched) => (
-            colors::TEXT.with_alpha(dim),
-            row.accent.with_alpha(dim),
-            Color::NONE,
-        ),
     };
+    // The focused row's fill would wash the colours out: there a common thing's icon is in the
+    // text's ink, and any other on a dark tile.
+    let (accent, tile) = match (row.focused, class) {
+        (true, Rarity::Common) => (colors::TEXT_ON_HIGHLIGHT, Color::NONE),
+        (true, Rarity::Rare | Rarity::Exotic | Rarity::Legendary) => {
+            (row.accent, colors::TEXT_ON_HIGHLIGHT)
+        }
+        (false, _) => (row.accent.with_alpha(dim), Color::NONE),
+    };
+    let mut frame = ui::thing_frame(class);
+    frame
+        .color
+        .set_alpha(frame.color.alpha() * if row.focused { 1.0 } else { dim });
     let quiet = if row.focused {
         colors::SECONDARY_TEXT_ON_HIGHLIGHT
     } else {
@@ -1831,6 +1845,8 @@ fn spawn_row(commands: &mut Commands, font: &UiFont, row: &RowLook) -> Entity {
         .spawn((
             IconNode::bundle(row.icon),
             ImageNode::default().with_color(accent),
+            BackgroundColor(tile),
+            frame,
         ))
         .id();
     let name = commands

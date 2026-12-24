@@ -939,6 +939,24 @@ mod tests {
         }
     }
 
+    /// Among crystals, items, weapons and modules, each on its own.
+    #[test]
+    fn rarer_things_cost_no_less() {
+        let groups = [
+            CrystalKind::BY_WORTH.map(Thing::Crystal).to_vec(),
+            ItemKind::ALL.map(Thing::Item).to_vec(),
+            WeaponKind::ALL.map(Thing::Weapon).to_vec(),
+            Module::ALL.map(Thing::Module).to_vec(),
+        ];
+        for mut things in groups {
+            things.sort_by_key(|&thing| (price(thing), thing.rarity()));
+            assert!(
+                things.is_sorted_by_key(|thing| thing.rarity()),
+                "{things:?}"
+            );
+        }
+    }
+
     /// What they banked for while they were sold as they came out.
     #[test]
     fn crystals_sell_for_their_credits() {

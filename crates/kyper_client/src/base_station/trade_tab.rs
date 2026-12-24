@@ -22,7 +22,7 @@ use super::loadout_draft::{LoadoutDraft, LoadoutDrafts};
 use super::profiles::Profiles;
 use super::{
     CELL_WIDTH, Header, ICON_SIZE, LaunchButton, PRICE_WIDTH, PageSet, RowThing, ShownPlayer,
-    catalog, cell, icon, list, price_cell, row_name, spawn_list_header,
+    catalog, cell, list, price_cell, spawn_list_header, spawn_thing,
 };
 use crate::key_hints::KeyHint;
 use crate::scroll_list::{DOWN_TO_RULE, ListedRows, SCROLLBAR_SPACE, lead, spawn_scroll_list};
@@ -230,8 +230,7 @@ fn spawn_row(rows: &mut ChildSpawnerCommands, font: &UiFont, trade: Trade) -> En
     ))
     .observe(trade_on_confirm)
     .with_children(|row| {
-        row.spawn(icon(thing));
-        row.spawn(row_name(font, &ui::thing_name(thing)));
+        spawn_thing(row, font, thing);
         match kind {
             TradeKind::Sell => _ = row.spawn((SpareCount(thing), cell(font, "", CELL_WIDTH))),
             TradeKind::Buy => {}

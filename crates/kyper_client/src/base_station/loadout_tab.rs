@@ -36,7 +36,7 @@ use super::ship_drawing::{
 };
 use super::{
     ARROW_WIDTH, COUNT_WIDTH, Description, FreePart, Header, ICON_SIZE, LaunchButton, PageSet,
-    RowThing, ShownPlayer, Tab, catalog, cell, icon, list, row_name,
+    RowThing, ShownPlayer, Tab, catalog, cell, icon, list, row_name, spawn_thing,
 };
 use crate::GameState;
 use crate::icons::accent_color;
@@ -707,8 +707,7 @@ fn spawn_stash_row(parent: &mut ChildSpawnerCommands, font: &UiFont, row: StashR
     match row {
         StashRow::Thing(thing) => {
             entity.insert(RowThing(thing)).with_children(|cells| {
-                cells.spawn(icon(thing));
-                cells.spawn(row_name(font, &ui::thing_name(thing)));
+                spawn_thing(cells, font, thing);
                 match thing {
                     // Its button needs the room, and few are damaged alike.
                     Thing::DamagedPart(_) if count == 1 => {}
@@ -911,8 +910,7 @@ fn spawn_hold_rows(parent: &mut ChildSpawnerCommands, font: &UiFont, lines: &[Ho
             .spawn((line.row, RowThing(thing), list_row()))
             .with_children(|cells| {
                 spawn_move_button(cells, font, "<");
-                cells.spawn(icon(thing));
-                cells.spawn(row_name(font, &ui::thing_name(thing)));
+                spawn_thing(cells, font, thing);
                 cells.spawn(count_cell(font, line.count));
                 cells.spawn(cell(
                     font,

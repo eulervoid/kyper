@@ -86,9 +86,10 @@ pub(super) fn description(
     thing: Thing,
     rockets: &RocketConfig,
     mines: &MineConfig,
+    rigs: &RigConfig,
 ) -> Cow<'static, str> {
     let text = match thing {
-        Thing::DamagedPart(_) => return description(thing.whole(), rockets, mines),
+        Thing::DamagedPart(_) => return description(thing.whole(), rockets, mines, rigs),
         Thing::Crystal(CrystalKind::Common) => "MINED FROM ROCKS THAT GLOW TEAL.",
         Thing::Crystal(CrystalKind::Rare) => {
             "MINED FROM ROCKS THAT GLOW AMBER, AWAY FROM THE CENTRE."
@@ -122,7 +123,11 @@ pub(super) fn description(
             "DRILLS A ROCK WITH COMMON CRYSTALS ON ITS OWN AND PRESSES THEM, 8 INTO 1 WORTH 6, INTO CANISTERS OF 10. LOUD, AND ANYONE CAN TAKE THEM."
         }
         Thing::Item(ItemKind::MiningRig) => {
-            "DRILLS A ROCK ON ITS OWN, FASTER THAN A SHIP AND WITH LESS LOST, INTO CANISTERS OF 40. LOUD, AND ANYONE CAN TAKE THEM: GUARD IT."
+            return format!(
+                "DRILLS A ROCK ON ITS OWN, SLOWER THAN A SHIP, INTO CANISTERS OF {} COMMON, {} RARE OR {} EXOTIC CRYSTALS. LOUD, AND ANYONE CAN TAKE THEM: GUARD IT.",
+                rigs.common_canister_units, rigs.rare_canister_units, rigs.exotic_canister_units
+            )
+            .into();
         }
         Thing::Item(ItemKind::CanisterDepot) => {
             "ITS 3 DRONES FETCH THE CANISTERS YOUR MACHINES PUSH OUT WITHIN 60 M AND MOOR UP TO 8. TAKE THEM WITH YOUR BEAM, AS ANYONE CAN: GUARD IT."

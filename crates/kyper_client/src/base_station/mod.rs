@@ -1128,10 +1128,11 @@ fn show_details(
     caps: ButtonCaps,
     steering: Res<SteeringByDevice>,
     (graphics, render_scale): (Res<GraphicsMode>, Res<RenderScale>),
-    (impact, rockets, mines, machines, sentries): (
+    (impact, rockets, mines, rigs, machines, sentries): (
         Res<ImpactConfig>,
         Res<RocketConfig>,
         Res<MineConfig>,
+        Res<RigConfig>,
         Res<MachineConfig>,
         Res<SentryConfig>,
     ),
@@ -1202,7 +1203,7 @@ fn show_details(
                 prompt![format!("FREE {}", ui::thing_name(thing))]
             }
             (Some(thing), DetailsText::Name) => prompt![ui::thing_name(thing)],
-            (Some(thing), DetailsText::Description) => prompt![catalog::description(thing, &rockets, &mines)],
+            (Some(thing), DetailsText::Description) => prompt![catalog::description(thing, &rockets, &mines, &rigs)],
             // What it costs stands beside the details, which leaves no room for it.
             (Some(_), DetailsText::Usage) if *tab == Tab::Station => PromptText::default(),
             (Some(thing), DetailsText::Usage) => catalog::usage(thing, &buttons, &profiles.modules, &impact, &machines, &sentries),

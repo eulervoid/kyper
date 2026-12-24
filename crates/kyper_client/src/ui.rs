@@ -906,6 +906,7 @@ pub fn item_name(kind: ItemKind) -> &'static str {
         ItemKind::BasicProbe => "PROBE",
         ItemKind::DroneProbe => "DRONE PROBE",
         ItemKind::Prospector => "PROSPECTOR",
+        ItemKind::CollectorDrone => "COLLECTOR DRONE",
         ItemKind::Rocket => "ROCKET",
         ItemKind::Mine => "MINE",
         ItemKind::EmpRocket => "EMP ROCKET",

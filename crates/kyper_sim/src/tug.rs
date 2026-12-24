@@ -1,11 +1,13 @@
 //! Tugs: small drones that fetch things from around their home and tow them there with a
 //! tractor beam of their own (PLAN §5).
 //!
-//! Two kinds share all of it but what they are after ([`choose_loot`]) and what becomes of it
+//! Three kinds share all of it but what they are after ([`choose_loot`]) and what becomes of it
 //! at home:
 //! - A **scavenger** steals unattended loot for its nest ([`crate::scavenger`]).
-//! - A **collector** brings a canister depot or a synthesizer the canisters its owner's machines
-//!   pushed out ([`crate::mooring`]).
+//! - A **machine collector** brings a canister depot or a synthesizer the canisters its owner's
+//!   machines pushed out ([`crate::mooring`]).
+//! - A **ship collector** flies with the ship that launched it and brings it loose things
+//!   ([`crate::ship_collector`]).
 //!
 //! A tug waits at home until something it wants turns up that no beam holds and no other tug
 //! is after. It flies there round what is in the way, latches on with its beam, reels the loot
@@ -35,7 +37,9 @@ use crate::mooring::{MooringMachines, MooringsByKind, berths_taken};
 use crate::obstacle::IsObstacle;
 use crate::pickup::Pickup;
 use crate::scavenger::{Nest, ScavengerConfig};
-use crate::ship::Ship;
+use crate::ship::{Ship, ShipInactive};
+use crate::ship_collector::{LooseThings, ShipCollectorConfig};
+use crate::ship_stats::ShipStats;
 use crate::synthesizer::{Synthesizer, SynthesizerConfig, substances_in_berths};
 use crate::transport::{Transport, TransportConfig, nearest_collecting_transport};
 use crate::{SimRole, SimSet, SimTick, is_authoritative};
@@ -100,7 +104,7 @@ impl Default for TugConfig {
 #[require(TractorBeam, Exposure, Observable, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 pub struct Tug {
     pub kind: TugKind,
-    /// Its nest, or its machine. Without one, it just waits where it is.
+    /// Its nest, its machine or its ship. Without one, it just waits where it is.
     pub home: Entity,
     pub task: TugTask,
 }
@@ -109,16 +113,32 @@ pub struct Tug {
 pub enum TugKind {
     Scavenger,
     /// Waits on this perch of its machine ([`Moorings::perch`](crate::mooring::Moorings::perch)).
-    Collector {
+    MachineCollector {
         perch: u8,
     },
+    /// Fetches things until `return_tick`, then comes back to its ship and switches off.
+    ShipCollector {
+        return_tick: u64,
+    },
+}
+
+impl Tug {
+    /// Whether it is the collector drone that `ship` launched.
+    pub fn is_collector_of(&self, ship: Entity) -> bool {
+        match self.kind {
+            TugKind::ShipCollector { .. } => self.home == ship,
+            TugKind::Scavenger | TugKind::MachineCollector { .. } => false,
+        }
+    }
 }
 
 impl TugKind {
     fn breakable(self) -> Breakable {
         match self {
             TugKind::Scavenger => Breakable::Scavenger,
-            TugKind::Collector { .. } => Breakable::Collector,
+            TugKind::MachineCollector { .. } | TugKind::ShipCollector { .. } => {
+                Breakable::Collector
+            }
         }
     }
 }
@@ -165,7 +185,7 @@ impl MapEntities for Tug {
 
 /// On loot a tug gave up on: no tug goes after it until then. Only on the authority.
 #[derive(Component, Debug, Clone, Copy)]
-struct OutOfReach {
+pub(crate) struct OutOfReach {
     until_tick: u64,
 }
 
@@ -205,7 +225,7 @@ pub fn tug_bundle(
 ) -> impl Bundle + use<> {
     let name = match kind {
         TugKind::Scavenger => "Scavenger",
-        TugKind::Collector { .. } => "Collector",
+        TugKind::MachineCollector { .. } | TugKind::ShipCollector { .. } => "Collector",
     };
     (
         Name::new(name),
@@ -228,11 +248,13 @@ pub fn tug_bundle(
 /// replication.
 /// - Scavengers take canisters, whoever's they are, but not moored ones, and
 ///   substance pickups.
-/// - Collectors take canisters with substances that their owner's machines pushed out, as many
+/// - Machine collectors take canisters with substances that their owner's machines pushed out, as many
 ///   as their machine has berths for, but none that a transport is taking aboard, and for a
 ///   synthesizer only those it has a use for.
+/// - Ship collectors take the pickups that fit in the hold, the most valuable first
+///   ([`LooseThings::best_for`]).
 #[expect(clippy::too_many_arguments)]
-fn choose_loot(
+pub(crate) fn choose_loot(
     tick: Res<SimTick>,
     config: Res<TugConfig>,
     scavenger_config: Res<ScavengerConfig>,
@@ -247,6 +269,7 @@ fn choose_loot(
     canisters: Query<(Entity, &Canister, &Position)>,
     pickups: Query<(Entity, &Pickup, &Position)>,
     out_of_reach: Query<&OutOfReach>,
+    loose_things: LooseThings,
 ) {
     if !tugs.iter().any(|(_, tug, _)| tug.task == TugTask::Waiting) {
         return;
@@ -312,7 +335,7 @@ fn choose_loot(
                     position.distance(nest.0) <= scavenger_config.forage_range
                 }))
             }
-            TugKind::Collector { .. } => {
+            TugKind::MachineCollector { .. } => {
                 let Ok((machine, machine_position, synthesizer)) = machines.get(tug.home) else {
                     continue;
                 };
@@ -358,6 +381,9 @@ fn choose_loot(
                         .map(|(entity, _, position)| (entity, position.0)),
                 )
             }
+            TugKind::ShipCollector { return_tick } => (tick.0 < return_tick)
+                .then(|| loose_things.best_for(tug.home, here, is_free))
+                .flatten(),
         };
         if let Some((loot, _)) = chosen
             && let Ok((_, mut tug, _)) = tugs.get_mut(entity)
@@ -386,6 +412,18 @@ pub(crate) struct Homes<'w, 's> {
     nests: Query<'w, 's, &'static Position, (With<Nest>, Without<Tug>)>,
     machines: MooringMachines<'w, 's>,
     canisters: Query<'w, 's, &'static Canister>,
+    ship_collector_config: Res<'w, ShipCollectorConfig>,
+    ships: Query<
+        'w,
+        's,
+        (
+            &'static Position,
+            &'static Rotation,
+            &'static LinearVelocity,
+            &'static ShipStats,
+        ),
+        (With<Ship>, Without<ShipInactive>, Without<Tug>),
+    >,
 }
 
 impl Homes<'_, '_> {
@@ -396,12 +434,23 @@ impl Homes<'_, '_> {
                 velocity: Vec2::ZERO,
                 short: self.scavenger_config.wait_range,
             }),
-            TugKind::Collector { perch } => {
+            TugKind::MachineCollector { perch } => {
                 let machine = self.machines.get(tug.home)?;
                 let at = machine.pose * machine.moorings.perch(perch);
                 Some(Goal {
                     at,
                     velocity: machine.velocity_at(at),
+                    short: 0.0,
+                })
+            }
+            // Off the ship's quarter, clear of its engines and mostly of its aim.
+            TugKind::ShipCollector { .. } => {
+                let (position, rotation, velocity, stats) = self.ships.get(tug.home).ok()?;
+                let distance = stats.hull_reach() + self.ship_collector_config.wait_gap;
+                let quarter = Vec2::new(-1.0, -1.0).normalize() * distance;
+                Some(Goal {
+                    at: position.0 + *rotation * quarter,
+                    velocity: velocity.0,
                     short: 0.0,
                 })
             }
@@ -416,7 +465,7 @@ impl Homes<'_, '_> {
                 velocity: Vec2::ZERO,
                 short: self.scavenger_config.deliver_range * 0.5,
             }),
-            TugKind::Collector { .. } => {
+            TugKind::MachineCollector { .. } => {
                 let machine = self.machines.get(tug.home)?;
                 let berth = self.machines.free_berth(tug.home, load, self.canisters)?;
                 let load = machine.pose.inverse() * load;
@@ -425,6 +474,14 @@ impl Homes<'_, '_> {
                     at,
                     velocity: machine.velocity_at(at),
                     short: 0.0,
+                })
+            }
+            TugKind::ShipCollector { .. } => {
+                let (position, _, velocity, stats) = self.ships.get(tug.home).ok()?;
+                Some(Goal {
+                    at: position.0,
+                    velocity: velocity.0,
+                    short: stats.hull_reach(),
                 })
             }
         }
@@ -454,6 +511,7 @@ pub(crate) fn steer_tugs(
     holders: Query<(Entity, &TractorBeam)>,
     loot: Query<(&Position, &LinearVelocity), (Or<(With<Canister>, With<Pickup>)>, Without<Tug>)>,
     solid: Query<(), Or<(IsObstacle, With<Machine>, With<Ship>)>>,
+    ships: Query<(), With<Ship>>,
     canisters: Query<&Canister>,
 ) {
     // Whose beams hold what, from last tick.
@@ -522,25 +580,47 @@ pub(crate) fn steer_tugs(
             let offset = goal.at - here;
             let left = (offset.length() - goal.short).max(0.0);
             let speed = speed.min(left * config.braking_rate);
-            let Ok(towards) = Dir2::new(offset) else {
-                return goal.velocity;
-            };
-            let lookahead = (speed * config.lookahead_secs + 1.0).min(left);
             let is_solid = |hit: Entity| {
                 // A nest is where a scavenger wants to go; a collector's machine stands
-                // beside its perches and berths.
-                let is_nest_of_its_own = tug.kind == TugKind::Scavenger && hit == tug.home;
+                // beside its perches and berths; a ship's collector doesn't collide with ships.
+                let passes_by = match tug.kind {
+                    TugKind::Scavenger => hit == tug.home,
+                    TugKind::MachineCollector { .. } => false,
+                    TugKind::ShipCollector { .. } => ships.contains(hit),
+                };
                 let is_moored = || {
                     canisters
                         .get(hit)
                         .is_ok_and(|canister| canister.custody.berth().is_some())
                 };
-                !is_nest_of_its_own && (solid.contains(hit) || is_moored())
+                !passes_by && (solid.contains(hit) || is_moored())
             };
-            clear_direction(
-                &spatial, entity, shape, here, towards, lookahead, velocity, is_solid,
-            )
-            .map_or(goal.velocity, |direction| goal.velocity + direction * speed)
+            let clear_way = |towards, lookahead| {
+                clear_direction(
+                    &spatial, entity, shape, here, towards, lookahead, velocity, is_solid,
+                )
+            };
+            let lookahead = (speed * config.lookahead_secs + 1.0).min(left);
+            match tug.kind {
+                TugKind::Scavenger | TugKind::MachineCollector { .. } => {
+                    let Ok(towards) = Dir2::new(offset) else {
+                        return goal.velocity;
+                    };
+                    clear_way(towards, lookahead)
+                        .map_or(goal.velocity, |direction| goal.velocity + direction * speed)
+                }
+                // Its ship may be fast, so what counts is where it flies itself, not where
+                // from the ship's view.
+                TugKind::ShipCollector { .. } => {
+                    let course = goal.velocity + offset.normalize_or_zero() * speed;
+                    let Ok(towards) = Dir2::new(course) else {
+                        return Vec2::ZERO;
+                    };
+                    let lookahead = lookahead + goal.velocity.length() * config.lookahead_secs;
+                    clear_way(towards, lookahead)
+                        .map_or(Vec2::ZERO, |direction| direction * course.length())
+                }
+            }
         };
         let (wanted_input, wanted_velocity) = match next {
             TugTask::Waiting => (
@@ -578,7 +658,14 @@ pub(crate) fn steer_tugs(
                         short: if latches {
                             config.latch_range * 0.5
                         } else {
-                            config.radius + 1.5
+                            match tug.kind {
+                                TugKind::Scavenger | TugKind::MachineCollector { .. } => {
+                                    config.radius + 1.5
+                                }
+                                // It passes pickups by, and until it is right there its own
+                                // ship may be in between.
+                                TugKind::ShipCollector { .. } => 0.0,
+                            }
                         },
                     };
                     (input, fly(goal, config.approach_speed, &flying_shape))
@@ -612,7 +699,7 @@ pub(crate) fn steer_tugs(
 }
 
 /// Tugs that were shot down are gone, and a machine's collectors with it; those break up too.
-fn destroy_tugs(
+pub(crate) fn destroy_tugs(
     mut commands: Commands,
     tick: Res<SimTick>,
     config: Res<TugConfig>,
@@ -625,8 +712,8 @@ fn destroy_tugs(
     }
     for (entity, tug, position, velocity) in &tugs {
         let goes_with_home = match tug.kind {
-            TugKind::Scavenger => false,
-            TugKind::Collector { .. } => destroyed.contains(&tug.home),
+            TugKind::Scavenger | TugKind::ShipCollector { .. } => false,
+            TugKind::MachineCollector { .. } => destroyed.contains(&tug.home),
         };
         // `break_up_destroyed` sees to those that were shot down themselves.
         if goes_with_home && !destroyed.contains(&entity) {

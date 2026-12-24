@@ -179,6 +179,10 @@ fn item_cost(kind: ItemKind) -> Option<Cost> {
             .material(Scrap, 3)
             .material(Electronics, 3)
             .material(DroneCore, 1),
+        ItemKind::CollectorDrone => Cost::credits(60)
+            .material(Scrap, 3)
+            .material(Electronics, 3)
+            .material(DroneCore, 1),
         ItemKind::Rocket => Cost::credits(20).substance(Brack, 20).material(Scrap, 2),
         ItemKind::Mine => Cost::credits(15).substance(Brack, 15).material(Scrap, 2),
         ItemKind::EmpRocket => Cost::credits(20)

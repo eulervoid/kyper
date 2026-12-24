@@ -38,7 +38,7 @@ use crate::inventory_overlay::{
     Beamed, BeamedStores, CursorOver, InventoryOverlay, Listing, OverlayCommand, OverlayControls,
     OverlayNodes,
 };
-use crate::item_menu::{ItemMenu, MENU_HOLD_SECS, MenuControls, ReadyItem};
+use crate::item_menu::{ItemMenu, LaunchedCollectors, MENU_HOLD_SECS, MenuControls, ReadyItem};
 use crate::roster::{InputDevice, LocalPlayers, Roster};
 
 #[derive(Component, Default, Clone)]
@@ -1276,6 +1276,7 @@ fn write_ship_input(
     mut attach_presses: MessageWriter<AttachPressed>,
     mut let_go_presses: MessageWriter<LetGoPressed>,
     mut item_uses: MessageWriter<ItemUsed>,
+    collectors: LaunchedCollectors,
 ) {
     for (
         (ctrl_actions, ship, camera, device, bindings),
@@ -1398,7 +1399,7 @@ fn write_ship_input(
                 use_button: interact_pressed || lights_pressed || (cursor_fire && !on_overlay),
                 back: closes_menu,
             };
-            menu.step(controls, now, hold, &mut ready)
+            menu.step(controls, now, collectors.usable(ship.0, hold), &mut ready)
         } else {
             *menu = ItemMenu::Closed;
             None

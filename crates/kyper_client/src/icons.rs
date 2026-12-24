@@ -636,6 +636,13 @@ fn item(sketch: &mut Sketch, kind: ItemKind) {
                 );
             }
         }
+        // The drone, its arms open round what it fetches.
+        ItemKind::CollectorDrone => {
+            sketch.circle((7.0, 10.0), 3.0);
+            sketch.polyline(&[(4.8, 8.0), (2.5, 5.0), (4.5, 1.5)]);
+            sketch.polyline(&[(9.2, 8.0), (11.5, 5.0), (9.5, 1.5)]);
+            sketch.fill_circle((7.0, 3.5), 1.4);
+        }
         ItemKind::EmpRocket => {
             sketch.polyline(&[
                 (3.0, 13.5),

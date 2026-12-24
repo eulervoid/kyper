@@ -1,5 +1,5 @@
 //! What collides with what. Everything does, but for the canisters that depots and
-//! synthesizers handle ([`crate::mooring`]).
+//! synthesizers handle ([`crate::mooring`]), and ships' collector drones.
 
 use avian2d::prelude::*;
 
@@ -9,6 +9,7 @@ pub(crate) enum CollisionLayer {
     Other,
     Ship,
     Haul,
+    Pickup,
 }
 
 impl CollisionLayer {
@@ -22,6 +23,20 @@ impl CollisionLayer {
         CollisionLayers::new(
             CollisionLayer::Haul,
             LayerMask::ALL & !LayerMask::from(CollisionLayer::Haul),
+        )
+    }
+
+    pub fn pickup() -> CollisionLayers {
+        CollisionLayers::new(CollisionLayer::Pickup, LayerMask::ALL)
+    }
+
+    /// A ship's collector drone passes ships by, as it flies close about its own, which would ram
+    /// it at every turn, and pickups, as it would shove a heap of them along instead of picking
+    /// one out.
+    pub fn ship_collector() -> CollisionLayers {
+        CollisionLayers::new(
+            CollisionLayer::Other,
+            LayerMask::ALL & !LayerMask::from([CollisionLayer::Ship, CollisionLayer::Pickup]),
         )
     }
 

@@ -530,7 +530,7 @@ impl SentryTargets<'_, '_> {
     fn is_live_hazard(&self, target: Entity, distance: f32) -> bool {
         let scavenger = self.tugs.get(target).is_ok_and(|tug| match tug.kind {
             TugKind::Scavenger => true,
-            TugKind::Collector { .. } => false,
+            TugKind::MachineCollector { .. } | TugKind::ShipCollector { .. } => false,
         });
         let seeker = self.seekers.get(target).is_ok_and(|seeker| match seeker {
             Seeker::Drifting { .. } | Seeker::Hunting { .. } | Seeker::Searching { .. } => true,

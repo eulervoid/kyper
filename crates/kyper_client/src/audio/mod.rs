@@ -1613,7 +1613,7 @@ fn play_scout_signals(
 #[derive(Component)]
 struct HeardFetching(bool);
 
-/// A tug chirps as it spots loot and sets off for it: a depot's collector higher than a
+/// A tug chirps as it spots loot and sets off for it: a collector higher than a
 /// scavenger, and quieter, as it does so for as long as its rigs drill.
 fn play_tug_spotting(
     mut tugs: Query<(Entity, &Tug, &Position, Option<&mut HeardFetching>), Changed<Tug>>,
@@ -1635,7 +1635,7 @@ fn play_tug_spotting(
             let seed = entity.to_bits();
             let (level, speed) = match tug.kind {
                 TugKind::Scavenger => (1.0, 0.97),
-                TugKind::Collector { .. } => (0.6, 1.35),
+                TugKind::MachineCollector { .. } | TugKind::ShipCollector { .. } => (0.6, 1.35),
             };
             sounds.play(
                 SoundFile::ScavengerSpots,

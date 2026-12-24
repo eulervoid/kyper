@@ -29,6 +29,7 @@ use crate::loadout::Loadout;
 use crate::pickup::{Pickup, PickupConfig, PickupState, spawn_pickup};
 use crate::salvage::{Derelict, HatchContents, HatchPart, Loot, SpotState};
 use crate::ship::{Ship, ShipInactive};
+use crate::ship_collector::ThrownOut;
 use crate::ship_stats::ShipStats;
 use crate::substance::Substances;
 use crate::weapon::Weapons;
@@ -109,7 +110,7 @@ pub fn can_take(
 /// Puts as many units of `pickup` into `hold` as fit, and marks it stowed if that is all of it;
 /// returns whether any did. Only the authoritative instance takes them off what stays loose, as
 /// the pickup itself isn't predicted; clients predict the hold.
-fn stow(
+pub(crate) fn stow(
     pickup: &mut Mut<Pickup>,
     state: &mut PickupState,
     hold: &mut Hold,
@@ -212,7 +213,7 @@ pub(crate) fn take_pickups(
 }
 
 /// Things taken into a hold are gone from the world.
-fn despawn_stowed_pickups(
+pub(crate) fn despawn_stowed_pickups(
     mut commands: Commands,
     pickups: Query<(Entity, &PickupState), Changed<PickupState>>,
 ) {
@@ -326,6 +327,7 @@ pub(crate) fn throw_out_things(
     canister_config: Res<CanisterConfig>,
     mut ships: Query<
         (
+            Entity,
             &ShipInput,
             &PreviousShipInput,
             &Position,
@@ -343,6 +345,7 @@ pub(crate) fn throw_out_things(
     positions: Query<&Position>,
 ) {
     for (
+        ship,
         input,
         previous,
         position,
@@ -407,7 +410,8 @@ pub(crate) fn throw_out_things(
                         Pickup::from(thing),
                         position.0 + outwards * distance,
                         throw_velocity,
-                    );
+                    )
+                    .insert(ThrownOut { by: ship });
                 }
             }
             Some(InventoryAction::DropCanister { mount }) => {

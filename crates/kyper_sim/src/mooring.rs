@@ -382,7 +382,7 @@ pub(crate) fn spawn_collectors(
     for perch in 0..moorings.collectors {
         commands.spawn(tug_bundle(
             tug_config,
-            TugKind::Collector { perch },
+            TugKind::MachineCollector { perch },
             machine,
             pose * moorings.perch(perch),
         ));
@@ -422,7 +422,7 @@ fn let_canisters_go(
             continue;
         };
         let is_own_collector = tug.is_some_and(|tug| {
-            matches!(tug.kind, TugKind::Collector { .. })
+            matches!(tug.kind, TugKind::MachineCollector { .. })
                 && canister
                     .custody
                     .berth()
@@ -464,7 +464,7 @@ fn take_over_canisters(
     mut canisters: Query<(&mut Canister, &Position)>,
 ) {
     for (mut tug, beam) in &mut tugs {
-        let (TugKind::Collector { .. }, Some(load)) = (tug.kind, tug.task.load()) else {
+        let (TugKind::MachineCollector { .. }, Some(load)) = (tug.kind, tug.task.load()) else {
             continue;
         };
         if beam.target() != Some(load) {
@@ -500,7 +500,8 @@ fn take_over_canisters(
     }
 }
 
-/// Puts machines with moorings, their collectors and the canisters they handle on their [`CollisionLayer`]s.
+/// Puts machines with moorings, the canisters they handle and all collectors on their
+/// [`CollisionLayer`]s.
 fn set_collision_layers(
     mut commands: Commands,
     mut towed: Local<EntityHashSet>,
@@ -517,10 +518,11 @@ fn set_collision_layers(
     towed.clear();
     for (entity, tug, layers) in &tugs {
         match tug.kind {
-            TugKind::Collector { .. } => {
+            TugKind::MachineCollector { .. } => {
                 set(entity, layers, CollisionLayer::haul());
                 towed.extend(tug.task.load());
             }
+            TugKind::ShipCollector { .. } => set(entity, layers, CollisionLayer::ship_collector()),
             TugKind::Scavenger => {}
         }
     }

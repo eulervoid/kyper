@@ -1,5 +1,5 @@
 //! Canister depots on the client (`docs/PLAN.md` §6.4): the pylon and its lamps, the lights of
-//! its collectors, and why a press set none.
+//! its collectors (and of ships' collector drones), and why a press set none.
 //!
 //! From the game's zoom three things tell a depot whose drones are at work: its running lamps
 //! chase from the tip down to the rock, its collectors' perches are empty, and those that are
@@ -91,7 +91,7 @@ fn run_collector_lights(
 ) {
     for (tug, children) in &tugs {
         match tug.kind {
-            TugKind::Collector { .. } => {}
+            TugKind::MachineCollector { .. } | TugKind::ShipCollector { .. } => {}
             TugKind::Scavenger => continue,
         }
         let on = is_out(tug);

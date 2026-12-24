@@ -42,6 +42,8 @@ const FUSED_COLOR: Color = Color::srgb(0.78, 0.83, 0.72);
 pub const SUBSTANCE_COLOR: Color = BRACK_COLOR;
 pub const MINING_RIG_COLOR: Color = SUBSTANCE_COLOR;
 pub const CANISTER_DEPOT_COLOR: Color = SUBSTANCE_COLOR;
+/// The green of a collector's light: the drone, its marker and its pickup.
+pub const COLLECTOR_DRONE_COLOR: Color = Color::srgb(0.45, 1.0, 0.7);
 /// The colour of what it makes.
 pub const SYNTHESIZER_COLOR: Color = FUSED_COLOR;
 /// The colour of what it presses.
@@ -1114,6 +1116,7 @@ fn item_model(kind: ItemKind) -> (Model, f32) {
         ItemKind::BasicProbe => (Model::BasicProbe, 0.75),
         ItemKind::DroneProbe => (Model::DroneProbe, 0.65),
         ItemKind::Prospector => (Model::Prospector, 0.88),
+        ItemKind::CollectorDrone => (Model::Collector, 1.0),
         ItemKind::Rocket | ItemKind::EmpRocket => (Model::Rocket, 0.88),
         ItemKind::Mine | ItemKind::EmpMine => (Model::Mine, 0.7),
         ItemKind::Flare => (Model::Flare, 0.6),
@@ -1466,7 +1469,7 @@ fn add_grappler_visuals(
     ));
 }
 
-/// A tug with a glowing beam emitter in front: a scavenger's (`Model::Scavenger`) or a depot's
+/// A tug with a glowing beam emitter in front: a scavenger's (`Model::Scavenger`) or a collector's
 /// (`Model::Collector`), whose light is on only while it is at work (`depot`). All of it stays
 /// hidden with the tug itself; its beam is drawn like a ship's.
 fn add_tug_visuals(
@@ -1487,7 +1490,7 @@ fn add_tug_visuals(
             &materials.scavenger_lens,
             SCAVENGER_LENS_LIGHT,
         ),
-        TugKind::Collector { .. } => (
+        TugKind::MachineCollector { .. } | TugKind::ShipCollector { .. } => (
             Model::Collector,
             &materials.collector_lens,
             COLLECTOR_LENS_LIGHT,
@@ -1671,6 +1674,7 @@ fn add_decoy_visuals(
 /// can be found against the stars, and how faint the ring of its scan range is.
 const PROBE_MARKER_RADIUS: f32 = 0.7;
 const PROBE_MARKER_ALPHA: f32 = 0.7;
+const COLLECTOR_MARKER_RADIUS: f32 = 1.0;
 const PROBE_RANGE_ALPHA: f32 = 0.1;
 /// An arrow from a probe towards each ship it pinged: this long (m), shown this long (s)
 /// after the ping, fading. Scans come every 0.5 s, so a ship that stays found keeps its
@@ -1680,7 +1684,7 @@ const PING_ARROW_SECS: f32 = 0.9;
 /// Alarm red, like the arrows to rival transports.
 const PING_ARROW_COLOR: Color = Color::srgb(1.0, 0.28, 0.22);
 
-/// Around each of the view's own probes: a marker ring, and, unless it is a prospector, which
+/// Around the view's own collector drone a marker ring, and around each of its own probes: a marker ring, and, unless it is a prospector, which
 /// looks for no ships, a faint ring where its scan reaches and an arrow towards each tracked ship in its range (`crate::tracking`).
 fn draw_probe_scans<const VIEW: usize>(
     mut gizmos: Gizmos<PlaneMarkGizmos<VIEW>>,
@@ -1688,6 +1692,7 @@ fn draw_probe_scans<const VIEW: usize>(
     config: Res<ProbeConfig>,
     views: Query<&PlayerView>,
     probes: Query<(&Probe, &Transform)>,
+    tugs: Query<(&Tug, &Transform)>,
     known_contacts: KnownContacts,
 ) {
     let Some(view) = views.iter().find(|view| view.index == VIEW) else {
@@ -1703,6 +1708,18 @@ fn draw_probe_scans<const VIEW: usize>(
         })
         .filter(|(_, age_secs)| *age_secs < PING_ARROW_SECS)
         .collect();
+    for (tug, transform) in &tugs {
+        if tug.is_collector_of(view.ship) {
+            let here = transform.translation.truncate();
+            gizmos
+                .circle(
+                    Isometry3d::from_translation(here.extend(BEAM_Z)),
+                    COLLECTOR_MARKER_RADIUS,
+                    COLLECTOR_DRONE_COLOR.with_alpha(PROBE_MARKER_ALPHA),
+                )
+                .resolution(20);
+        }
+    }
     for (probe, transform) in &probes {
         if probe.owner != view.ship {
             continue;
@@ -2526,7 +2543,7 @@ const MAX_FIND_POINTERS: usize = 5;
 
 /// For what a view's ship has its prospectors for: a small arrow with its sign towards each of the
 /// nearest rocks they found that is out of view (motherlodes have their own), and an arrow in the
-/// probes' pink towards each drone that is.
+/// probes' pink towards each drone that is; likewise one towards its collector drone.
 fn draw_prospecting_pointers(
     mut gizmos: Gizmos<ScreenMarkGizmos>,
     substance_config: Res<SubstanceConfig>,
@@ -2535,6 +2552,7 @@ fn draw_prospecting_pointers(
     ships: Query<(&Survey, &Position), (With<Ship>, Without<ShipInactive>)>,
     rocks: Query<&Position, With<Asteroid>>,
     probes: Query<(&Probe, &Transform)>,
+    tugs: Query<(&Tug, &Transform)>,
 ) {
     for screen in screens.iter() {
         let ship = screen.view.ship;
@@ -2566,6 +2584,13 @@ fn draw_prospecting_pointers(
             if probe.owner == ship && probe.kind.item() == ItemKind::Prospector {
                 let drone = transform.translation.truncate();
                 pointers.draw(&mut gizmos, drone, PROBE_COLOR, PointerStyle::Hairline);
+            }
+        }
+        for (tug, transform) in &tugs {
+            if tug.is_collector_of(ship) {
+                let drone = transform.translation.truncate();
+                let color = COLLECTOR_DRONE_COLOR;
+                pointers.draw(&mut gizmos, drone, color, PointerStyle::Hairline);
             }
         }
     }

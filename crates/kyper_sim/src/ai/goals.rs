@@ -789,8 +789,8 @@ fn shoot_scavenger(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
             let (tug, position) = world.tugs.get(entity).ok()?;
             let loot = match tug.kind {
                 TugKind::Scavenger => tug.task.load()?,
-                // A rival's machine, not a thief.
-                TugKind::Collector { .. } => return None,
+                // A rival's, not a thief.
+                TugKind::MachineCollector { .. } | TugKind::ShipCollector { .. } => return None,
             };
             // Of what loose things there are, scavengers take only substances.
             let worth_having = world

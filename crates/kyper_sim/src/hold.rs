@@ -41,6 +41,7 @@ pub struct HoldConfig {
     pub basic_probe_grams: u32,
     pub drone_probe_grams: u32,
     pub prospector_grams: u32,
+    pub collector_drone_grams: u32,
     pub rocket_grams: u32,
     pub mine_grams: u32,
     pub emp_rocket_grams: u32,
@@ -96,6 +97,7 @@ impl Default for HoldConfig {
             basic_probe_grams: 6_400,
             drone_probe_grams: 16_000,
             prospector_grams: 19_200,
+            collector_drone_grams: 19_200,
             rocket_grams: 25_600,
             mine_grams: 19_200,
             emp_rocket_grams: 25_600,
@@ -149,6 +151,7 @@ impl HoldConfig {
             Thing::Item(ItemKind::BasicProbe) => self.basic_probe_grams,
             Thing::Item(ItemKind::DroneProbe) => self.drone_probe_grams,
             Thing::Item(ItemKind::Prospector) => self.prospector_grams,
+            Thing::Item(ItemKind::CollectorDrone) => self.collector_drone_grams,
             Thing::Item(ItemKind::Rocket) => self.rocket_grams,
             Thing::Item(ItemKind::Mine) => self.mine_grams,
             Thing::Item(ItemKind::EmpRocket) => self.emp_rocket_grams,
@@ -267,6 +270,8 @@ pub struct Hold {
     #[serde(default)]
     prospectors: u32,
     #[serde(default)]
+    collector_drones: u32,
+    #[serde(default)]
     rockets: u32,
     #[serde(default)]
     mines: u32,
@@ -335,6 +340,7 @@ impl Hold {
             ItemKind::BasicProbe => self.basic_probes,
             ItemKind::DroneProbe => self.drone_probes,
             ItemKind::Prospector => self.prospectors,
+            ItemKind::CollectorDrone => self.collector_drones,
             ItemKind::Rocket => self.rockets,
             ItemKind::Mine => self.mines,
             ItemKind::EmpRocket => self.emp_rockets,
@@ -358,6 +364,7 @@ impl Hold {
             ItemKind::BasicProbe => &mut self.basic_probes,
             ItemKind::DroneProbe => &mut self.drone_probes,
             ItemKind::Prospector => &mut self.prospectors,
+            ItemKind::CollectorDrone => &mut self.collector_drones,
             ItemKind::Rocket => &mut self.rockets,
             ItemKind::Mine => &mut self.mines,
             ItemKind::EmpRocket => &mut self.emp_rockets,

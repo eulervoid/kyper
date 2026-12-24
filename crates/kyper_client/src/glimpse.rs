@@ -139,6 +139,7 @@ pub(crate) fn ease_drawn_clarity(
     sights: Query<&Sight>,
     probes: Query<&Probe>,
     decoys: Query<&Decoy>,
+    tugs: Query<&Tug>,
     mut observables: Query<(Entity, &mut DrawnClarity)>,
 ) {
     let delta = time.delta_secs();
@@ -148,14 +149,17 @@ pub(crate) fn ease_drawn_clarity(
             let Some(slot) = next.get_mut(view.index) else {
                 continue;
             };
-            // Its own ship, and the probes and decoys it launched, wherever they are.
+            // Its own ship, and the probes, decoys and collector drone it launched, wherever they are.
             let own = view.ship == entity
                 || probes
                     .get(entity)
                     .is_ok_and(|probe| probe.owner == view.ship)
                 || decoys
                     .get(entity)
-                    .is_ok_and(|decoy| decoy.owner == view.ship);
+                    .is_ok_and(|decoy| decoy.owner == view.ship)
+                || tugs
+                    .get(entity)
+                    .is_ok_and(|tug| tug.is_collector_of(view.ship));
             *slot = if reveal.0 || own {
                 1.0
             } else {

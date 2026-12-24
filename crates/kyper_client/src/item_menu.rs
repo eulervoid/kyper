@@ -9,9 +9,11 @@
 //!   ready item, and the back button closes the menu and leaves the ready item as it was. The turret holds its aim meanwhile; the ship flies on.
 //! - Each kind has a fixed slice ([`ItemKind::ALL`] order, clockwise from the top), so the
 //!   thumb learns where an item is; slices of kinds the hold lacks stay empty.
+//! - A collector drone that is out counts as `OUT` instead: using the item calls it back.
 //!
 //! The sim only sees `ShipInput::use_item`: the menu and the ready item are the client's.
 
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use kyper_sim::prelude::*;
 
@@ -32,6 +34,51 @@ pub const MENU_HOLD_SECS: f32 = 0.2;
 /// it. What is used is [`ready_item`] of it: the hold may have run out of it.
 #[derive(Component, Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ReadyItem(pub Option<ItemKind>);
+
+/// What a ship can use: the items in its hold, and a collector drone it has out, which using the
+/// item calls back.
+#[derive(Clone, Copy)]
+pub struct UsableItems<'a> {
+    pub hold: &'a Hold,
+    pub collector_is_out: bool,
+}
+
+impl UsableItems<'_> {
+    pub fn can_use(&self, kind: ItemKind) -> bool {
+        self.hold.count(kind) > 0 || self.is_out(kind)
+    }
+
+    fn is_out(&self, kind: ItemKind) -> bool {
+        kind == ItemKind::CollectorDrone && self.collector_is_out
+    }
+
+    /// How many the hold has, or that the next use calls back the one that is out.
+    pub fn count_label(&self, kind: ItemKind) -> String {
+        match self.is_out(kind) {
+            true => "OUT".to_string(),
+            false => self.hold.count(kind).to_string(),
+        }
+    }
+}
+
+/// The collector drones ships have out.
+#[derive(SystemParam)]
+pub struct LaunchedCollectors<'w, 's> {
+    tugs: Query<'w, 's, &'static Tug>,
+}
+
+impl LaunchedCollectors<'_, '_> {
+    pub fn is_out(&self, ship: Entity) -> bool {
+        self.tugs.iter().any(|tug| tug.is_collector_of(ship))
+    }
+
+    pub fn usable<'a>(&self, ship: Entity, hold: &'a Hold) -> UsableItems<'a> {
+        UsableItems {
+            hold,
+            collector_is_out: self.is_out(ship),
+        }
+    }
+}
 
 /// The item menu of a controller.
 #[derive(Component, Debug, Default, Clone, Copy, PartialEq)]
@@ -75,7 +122,7 @@ impl ItemMenu {
         &mut self,
         controls: MenuControls,
         now_secs: f32,
-        hold: &Hold,
+        items: UsableItems,
         ready: &mut ReadyItem,
     ) -> Option<ItemKind> {
         match (*self, controls.item_button) {
@@ -98,7 +145,7 @@ impl ItemMenu {
             (ItemMenu::Pressed { since_secs }, true) => {
                 if now_secs - since_secs >= MENU_HOLD_SECS {
                     *self = ItemMenu::Open {
-                        highlighted: ready_item(*ready, hold),
+                        highlighted: ready_item(*ready, items),
                         use_held: controls.use_button,
                     };
                 }
@@ -107,7 +154,7 @@ impl ItemMenu {
             // A tap.
             (ItemMenu::Pressed { .. }, false) => {
                 *self = ItemMenu::Closed;
-                ready_item(*ready, hold)
+                ready_item(*ready, items)
             }
             (
                 ItemMenu::Open {
@@ -118,7 +165,7 @@ impl ItemMenu {
             ) => {
                 let highlighted = controls
                     .pointer
-                    .and_then(|pointer| pointed_item(pointer, hold))
+                    .and_then(|pointer| pointed_item(pointer, items))
                     .or(highlighted);
                 *self = ItemMenu::Open {
                     highlighted,
@@ -137,17 +184,19 @@ impl ItemMenu {
     }
 }
 
-/// The item a tap uses: the chosen one while the hold has it; when it has run out, another
+/// The item a tap uses: the chosen one while the hold has it, or the ship has it out and a
+/// use calls it back; when it has run out, another
 /// of its family (a drone probe for the last basic probe); failing that, the first kind the
 /// hold has. A warp beacon ends the run, so it is only ever ready once chosen.
-pub fn ready_item(chosen: ReadyItem, hold: &Hold) -> Option<ItemKind> {
-    let carried = |kind: &ItemKind| hold.count(*kind) > 0;
+pub fn ready_item(chosen: ReadyItem, items: UsableItems) -> Option<ItemKind> {
+    let carried = |kind: &ItemKind| items.hold.count(*kind) > 0;
     let family = |kind: ItemKind| -> &'static [ItemKind] {
         match kind {
             ItemKind::BasicProbe | ItemKind::DroneProbe => {
                 &[ItemKind::BasicProbe, ItemKind::DroneProbe]
             }
             ItemKind::Prospector => &[ItemKind::Prospector],
+            ItemKind::CollectorDrone => &[ItemKind::CollectorDrone],
             ItemKind::ShieldCharge => &[ItemKind::ShieldCharge],
             ItemKind::RepairKit => &[ItemKind::RepairKit],
             ItemKind::Rocket | ItemKind::EmpRocket => &[ItemKind::Rocket, ItemKind::EmpRocket],
@@ -166,7 +215,7 @@ pub fn ready_item(chosen: ReadyItem, hold: &Hold) -> Option<ItemKind> {
     };
     chosen
         .0
-        .filter(carried)
+        .filter(|kind| items.can_use(*kind))
         .or_else(|| {
             chosen
                 .0
@@ -191,12 +240,12 @@ pub fn slice_direction(kind: ItemKind) -> Vec2 {
     Vec2::new(angle.sin(), angle.cos())
 }
 
-/// The carried kind whose slice is closest to `pointer`'s direction.
-fn pointed_item(pointer: Vec2, hold: &Hold) -> Option<ItemKind> {
+/// The usable kind whose slice is closest to `pointer`'s direction.
+fn pointed_item(pointer: Vec2, items: UsableItems) -> Option<ItemKind> {
     let direction = pointer.try_normalize()?;
     ItemKind::ALL
         .into_iter()
-        .filter(|kind| hold.count(*kind) > 0)
+        .filter(|kind| items.can_use(*kind))
         .max_by(|a, b| {
             slice_direction(*a)
                 .dot(direction)
@@ -293,6 +342,7 @@ fn update_menus(
     views: Query<(&PlayerView, &Camera, &GlobalTransform)>,
     controllers: Query<(&ControlledShip, &InputDevice, &ItemMenu), With<PlayerController>>,
     ships: Query<(&Hold, &GlobalTransform)>,
+    collectors: LaunchedCollectors,
     caps: ButtonCaps,
     mut overlays: Query<(&mut Node, &ViewUi, &Children), With<MenuOverlay>>,
     mut slices: Query<
@@ -330,6 +380,7 @@ fn update_menus(
             node.display = Display::None;
             continue;
         };
+        let items = collectors.usable(view.ship, hold);
         node.display = Display::Flex;
         node.left = px(screen.x);
         node.top = px(screen.y);
@@ -337,18 +388,17 @@ fn update_menus(
             if let Ok((MenuSlice(kind), mut background, mut border, slice_children)) =
                 slices.get_mut(child)
             {
-                let count = hold.count(*kind);
                 let color = item_color(*kind);
-                let (ink, fill, edge) = match (count, highlighted == Some(*kind)) {
-                    (0, _) => (colors::HUD_DISABLED_TEXT, Color::NONE, Color::NONE),
-                    (_, true) => (colors::HUD_TEXT_ON_HIGHLIGHT, color, color),
-                    (_, false) => (color, colors::HUD_BACKGROUND, color.with_alpha(0.5)),
+                let (ink, fill, edge) = match (items.can_use(*kind), highlighted == Some(*kind)) {
+                    (false, _) => (colors::HUD_DISABLED_TEXT, Color::NONE, Color::NONE),
+                    (true, true) => (colors::HUD_TEXT_ON_HIGHLIGHT, color, color),
+                    (true, false) => (color, colors::HUD_BACKGROUND, color.with_alpha(0.5)),
                 };
                 background.set_if_neq(BackgroundColor(fill));
                 border.set_if_neq(BorderColor::all(edge));
                 for &text_entity in slice_children {
                     if let Ok((mut text, mut text_color)) = texts.get_mut(text_entity) {
-                        let content = format!("{} {count}", item_name(*kind));
+                        let content = format!("{} {}", item_name(*kind), items.count_label(*kind));
                         if text.0 != content {
                             text.0 = content;
                         }
@@ -395,6 +445,14 @@ mod tests {
         hold
     }
 
+    /// With no drone out.
+    fn carried(hold: &Hold) -> UsableItems<'_> {
+        UsableItems {
+            hold,
+            collector_is_out: false,
+        }
+    }
+
     fn press(
         menu: &mut ItemMenu,
         now: f32,
@@ -405,7 +463,7 @@ mod tests {
             item_button: true,
             ..default()
         };
-        menu.step(controls, now, hold, ready)
+        menu.step(controls, now, carried(hold), ready)
     }
 
     fn release(
@@ -414,7 +472,7 @@ mod tests {
         hold: &Hold,
         ready: &mut ReadyItem,
     ) -> Option<ItemKind> {
-        menu.step(MenuControls::default(), now, hold, ready)
+        menu.step(MenuControls::default(), now, carried(hold), ready)
     }
 
     #[test]
@@ -446,7 +504,7 @@ mod tests {
             use_button: false,
             back: false,
         };
-        assert_eq!(menu.step(towards, 0.3, &hold, &mut ready), None);
+        assert_eq!(menu.step(towards, 0.3, carried(&hold), &mut ready), None);
         press(&mut menu, 0.35, &hold, &mut ready);
         assert_eq!(release(&mut menu, 0.4, &hold, &mut ready), None);
         assert_eq!(ready, ReadyItem(Some(ItemKind::RepairKit)));
@@ -467,33 +525,58 @@ mod tests {
             back: false,
         };
         assert_eq!(
-            menu.step(using, 0.0, &hold, &mut ready),
+            menu.step(using, 0.0, carried(&hold), &mut ready),
             Some(ItemKind::ShieldCharge)
         );
-        assert_eq!(menu.step(using, 0.1, &hold, &mut ready), None, "still held");
+        assert_eq!(
+            menu.step(using, 0.1, carried(&hold), &mut ready),
+            None,
+            "still held"
+        );
     }
 
     #[test]
     fn an_empty_ready_item_falls_back_to_its_family_then_to_anything() {
         let probes = hold_with(&[(ItemKind::DroneProbe, 1), (ItemKind::RepairKit, 1)]);
         assert_eq!(
-            ready_item(ReadyItem(Some(ItemKind::BasicProbe)), &probes),
+            ready_item(ReadyItem(Some(ItemKind::BasicProbe)), carried(&probes)),
             Some(ItemKind::DroneProbe)
         );
         assert_eq!(
-            ready_item(ReadyItem(Some(ItemKind::Rocket)), &probes),
+            ready_item(ReadyItem(Some(ItemKind::Rocket)), carried(&probes)),
             Some(ItemKind::RepairKit)
         );
-        assert_eq!(ready_item(ReadyItem(None), &Hold::default()), None);
+        assert_eq!(ready_item(ReadyItem(None), carried(&Hold::default())), None);
+    }
+
+    /// Chosen, it stays ready while it is out, to be called back, but it is no fallback then.
+    #[test]
+    fn a_collector_drone_that_is_out_can_be_called_back() {
+        let hold = hold_with(&[(ItemKind::Rocket, 1)]);
+        let drone = Some(ItemKind::CollectorDrone);
+        let out = UsableItems {
+            hold: &hold,
+            collector_is_out: true,
+        };
+        assert_eq!(ready_item(ReadyItem(drone), out), drone);
+        assert_eq!(ready_item(ReadyItem(None), out), Some(ItemKind::Rocket));
+        assert_eq!(out.count_label(ItemKind::CollectorDrone), "OUT");
+        assert_eq!(
+            ready_item(ReadyItem(drone), carried(&hold)),
+            Some(ItemKind::Rocket)
+        );
     }
 
     #[test]
     fn a_warp_beacon_is_ready_only_once_chosen() {
         let hold = hold_with(&[(ItemKind::WarpBeacon, 1)]);
         let beacon = Some(ItemKind::WarpBeacon);
-        assert_eq!(ready_item(ReadyItem(None), &hold), None);
-        assert_eq!(ready_item(ReadyItem(Some(ItemKind::Rocket)), &hold), None);
-        assert_eq!(ready_item(ReadyItem(beacon), &hold), beacon);
+        assert_eq!(ready_item(ReadyItem(None), carried(&hold)), None);
+        assert_eq!(
+            ready_item(ReadyItem(Some(ItemKind::Rocket)), carried(&hold)),
+            None
+        );
+        assert_eq!(ready_item(ReadyItem(beacon), carried(&hold)), beacon);
     }
 
     #[test]

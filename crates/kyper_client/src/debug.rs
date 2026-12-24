@@ -64,7 +64,8 @@
 //! the turret that way meanwhile (a world direction, `0,1` up), so the beam can catch
 //! something beside the ship (e.g. `KYPER_DROP`'s canister, at `-1,0.2`).
 //! `KYPER_ITEMS=probe,probe,rocket` fills a quickstart's local holds with those items
-//! (`shield_charge`, `repair_kit`, `probe`, `drone_probe`, `prospector`, `rocket`, `mine`, `emp_rocket`,
+//! (`shield_charge`, `repair_kit`, `probe`, `drone_probe`, `prospector`, `collector_drone`,
+//! `rocket`, `mine`, `emp_rocket`,
 //! `emp_mine`, `flare`, `smoke`, `decoy`, `mining_rig`, `compressing_rig`, `canister_depot`,
 //! `synthesizer`, `warp_beacon`), the first of them ready to use
 //! (`KYPER_HOLD=item@1-1.05`), and `KYPER_WEAPON=cannon` fits that
@@ -1018,6 +1019,7 @@ fn item_named(name: &str) -> Option<ItemKind> {
         "probe" => Some(ItemKind::BasicProbe),
         "drone_probe" => Some(ItemKind::DroneProbe),
         "prospector" => Some(ItemKind::Prospector),
+        "collector_drone" => Some(ItemKind::CollectorDrone),
         "rocket" => Some(ItemKind::Rocket),
         "mine" => Some(ItemKind::Mine),
         "emp_rocket" => Some(ItemKind::EmpRocket),
@@ -2031,6 +2033,7 @@ fn drop_items(
         (Pickup::Weapon(WeaponKind::IonCannon), Vec2::new(3.0, 4.5)),
         (Pickup::Item(ItemKind::BasicProbe), Vec2::new(-1.5, 7.5)),
         (Pickup::Item(ItemKind::DroneProbe), Vec2::new(1.5, 7.5)),
+        (Pickup::Item(ItemKind::CollectorDrone), Vec2::new(0.0, 7.5)),
         (Pickup::Item(ItemKind::Rocket), Vec2::new(0.0, 9.0)),
         (Pickup::Item(ItemKind::Mine), Vec2::new(-2.25, 10.5)),
         (Pickup::Item(ItemKind::EmpRocket), Vec2::new(-1.5, 9.0)),

@@ -12,7 +12,8 @@ use crate::substance::SubstanceKind;
 use crate::weapon::{WeaponKind, Weapons};
 
 /// What a thing is worth to a pilot (credits, about its base-station price), `None` for what
-/// it can't use: modules (it keeps no stash), and compressing rigs, which pilots don't set.
+/// it can't use: modules (it keeps no stash), and the machines and
+/// drones that pilots don't use.
 fn worth(thing: Thing) -> Option<u32> {
     match thing {
         Thing::Item(ItemKind::ShieldCharge) => Some(50),
@@ -38,7 +39,9 @@ fn worth(thing: Thing) -> Option<u32> {
         Thing::Substance(kind) => Some(kind.credits()),
         Thing::Material(kind) => Some(kind.credits()),
         Thing::Valuable(kind) => Some(kind.credits()),
-        Thing::Item(ItemKind::CompressingRig | ItemKind::Synthesizer)
+        Thing::Item(
+            ItemKind::CompressingRig | ItemKind::Synthesizer | ItemKind::CollectorDrone,
+        )
         | Thing::Module(_)
         | Thing::DamagedPart(_) => None,
     }
@@ -292,7 +295,11 @@ mod tests {
             sense.room_for(Thing::Weapon(WeaponKind::ChargeCannon)),
             Room::None
         );
-        let unused = [ItemKind::CompressingRig, ItemKind::Synthesizer];
+        let unused = [
+            ItemKind::CompressingRig,
+            ItemKind::Synthesizer,
+            ItemKind::CollectorDrone,
+        ];
         for kind in unused {
             assert_eq!(sense.room_for(Thing::Item(kind)), Room::None, "{kind:?}");
         }

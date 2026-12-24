@@ -1,5 +1,5 @@
-//! Materials (`docs/PLAN.md` §12.4): what fabricators will need, each tied to a place. Until
-//! there are any, they are only worth carrying out.
+//! Materials (`docs/PLAN.md` §12.4): what the station's fabricators are built from and make things
+//! of (`kyper_profile::source`), each tied to a place.
 //!
 //! - **Scrap** and **electronics** lie in the hatches of derelicts, beside what else is in
 //!   there ([`crate::salvage`]).

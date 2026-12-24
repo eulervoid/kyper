@@ -1,5 +1,6 @@
 //! What a player keeps between matches (`docs/PLAN.md` §11.2): their [`Profile`], with the
-//! [`Stash`] they build loadouts from at the base station and put their hauls into.
+//! [`Stash`] they build loadouts from at the base station and put their hauls into, and the
+//! [`Station`] that makes things for it.
 //!
 //! Plain data, no sim: the match only sees the [`Loadout`] a ship takes in and returns the
 //! [`Haul`] it brought out. Profiles live in local files for now ([`Profile::load`],
@@ -9,6 +10,8 @@
 //! starts ([`Stash::take`]), and the haul comes in when it ends ([`Stash::bank`]). A match
 //! left early, without results, gives the loadout back ([`Stash::put`]). What the match did to
 //! the stash's worth is its [`MatchBalance`].
+
+mod station;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -22,21 +25,25 @@ use kyper_sim::match_loop::ShipResult;
 use kyper_sim::material::MaterialKind;
 use kyper_sim::part_damage::{ConditionPercent, DamagedPart};
 pub use kyper_sim::price::{module_price, price, repair_cost, sell_price};
+use kyper_sim::rarity::Rarity;
 use kyper_sim::ship_color::ShipColor;
 use kyper_sim::ship_stats::ModuleConfig;
 use kyper_sim::valuable::Valuable;
 use kyper_sim::weapon::WeaponKind;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-/// Whether the trader has it: whole parts only, and no valuables, materials or warp beacons,
-/// which have to be found.
+pub use station::{
+    Cost, FabricatorKind, FabricatorLevel, Recipe, Source, Station, fabricator_cost, source,
+    things_with_recipe,
+};
+
+/// Whether the trader has it: of what the station can make only the common things, so credits
+/// alone don't buy the rest, and nothing that has to be found.
 pub fn is_for_sale(thing: Thing) -> bool {
-    match thing {
-        Thing::DamagedPart(_)
-        | Thing::Valuable(_)
-        | Thing::Material(_)
-        | Thing::Item(ItemKind::WarpBeacon) => false,
-        Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_) | Thing::Crystal(_) => true,
+    match source(thing) {
+        Source::Made(_) => thing.rarity() == Rarity::Common,
+        Source::Bought => true,
+        Source::FoundOnly => false,
     }
 }
 
@@ -151,6 +158,8 @@ pub struct Profile {
     /// What their ship is painted in, free parts and own ones alike.
     #[serde(default)]
     pub ship_color: ShipColor,
+    #[serde(default)]
+    pub station: Station,
 }
 
 /// What a player keeps between raids: credits, items, weapons, modules, valuables,
@@ -403,9 +412,13 @@ impl Profile {
     }
 
     /// The match that took the loadout ([`Self::take_loadout`]) is over: banks what `ship`
-    /// brought out. The loadout has its parts in the condition they came out in.
+    /// brought out, and learns the blueprints of it. The loadout has its parts in the condition
+    /// they came out in.
     pub fn settle(&mut self, ship: &ShipResult, hold: &HoldConfig, modules: &ModuleConfig) {
         self.stash.bank(&ship.haul);
+        for (thing, _) in ship.haul.extracted.entries() {
+            self.station.learn(thing);
+        }
         let parts = &ship.haul.extracted_parts;
         self.loadout.fitting.follow_extracted(parts);
         self.refit(hold, modules);
@@ -843,6 +856,8 @@ mod tests {
         let profile: Profile = ron::from_str(&text).unwrap();
         assert_eq!(profile.stash.credits(), 7);
         assert_eq!(profile.ship_color, ShipColor::Cyan, "as all ships were");
+        assert_eq!(profile.station, Station::default(), "nothing built");
+        assert!(profile.station.knows(Thing::Item(ItemKind::RepairKit)));
         assert_eq!(profile.stash.item_count(ItemKind::RepairKit), 1);
         assert_eq!(profile.stash.weapon_count(WeaponKind::ChargeCannon), 1);
         assert_eq!(profile.stash.module_count(Module::Frame), 2);
@@ -868,8 +883,8 @@ mod tests {
     fn every_kind_of_thing_is_bought_and_sold() {
         for thing in [
             Thing::Item(ItemKind::RepairKit),
-            Thing::Weapon(WeaponKind::ChargeCannon),
-            Thing::Module(Module::Engine(Engine::Vectored)),
+            Thing::Weapon(WeaponKind::MiningLaser),
+            Thing::Module(Module::Engine(Engine::Large)),
             COMMON,
             Thing::Crystal(CrystalKind::Exotic),
         ] {
@@ -1287,6 +1302,34 @@ mod tests {
         play(&mut profile, [Some(30), Some(90), Some(25)]);
         assert_eq!(profile.loadout.fitting, worn_light([30, 90, 25]));
         assert_eq!(profile.stash.count(engine), 0);
+    }
+
+    /// By what came out, damaged or whole; what was lost teaches nothing. A lost ship takes no
+    /// blueprint or fabricator with it, and the file keeps them.
+    #[test]
+    fn what_comes_out_teaches_its_blueprint_for_good() {
+        let (hold, modules) = (HoldConfig::default(), ModuleConfig::default());
+        let double = Module::Engine(Engine::Double);
+        let mut profile = Profile::default();
+        let level = FabricatorLevel::One;
+        profile.stash.credits = fabricator_cost(level).credits;
+        profile.stash.put(&fabricator_cost(level).gear());
+        assert!(profile.raise_fabricator(FabricatorKind::ShipParts, level));
+
+        profile.stash.put_things(CHARGE_CANNON, 1);
+        profile.loadout.own_weapon = Some(WeaponKind::ChargeCannon);
+        let taken = profile.take_loadout(&hold, &modules);
+        let found = counted(&[(Thing::DamagedPart(damaged(double, 40)), 1), (COMMON, 5)]);
+        profile.settle(&ship_result(&taken, found), &hold, &modules);
+        assert!(profile.station.knows(Thing::Module(double)));
+        assert!(!profile.station.knows(CHARGE_CANNON), "lost");
+
+        let station = profile.station.clone();
+        let taken = profile.take_loadout(&hold, &modules);
+        profile.settle(&ship_result(&taken, Gear::default()), &hold, &modules);
+        assert_eq!(profile.station, station);
+        let text = ron::to_string(&profile).unwrap();
+        assert_eq!(ron::from_str::<Profile>(&text).unwrap(), profile);
     }
 
     #[test]

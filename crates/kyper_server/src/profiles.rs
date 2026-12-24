@@ -3,7 +3,7 @@
 //! their [`Account`] (`iroh-<endpoint id>.ron`). A new player starts with a new profile.
 //!
 //! Each player sees only their own profile ([`OwnProfile`]) and changes it by request
-//! ([`ProfileRequest`]); the server checks every request against their stash. A match
+//! ([`ProfileRequest`]); the server checks every request against what they have. A match
 //! settles the profiles like a local game does: its start takes each player's loadout out of
 //! their stash ([`TakenLoadouts`]), its end banks each ship's haul, and a match that ends
 //! without results (the server shutting down) gives the loadouts back. A player who leaves
@@ -145,7 +145,8 @@ fn send_profiles_to_new_players(
     }
 }
 
-/// Players change their loadout or buy, within what their stash holds; they get the profile
+/// Players change their loadout, trade or have their station make things, within what their
+/// profile allows; they get the profile
 /// back either way, so they always see what the server keeps.
 fn receive_profile_requests(
     mut clients: Query<(Entity, &Account, &mut MessageReceiver<ProfileRequest>), With<ClientOf>>,
@@ -295,7 +296,8 @@ mod tests {
     use bevy::time::TimeUpdateStrategy;
     use kyper_net::iroh::{EndpointId, RemoteEndpointId, SecretKey};
     use kyper_net::protocol::{Readiness, ServerMatch, ServerRoster, ServerSettings};
-    use kyper_sim::fitting::Engine;
+    use kyper_profile::{FabricatorKind, FabricatorLevel};
+    use kyper_sim::fitting::{Core, Engine};
     use kyper_sim::match_loop::{ShipFate, ShipResult};
 
     use super::*;
@@ -421,7 +423,7 @@ mod tests {
         let picked = Loadout {
             fitting: LoadoutFitting::new(OwnParts {
                 stern_engine: Some(OwnPart {
-                    kind: Engine::Double,
+                    kind: Engine::Large,
                     condition: ConditionPercent::WHOLE,
                 }),
                 ..default()
@@ -436,7 +438,7 @@ mod tests {
         );
         assert_eq!(profile.loadout, Loadout::default(), "not stashed");
 
-        let engine = Thing::Module(Module::Engine(Engine::Double));
+        let engine = Thing::Module(Module::Engine(Engine::Large));
         ProfileRequest::Buy(engine).apply(&mut profile, &config.0, &config.1);
         ProfileRequest::SetLoadout(Box::new(picked.clone())).apply(
             &mut profile,
@@ -450,7 +452,7 @@ mod tests {
         );
         assert_eq!(
             profile.loadout.gear().modules,
-            [Module::Engine(Engine::Double)]
+            [Module::Engine(Engine::Large)]
         );
     }
 
@@ -485,6 +487,71 @@ mod tests {
         assert_eq!(profile.stash.count(Thing::DamagedPart(part)), 0);
         let cost = kyper_profile::repair_cost(part);
         assert_eq!(profile.stash.credits(), credits - cost);
+    }
+
+    /// Building, decoding and making, each only with what it takes, however often it is asked for.
+    #[test]
+    fn a_joiners_station_works_by_request() {
+        let config = (HoldConfig::default(), ModuleConfig::default());
+        let request = |profile: &mut Profile, request: ProfileRequest| {
+            request.apply(profile, &config.0, &config.1);
+        };
+        let core = Thing::Module(Module::Core(Core::Fusion));
+        let data_core = Thing::Valuable(Valuable::DataCore(Rarity::Legendary));
+        let kind = FabricatorKind::ShipParts;
+        let raise = |level| ProfileRequest::RaiseFabricator { kind, level };
+        let decode = ProfileRequest::DecodeDataCore(Rarity::Legendary);
+
+        let mut profile = Profile::default();
+        for unpaid in [
+            raise(FabricatorLevel::One),
+            decode.clone(),
+            ProfileRequest::Make(core),
+            ProfileRequest::Make(Thing::Module(Module::Frame)),
+            ProfileRequest::Buy(core),
+        ] {
+            request(&mut profile, unpaid);
+        }
+        assert_eq!(profile, Profile::default());
+
+        earn(&mut profile, 100_000);
+        let mut goods = Gear::default();
+        for kind in MaterialKind::BY_WORTH {
+            goods.add(Thing::Material(kind), 1000);
+        }
+        for kind in CrystalKind::BY_WORTH {
+            goods.add(Thing::Crystal(kind), 1000);
+        }
+        goods.add(data_core, 2);
+        profile.stash.put(&goods);
+
+        request(&mut profile, raise(FabricatorLevel::Three));
+        assert_eq!(profile.station.fabricator(kind), None, "not at once");
+        for level in FabricatorLevel::ALL {
+            // The second one asks for a level it already has.
+            request(&mut profile, raise(level));
+            let raised = profile.clone();
+            request(&mut profile, raise(level));
+            assert_eq!(profile, raised);
+        }
+        request(&mut profile, ProfileRequest::Make(core));
+        assert_eq!(profile.stash.count(core), 0, "no blueprint");
+        request(&mut profile, decode.clone());
+        request(&mut profile, decode);
+        assert_eq!(profile.stash.count(data_core), 1, "nothing left to learn");
+        let credits = profile.stash.credits();
+        request(&mut profile, ProfileRequest::Make(core));
+        assert_eq!(profile.stash.count(core), 1);
+        assert!(profile.stash.credits() < credits);
+        request(
+            &mut profile,
+            ProfileRequest::Make(Thing::Item(ItemKind::RepairKit)),
+        );
+        assert_eq!(
+            profile.stash.item_count(ItemKind::RepairKit),
+            0,
+            "no fabricator for equipment"
+        );
     }
 
     /// Without credits: the free ship and its cannon, but no cannon to carry or sell.
@@ -532,6 +599,7 @@ mod tests {
                 haul: Haul {
                     extracted: Gear {
                         crystals: Crystals::of(CrystalKind::Common, 7),
+                        weapons: vec![WeaponKind::GrenadeLauncher],
                         ..repair_kits(2)
                     },
                     extracted_parts: Vec::new(),
@@ -553,6 +621,17 @@ mod tests {
                 .stash
                 .item_count(ItemKind::RepairKit),
             0
+        );
+
+        let launcher = Thing::Weapon(WeaponKind::GrenadeLauncher);
+        assert!(profiles.profile(player(1)).station.knows(launcher));
+        assert!(!profiles.profile(player(2)).station.knows(launcher));
+        assert!(
+            Profiles::new(&dir)
+                .profile(player(1))
+                .station
+                .knows(launcher),
+            "saved"
         );
 
         settle(&taken, None, configs, &mut profiles);

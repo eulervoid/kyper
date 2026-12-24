@@ -524,6 +524,7 @@ mod tests {
 
     const KIT: Thing = Thing::Item(ItemKind::RepairKit);
     const LAUNCHER: Thing = Thing::Weapon(WeaponKind::GrenadeLauncher);
+    const LASER: Thing = Thing::Weapon(WeaponKind::MiningLaser);
     const ENGINE: Thing = Thing::Module(Module::Engine(Engine::Large));
     const COMMON: Thing = Thing::Crystal(CrystalKind::Common);
 
@@ -563,7 +564,7 @@ mod tests {
 
     #[test]
     fn every_kind_of_thing_trades_the_same_way() {
-        for thing in [KIT, LAUNCHER, ENGINE, COMMON] {
+        for thing in [KIT, LASER, ENGINE, COMMON] {
             let mut profile = profile_with(price(thing), &[]);
             assert!(!make(TradeKind::Sell, thing, &mut profile), "none there");
             assert!(make(TradeKind::Buy, thing, &mut profile));
@@ -656,7 +657,7 @@ mod tests {
         );
         assert_eq!(hints(TradeKind::Sell, KIT), [], "sold out");
         assert_eq!(hints(TradeKind::Buy, KIT), [KeyHint::Confirm("BUY")]);
-        assert_eq!(hints(TradeKind::Buy, LAUNCHER), [], "too expensive");
+        assert_eq!(hints(TradeKind::Buy, LASER), [], "too expensive");
     }
 
     #[test]

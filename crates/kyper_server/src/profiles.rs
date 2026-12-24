@@ -376,7 +376,7 @@ mod tests {
             carried: repair_kits(3),
             ..default()
         };
-        ProfileRequest::SetLoadout(greedy).apply(&mut profile, &config.0, &config.1);
+        ProfileRequest::SetLoadout(Box::new(greedy)).apply(&mut profile, &config.0, &config.1);
         assert!(profile.loadout.has_free_cannon(), "not stashed");
         assert_eq!(profile.loadout.carried.count(ItemKind::RepairKit), 1);
 
@@ -429,12 +429,20 @@ mod tests {
             .unwrap(),
             ..default()
         };
-        ProfileRequest::SetLoadout(picked.clone()).apply(&mut profile, &config.0, &config.1);
+        ProfileRequest::SetLoadout(Box::new(picked.clone())).apply(
+            &mut profile,
+            &config.0,
+            &config.1,
+        );
         assert_eq!(profile.loadout, Loadout::default(), "not stashed");
 
         let engine = Thing::Module(Module::Engine(Engine::Double));
         ProfileRequest::Buy(engine).apply(&mut profile, &config.0, &config.1);
-        ProfileRequest::SetLoadout(picked.clone()).apply(&mut profile, &config.0, &config.1);
+        ProfileRequest::SetLoadout(Box::new(picked.clone())).apply(
+            &mut profile,
+            &config.0,
+            &config.1,
+        );
         assert_eq!(profile.loadout, picked);
         assert_eq!(
             profile.stash.credits(),
@@ -486,7 +494,7 @@ mod tests {
         let mut profile = Profile::default();
         let mut with_spare = Loadout::default();
         with_spare.carried.weapons.push(WeaponKind::Cannon);
-        ProfileRequest::SetLoadout(with_spare).apply(&mut profile, &config.0, &config.1);
+        ProfileRequest::SetLoadout(Box::new(with_spare)).apply(&mut profile, &config.0, &config.1);
         ProfileRequest::Sell {
             thing: Thing::Weapon(WeaponKind::Cannon),
             count: 1,

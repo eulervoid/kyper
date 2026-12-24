@@ -886,7 +886,7 @@ fn buy_once_joined(
         loadout.carried.items.push(kind);
     }
     // The server takes requests in order: this one sees the items bought.
-    sender.send::<LobbyChannel>(ProfileRequest::SetLoadout(loadout));
+    sender.send::<LobbyChannel>(ProfileRequest::SetLoadout(Box::new(loadout)));
 }
 
 fn quickstart(

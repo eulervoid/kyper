@@ -97,7 +97,7 @@ pub struct SetReadiness(pub Readiness);
 pub enum ProfileRequest {
     /// Pick the loadout for the next match; the server fits it to the stash and the item
     /// capacities (`Stash::fit`).
-    SetLoadout(Loadout),
+    SetLoadout(Box<Loadout>),
     /// Buy one thing for its price (`kyper_profile::price`), if it is for
     /// sale and the credits are enough.
     Buy(Thing),

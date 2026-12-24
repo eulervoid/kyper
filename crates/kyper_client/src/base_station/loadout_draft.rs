@@ -54,7 +54,7 @@ impl LoadoutDrafts {
         self.0.insert(player, draft);
         // Even if the profile has it already: once joined, an earlier request may be on its way.
         if let Ok(loadout) = loadout {
-            profiles.change(player, [ProfileRequest::SetLoadout(loadout)]);
+            profiles.change(player, [ProfileRequest::SetLoadout(Box::new(loadout))]);
         }
     }
 
@@ -74,7 +74,9 @@ impl LoadoutDrafts {
             return;
         }
         let loadout = repaired.loadout(&profiles.hold_config, &profiles.modules);
-        let set_loadout = loadout.ok().map(ProfileRequest::SetLoadout);
+        let set_loadout = loadout
+            .ok()
+            .map(|loadout| ProfileRequest::SetLoadout(Box::new(loadout)));
         // As it is, not only what the stash holds by now: once joined, the server has yet to
         // repair them.
         self.0.insert(player, repaired);

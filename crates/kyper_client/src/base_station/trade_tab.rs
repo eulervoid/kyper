@@ -122,7 +122,7 @@ fn sell_requests(
         carried: draft.carried.clone(),
         ..default()
     };
-    vec![ProfileRequest::SetLoadout(free_ship), sell]
+    vec![ProfileRequest::SetLoadout(Box::new(free_ship)), sell]
 }
 
 /// Sells all the shown player's stash can spare of a thing: what the ALL button and X or West

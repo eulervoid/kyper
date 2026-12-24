@@ -28,7 +28,8 @@
 //! there one after the other, or on the results or the in-match menu, to check in a screenshot
 //! run where the focus goes (`up`, `down`, `left`, `right`, `enter`, `escape` or a letter; `wait`
 //! waits a second). `KYPER_PROFILE_DIR=<dir>` keeps the profiles
-//! and the identity key there instead of the user's data directory.
+//! and the identity key there instead of the user's data directory. `KYPER_STATION_TURN=<degrees>`
+//! holds the station beside the panel still, turned that far.
 //!
 //! `KYPER_SHIP=light|medium|heavy` sets the stock fitting of a local quickstart match's
 //! players (the base station fits the others), `KYPER_BOW=basic|ram` its bow,

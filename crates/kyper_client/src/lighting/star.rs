@@ -95,14 +95,19 @@ fn follow_star(
 #[require(NotShadowCaster)]
 pub struct ShadowlessLamp;
 
-/// Only solid bodies (asteroids, derelicts: what has a sim [`ShadowCaster`]) cast star
-/// shadows, as in the sim: ships, pickups, projectiles, effects, the grid and the dust don't.
+/// A solid body that only the client knows, outside of any match: the base station. It casts
+/// star shadows like those of the sim.
+#[derive(Component)]
+pub struct SolidScenery;
+
+/// Only solid bodies (asteroids, derelicts: what has a sim [`ShadowCaster`], and
+/// [`SolidScenery`]) cast star shadows, as in the sim: ships, pickups, projectiles, effects, the grid and the dust don't.
 /// A mesh belongs to a body if it or an ancestor is one. Runs after the frame's spawns, so a
 /// new mesh already has its parent; a body's caster may come later than its meshes.
 fn cast_only_from_solid_bodies(
     new_meshes: Query<Entity, Added<Mesh3d>>,
     new_bodies: Query<Entity, Added<ShadowCaster>>,
-    casters: Query<(), With<ShadowCaster>>,
+    casters: Query<(), Or<(With<ShadowCaster>, With<SolidScenery>)>>,
     parents: Query<&ChildOf>,
     children: Query<&Children>,
     lamps: Query<(), With<ShadowlessLamp>>,

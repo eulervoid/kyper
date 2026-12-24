@@ -274,6 +274,10 @@ struct KeyHintLine;
 #[derive(Component, Debug, Clone, Copy)]
 struct RowThing(Thing);
 
+/// Marks a [`RowThing`] that is the free ship's: not in the stash, never lost or sold.
+#[derive(Component)]
+struct FreePart;
+
 /// The details of something focused that is not a thing.
 #[derive(Component, Debug, Clone, Copy)]
 struct Description {
@@ -1108,15 +1112,17 @@ fn show_details(
         Res<RigConfig>,
     ),
     tab: Res<Tab>,
-    (things, descriptions): (Query<&RowThing>, Query<&Description>),
+    (things, descriptions): (Query<(&RowThing, Has<FreePart>)>, Query<&Description>),
     (preferences, rules): (Query<&Preference>, Query<&MatchRule>),
     mut details_icons: Query<(&mut IconNode, &mut ImageNode, &mut Node), With<DetailsIcon>>,
     mut lines: Query<(&DetailsText, &mut PromptText)>,
 ) {
     let focused = focus.get();
-    let thing = focused
+    let (thing, is_free) = focused
         .and_then(|focused| things.get(focused).ok())
-        .map(|RowThing(thing)| *thing);
+        .map_or((None, false), |(RowThing(thing), is_free)| {
+            (Some(*thing), is_free)
+        });
     for (mut icon, mut image, mut node) in &mut details_icons {
         let display = match thing {
             Some(thing) => {
@@ -1159,9 +1165,15 @@ fn show_details(
                 prompt![description.map_or("", |description| description.name)]
             }
             (None, DetailsText::Usage | DetailsText::Facts) => PromptText::default(),
+            (Some(thing), DetailsText::Name) if is_free => {
+                prompt![format!("FREE {}", ui::thing_name(thing))]
+            }
             (Some(thing), DetailsText::Name) => prompt![ui::thing_name(thing)],
             (Some(thing), DetailsText::Description) => prompt![catalog::description(thing, &rockets, &mines)],
             (Some(thing), DetailsText::Usage) => catalog::usage(thing, &buttons, &profiles.modules, &impact, &rigs),
+            (Some(_), DetailsText::Facts) if is_free => {
+                prompt!["COMES WITH EVERY SHIP: NEVER LOST, AND NOT FOR SALE"]
+            }
             (Some(Thing::DamagedPart(part)), DetailsText::Facts) => {
                 let (cost, sell) = (repair_cost(part), sell_price(Thing::DamagedPart(part)));
                 let short = match cost > credits {

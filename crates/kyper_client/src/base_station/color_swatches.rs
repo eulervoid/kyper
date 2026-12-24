@@ -1,6 +1,6 @@
 //! The colours a ship comes in, a swatch each under its drawing on the LOADOUT tab
-//! (`docs/PLAN.md` §11.8). Confirming on one or clicking it paints the shown player's ship, the
-//! free one and their own alike: their profile keeps it (`ProfileRequest::SetShipColor`).
+//! (`docs/PLAN.md` §11.8). Confirming on one or clicking it paints the shown player's ship,
+//! free parts and own ones alike: their profile keeps it (`ProfileRequest::SetShipColor`).
 
 use bevy::{
     input_focus::InputFocus, picking::hover::Hovered, prelude::*, ui::InteractionDisabled,
@@ -41,7 +41,7 @@ fn color_swatch(color: ShipColor) -> impl Bundle {
         ColorSwatch(color),
         Description {
             name: livery::name(color),
-            text: "PAINTS YOUR SHIP, THE FREE ONE TOO. NO COLOUR IS EASIER OR HARDER TO SEE.",
+            text: "PAINTS YOUR SHIP, ITS FREE PARTS TOO. NO COLOUR IS EASIER OR HARDER TO SEE.",
         },
         ui::MenuItem,
         ui::OwnHighlight,

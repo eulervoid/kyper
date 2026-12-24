@@ -48,6 +48,7 @@ pub mod inventory;
 pub mod item;
 pub mod light;
 pub mod loadout;
+mod loadout_fitting;
 pub mod match_loop;
 pub mod megastructure;
 pub mod mine;
@@ -120,7 +121,9 @@ pub mod prelude {
         ConeLamp, Contact, ContactKind, Exposure, Glimpse, Lamp, LightConfig, LightSource,
         Observable, Sight, Track,
     };
-    pub use crate::loadout::{Gear, Haul, Loadout, LoadoutFitting, TakenIn};
+    pub use crate::loadout::{
+        Gear, Haul, LastSegment, Loadout, LoadoutFitting, OwnPart, OwnParts, OwnSegment, TakenIn,
+    };
     pub use crate::match_loop::{
         DeathRule, MAX_SHIPS, MatchResults, MatchSettings, MatchState, PLAYER_SPAWNS, PlaceWorld,
         RunningMatch, ShipFate, ShipResult, player_name,

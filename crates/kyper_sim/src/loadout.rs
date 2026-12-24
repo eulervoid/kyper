@@ -4,15 +4,14 @@
 //! and what it brought out ([`Haul`]).
 //!
 //! There are no stock items, only the [free loadout](Loadout::default): the free ship, which
-//! comes with a cannon fitted. That one cannon belongs to the ship: it is never stashed,
-//! dropped, banked or lost ([`Loadout::has_free_cannon`]). Every other weapon, cannons
-//! included, is gear out of the stash. The free ship can fit one of those instead.
+//! comes with a cannon fitted. A player's own modules and weapon take the place of single parts
+//! of it ([`LoadoutFitting`], [`Loadout::own_weapon`]) and are gear out of the stash. The free
+//! ship's parts and its one cannon are never stashed, dropped, banked or lost; every other
+//! cannon is gear like the rest.
 //!
 //! A ship's loadout is at risk for one run. Extracting brings it out (with whatever else
 //! the ship carries) into the haul; being destroyed or stranded loses it. A ship that
 //! comes back in a respawn match flies the free loadout: only extracted hauls go home.
-//! A ship flies the free fitting or one built from the player's own modules
-//! ([`LoadoutFitting`]); own modules are gear like the rest (§11.2).
 
 use std::iter::repeat_n;
 
@@ -20,159 +19,57 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::crystal::Crystals;
-use crate::fitting::{Fitting, Module, Spine};
+use crate::fitting::{Fitting, Module};
 use crate::health::Destroyed;
 use crate::hold::{Hold, Thing};
 use crate::item::ItemKind;
+pub use crate::loadout_fitting::{LastSegment, LoadoutFitting, OwnPart, OwnParts, OwnSegment};
 use crate::match_loop::MatchSettings;
 use crate::part_damage::{ConditionPercent, DamagedPart, FittedConditions, PartConditions};
 use crate::ship::Ship;
-use crate::ship_stats::{ModuleConfig, ShipStats};
 use crate::weapon::{WeaponKind, Weapons};
 use crate::{SimSet, is_authoritative};
 
 /// What a ship takes into its run: its fitting, its fitted weapon and what its hold
 /// carries in. On a ship, the loadout of its current run, which it loses unless it
-/// extracts.
-#[derive(Component, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// extracts. The default is the free loadout: the free ship with an empty hold.
+#[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 pub struct Loadout {
     /// What the ship is built from. A ship flies the [`Fitting`] component, which comes
     /// from here.
     #[serde(default)]
     pub fitting: LoadoutFitting,
-    /// The fitted weapon: gear out of the stash, unless it is the free ship's cannon
-    /// ([`Self::has_free_cannon`]).
-    pub weapon: WeaponKind,
+    /// The fitted weapon if it is out of the stash; without one the ship has the free ship's
+    /// cannon ([`Self::weapon`]).
+    #[serde(default)]
+    pub own_weapon: Option<WeaponKind>,
     /// What the hold carries in, within its capacity by weight.
     #[serde(default)]
     pub carried: Gear,
-}
-
-/// Which fitting a loadout flies.
-#[derive(Reflect, Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum LoadoutFitting {
-    /// The free fitting ([`Fitting::default`]), which every player can fly and nobody
-    /// loses.
-    #[default]
-    Free,
-    /// Built from the player's own modules, which are at risk like the rest of the
-    /// loadout, in the condition they are in. Profiles from before damage lasted load with
-    /// whole ones.
-    Owned(Fitting, #[serde(default)] FittedConditions),
-}
-
-impl LoadoutFitting {
-    /// `fitting` of the player's own modules, all of them whole.
-    pub fn whole(fitting: Fitting) -> Self {
-        LoadoutFitting::Owned(fitting, FittedConditions::default())
-    }
-
-    /// What the ship is built from.
-    pub fn fitting(&self) -> Fitting {
-        match self {
-            LoadoutFitting::Free => Fitting::default(),
-            LoadoutFitting::Owned(fitting, _) => fitting.clone(),
-        }
-    }
-
-    /// The condition its parts start a match in: the free fitting's are always whole.
-    pub fn conditions(&self) -> FittedConditions {
-        match self {
-            LoadoutFitting::Free => FittedConditions::default(),
-            LoadoutFitting::Owned(_, conditions) => conditions.clone(),
-        }
-    }
-
-    /// The modules it takes out of the stash: none for the free fitting.
-    pub fn gear(&self) -> Gear {
-        match self {
-            LoadoutFitting::Free => Gear::default(),
-            LoadoutFitting::Owned(fitting, conditions) => {
-                own_modules(fitting.spine(), |part| Some(conditions.get(part)))
-            }
-        }
-    }
-
-    /// What is left of [`Self::gear`] on a ship whose parts are in these `conditions`: broken
-    /// ones are gone.
-    pub(crate) fn gear_left(&self, conditions: &PartConditions) -> Gear {
-        match self {
-            LoadoutFitting::Free => Gear::default(),
-            LoadoutFitting::Owned(fitting, _) => own_modules(fitting.spine(), |part| {
-                let condition = conditions.get(part);
-                condition.map_or(Some(ConditionPercent::WHOLE), ConditionPercent::of)
-            }),
-        }
-    }
-
-    /// What its hold takes at the start of a match: a damaged cargo pod has less room.
-    pub fn hold_capacity_grams(&self, config: &ModuleConfig) -> u32 {
-        let stats = ShipStats::new(&self.fitting(), config);
-        let conditions = PartConditions::of_fitted(&stats, &self.conditions());
-        stats.output(&conditions, config).hold_capacity_grams
-    }
-}
-
-/// The modules of `spine`, bow to stern, the parts that can break (by their place in
-/// [`Spine::breakable_modules`]) in the condition `condition_of` tells, or left out if it is
-/// `None`.
-fn own_modules(spine: &Spine, condition_of: impl Fn(usize) -> Option<ConditionPercent>) -> Gear {
-    let breakable = spine.breakable_modules();
-    let is_jets = |module: &Module| matches!(module, Module::Jets(_));
-    let mut next_jets = breakable.iter().filter(|module| !is_jets(module)).count();
-    let mut next = 0;
-    let mut gear = Gear::default();
-    for module in spine.modules() {
-        let condition = if module.can_break() {
-            let counter = match is_jets(&module) {
-                true => &mut next_jets,
-                false => &mut next,
-            };
-            *counter += 1;
-            condition_of(*counter - 1)
-        } else {
-            Some(ConditionPercent::WHOLE)
-        };
-        if let Some(condition) = condition {
-            gear.push(Thing::of_module(module, condition));
-        }
-    }
-    gear
-}
-
-/// The free loadout: the free fitting with its [`Loadout::FREE_WEAPON`] and an empty hold.
-impl Default for Loadout {
-    fn default() -> Self {
-        Self {
-            fitting: LoadoutFitting::Free,
-            weapon: Self::FREE_WEAPON,
-            carried: Gear::default(),
-        }
-    }
 }
 
 impl Loadout {
     /// The weapon the free ship comes with.
     pub const FREE_WEAPON: WeaponKind = WeaponKind::Cannon;
 
-    /// Whether the fitted weapon is the one the free ship comes with. A ship of own modules
-    /// has no free weapon: its cannon is gear like any other.
-    pub fn has_free_cannon(&self) -> bool {
-        match self.fitting {
-            LoadoutFitting::Free => self.weapon == Self::FREE_WEAPON,
-            LoadoutFitting::Owned(..) => false,
-        }
+    /// The fitted weapon.
+    pub fn weapon(&self) -> WeaponKind {
+        self.own_weapon.unwrap_or(Self::FREE_WEAPON)
     }
 
-    /// What of it comes out of the stash, and is lost with it: everything but the free ship
-    /// and its cannon.
+    /// Whether the ship has the cannon the free ship comes with.
+    pub fn has_free_cannon(&self) -> bool {
+        self.own_weapon.is_none()
+    }
+
+    /// What of it comes out of the stash, and is lost with it: everything but the free
+    /// ship's parts and its cannon.
     pub fn gear(&self) -> Gear {
         let mut gear = Gear {
-            weapons: vec![self.weapon],
+            weapons: self.own_weapon.into_iter().collect(),
             ..self.fitting.gear()
         };
-        self.leave_out_free_cannon(&mut gear);
         gear.append(self.carried.clone());
         gear
     }
@@ -339,13 +236,14 @@ pub struct Haul {
     /// everything else in its hold and its own modules, without the free ship's cannon. Damaged
     /// parts come out damaged, and broken ones not at all.
     pub extracted: Gear,
-    /// What became of each part that can break of the own ship that left on a transport, in the
-    /// order of [`Spine::breakable_modules`], so its loadout can follow; empty if none did.
+    /// What became of each own part that can break of the ship that left on a transport, in the
+    /// order of [`Spine::breakable_modules`](crate::fitting::Spine::breakable_modules), so its
+    /// loadout can follow; empty if there was none.
     #[serde(default)]
     pub extracted_parts: Vec<ExtractedPart>,
 }
 
-/// An engine, a pair of jets or a cargo pod of an own ship that left on a transport.
+/// An own engine, pair of jets or cargo pod of a ship that left on a transport.
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ExtractedPart {
     pub module: Module,
@@ -366,18 +264,10 @@ impl Haul {
         loadout: &mut Loadout,
         conditions: &PartConditions,
     ) {
-        match &loadout.fitting {
-            LoadoutFitting::Free => {}
-            LoadoutFitting::Owned(fitting, _) => {
-                let modules = fitting.spine().breakable_modules();
-                let parts = modules.into_iter().zip(conditions.iter());
-                self.extracted_parts = parts
-                    .map(|(module, condition)| ExtractedPart {
-                        module,
-                        condition: ConditionPercent::of(condition),
-                    })
-                    .collect();
-            }
+        // A later run of a respawn match has none, and leaves the first one's.
+        let parts = loadout.fitting.extracted_parts(conditions);
+        if !parts.is_empty() {
+            self.extracted_parts = parts;
         }
         self.extracted.append(Gear {
             crystals: load,
@@ -431,15 +321,15 @@ fn outfit_ships(
     for (ship, name, fitting, mut loadout, mut taken_in, mut hold, mut weapons) in &mut ships {
         let Some(listed) = settings.loadouts.get(name.as_str()) else {
             if *fitting != Fitting::default() {
-                loadout.fitting = LoadoutFitting::whole(fitting.clone());
-                loadout.weapon = weapons.fitted();
+                loadout.fitting = LoadoutFitting::whole(fitting);
+                loadout.own_weapon = Some(weapons.fitted());
             }
             taken_in.0 = loadout.gear();
             continue;
         };
         // Fitted to the hold of its fitting before the match (`Stash::fit`).
         hold.put_gear(&listed.carried);
-        weapons.fit(listed.weapon);
+        weapons.fit(listed.weapon());
         // Built anew even from the same fitting, for the condition its parts are in
         // (`ship::build_ship`).
         let listed_fitting = listed.fitting.fitting();

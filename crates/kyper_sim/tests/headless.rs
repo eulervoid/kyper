@@ -12781,8 +12781,8 @@ fn client_leaves_despawns_to_the_server() {
 /// The light stock fitting of own modules, a grenade launcher and a shield charge.
 fn test_loadout() -> Loadout {
     Loadout {
-        fitting: LoadoutFitting::whole(StockFitting::Light.fitting()),
-        weapon: WeaponKind::GrenadeLauncher,
+        fitting: LoadoutFitting::whole(&StockFitting::Light.fitting()),
+        own_weapon: Some(WeaponKind::GrenadeLauncher),
         carried: Gear {
             items: vec![ItemKind::ShieldCharge],
             ..default()
@@ -12790,12 +12790,42 @@ fn test_loadout() -> Loadout {
     }
 }
 
+/// A ram bow, a frame with one engine and strong stern jets of the player's own; the rest is the
+/// free ship's, its cannon too.
+fn mixed_loadout() -> Loadout {
+    let whole = ConditionPercent::WHOLE;
+    Loadout {
+        fitting: LoadoutFitting::new(OwnParts {
+            bow: Some(Bow::Ram),
+            fore: vec![OwnSegment::Frame {
+                left: Some(OwnPart {
+                    kind: Engine::Small,
+                    condition: whole,
+                }),
+                right: None,
+            }],
+            stern_jets: Some(OwnPart {
+                kind: Jets::Strong,
+                condition: whole,
+            }),
+            ..default()
+        })
+        .unwrap(),
+        ..default()
+    }
+}
+
 /// A ship named `P1`, which takes in [`test_loadout`].
 fn spawn_outfitted_ship(app: &mut App, position: Vec2) -> Entity {
+    spawn_ship_with(app, position, test_loadout())
+}
+
+/// A ship named `P1`, which takes in `loadout`.
+fn spawn_ship_with(app: &mut App, position: Vec2, loadout: Loadout) -> Entity {
     app.world_mut()
         .resource_mut::<MatchSettings>()
         .loadouts
-        .insert("P1".into(), test_loadout());
+        .insert("P1".into(), loadout);
     let ship = spawn_test_ship(app, position);
     app.world_mut().entity_mut(ship).insert(Name::new("P1"));
     app.update();
@@ -12953,6 +12983,100 @@ fn a_destroyed_ship_loses_its_loadout() {
     );
 }
 
+/// The modules in `gear`, sorted.
+fn sorted_modules(gear: &Gear) -> Vec<Module> {
+    let mut modules = gear.modules.clone();
+    modules.sort();
+    modules
+}
+
+/// Destroyed, abandoned, stranded or extracted: only the player's own parts are lost, dropped,
+/// salvaged or banked, whatever became of the free ones, and the next run is on the free ship.
+#[test]
+fn free_parts_leave_a_match_by_no_way() {
+    let own = sorted_modules(&mixed_loadout().gear());
+    assert_eq!(own.len(), 4);
+
+    let mut app = empty_app();
+    let ship = spawn_ship_with(&mut app, Vec2::ZERO, mixed_loadout());
+    app.update();
+    assert_eq!(
+        app.world().get::<Fitting>(ship),
+        Some(&mixed_loadout().fitting.fitting())
+    );
+    assert_eq!(sorted_modules(&taken_in(&app, ship)), own);
+    destroy_ship(&mut app, ship);
+    let mut dropped = Gear::default();
+    for pickup in pickups(&mut app) {
+        let Pickup::Module(module) = pickup else {
+            panic!("{pickup:?} dropped");
+        };
+        dropped.modules.push(module);
+    }
+    assert_eq!(sorted_modules(&dropped), own, "destroyed");
+    assert_eq!(app.world().get::<Haul>(ship), Some(&Haul::default()));
+    let respawn_ticks = app.world().resource::<ShipConfig>().respawn_ticks;
+    run_until(&mut app, respawn_ticks + 5, |app| {
+        app.world().get::<ShipInactive>(ship).is_none()
+    });
+    app.update();
+    assert!(is_free(&app, ship));
+    assert_eq!(app.world().get::<Fitting>(ship), Some(&Fitting::default()));
+    destroy_ship(&mut app, ship);
+    assert_eq!(pickups(&mut app).len(), own.len(), "nothing more");
+
+    let mut app = empty_app();
+    let ship = spawn_ship_with(&mut app, Vec2::ZERO, mixed_loadout());
+    app.update();
+    app.world_mut()
+        .trigger(kyper_sim::salvage::AbandonShip { entity: ship });
+    app.world_mut().flush();
+    let mut loot = app.world_mut().query::<&kyper_sim::salvage::DerelictLoot>();
+    let mut left = Gear::default();
+    for loot in &loot.single(app.world()).unwrap().0 {
+        let kyper_sim::salvage::Loot::Module(module) = loot else {
+            panic!("{loot:?} left aboard");
+        };
+        left.modules.push(*module);
+    }
+    assert_eq!(sorted_modules(&left), own, "abandoned");
+
+    let mut app = empty_app();
+    end_match_in_ticks(&mut app, 4);
+    spawn_ship_with(&mut app, Vec2::ZERO, mixed_loadout());
+    run_until(&mut app, 16, |app| match_state(app) == MatchState::Idle);
+    let results = app.world().resource::<MatchResults>();
+    let result = results.ships.iter().find(|ship| ship.name == "P1").unwrap();
+    assert_eq!(result.fate, ShipFate::Stranded);
+    assert_eq!(sorted_modules(&result.taken_in), own);
+    assert_eq!(result.haul, Haul::default());
+
+    let mut app = small_arena_app();
+    let ship = spawn_ship_with(&mut app, Vec2::new(4.0, -14.0), mixed_loadout());
+    app.update();
+    // The free ship's engine, pod and bow jets among them.
+    damage_parts(&mut app, ship, 0.5, |_| true);
+    let transport = spawn_test_transport(&mut app, ship, Vec2::ZERO);
+    start_docking(&mut app, ship, transport);
+    run_until(&mut app, 64 * 40, |app| {
+        app.world().get_entity(transport).is_err()
+    });
+    let haul = app.world().get::<Haul>(ship).unwrap();
+    assert_eq!(
+        sorted_modules(&haul.extracted),
+        [Module::Bow(Bow::Ram), Module::Frame]
+    );
+    let engine = Module::Engine(Engine::Small);
+    let jets = Module::Jets(Jets::Strong);
+    let mut parts = haul.extracted.damaged_parts.clone();
+    parts.sort();
+    assert_eq!(parts, [damaged_part(engine, 50), damaged_part(jets, 50)]);
+    assert!(haul.extracted.weapons.is_empty());
+    let listed = haul.extracted_parts.iter().map(|part| part.module);
+    assert_eq!(listed.collect::<Vec<_>>(), [engine, jets]);
+    assert!(is_free(&app, ship));
+}
+
 fn pickups(app: &mut App) -> Vec<Pickup> {
     let mut pickups = app.world_mut().query::<&Pickup>();
     pickups.iter(app.world()).cloned().collect()
@@ -13098,11 +13222,11 @@ fn an_ai_ship_starts_with_gear_of_its_own_and_drops_it() {
     assert_eq!(active_weapon(&app, ship), WeaponKind::ChargeCannon);
     assert_eq!(spare_weapons(&app, ship), [WeaponKind::Cannon]);
     let loadout = app.world().get::<Loadout>(ship).unwrap().clone();
-    assert_eq!(loadout.weapon, WeaponKind::ChargeCannon);
+    assert_eq!(loadout.own_weapon, Some(WeaponKind::ChargeCannon));
     let fitting = app.world().get::<Fitting>(ship).unwrap().clone();
     assert_eq!(fitting.spine().bow, Bow::Ram);
     assert_eq!(fitting.spine().segment_count(), 0, "the light shape");
-    assert_eq!(loadout.fitting, LoadoutFitting::whole(fitting.clone()));
+    assert_eq!(loadout.fitting, LoadoutFitting::whole(&fitting));
     assert_eq!(loadout.carried.items, [ItemKind::MiningRig]);
     assert_eq!(item_count(&app, ship, ItemKind::MiningRig), 1);
     assert_eq!(taken_in(&app, ship), loadout.gear());
@@ -15843,9 +15967,9 @@ fn a_ship_starts_with_the_damage_its_loadout_has() {
     let percents = [60, 100, 25].map(ConditionPercent::new);
     // The fitting ships are spawned with, too: it is built anew all the same.
     let loadout = Loadout {
-        fitting: LoadoutFitting::Owned(
-            StockFitting::Medium.fitting(),
-            FittedConditions::new(percents),
+        fitting: LoadoutFitting::all_own(
+            &StockFitting::Medium.fitting(),
+            &FittedConditions::new(percents),
         ),
         ..default()
     };

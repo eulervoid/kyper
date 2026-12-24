@@ -518,7 +518,7 @@ fn link_lists(
 #[cfg(test)]
 mod tests {
     use bevy::ui_widgets::ButtonPlugin;
-    use kyper_sim::fitting::{Bow, Engine, StockFitting};
+    use kyper_sim::fitting::{Core, Engine, Jets, StockFitting};
 
     use super::super::click::click;
     use super::super::loadout_draft::ShipSlot;
@@ -580,7 +580,7 @@ mod tests {
     #[test]
     fn the_ship_being_flown_is_not_for_sale() {
         let loadout = Loadout {
-            fitting: LoadoutFitting::whole(StockFitting::Light.fitting()),
+            fitting: LoadoutFitting::whole(&StockFitting::Light.fitting()),
             ..default()
         };
         let gear = loadout.gear();
@@ -593,24 +593,57 @@ mod tests {
         assert_eq!(profile.loadout, loadout);
     }
 
-    /// The engine is off the ship, which can't fly without one, and the profile keeps the ship
+    /// The large core is off the ship, which can't fly without it, and the profile keeps the ship
     /// that could.
     #[test]
     fn what_came_off_the_ship_sells() {
+        let core = Thing::Module(Module::Core(Core::Large));
+        let condition = ConditionPercent::WHOLE;
+        let vectored_jets = Some(OwnPart {
+            kind: Jets::Vectored,
+            condition,
+        });
+        let vectored_engine = Some(OwnPart {
+            kind: Engine::Vectored,
+            condition,
+        });
         let loadout = Loadout {
-            fitting: LoadoutFitting::whole(StockFitting::Light.fitting()),
+            fitting: LoadoutFitting::new(OwnParts {
+                bow_jets: vectored_jets,
+                core: Some(Core::Large),
+                stern_jets: vectored_jets,
+                stern_engine: vectored_engine,
+                ..default()
+            })
+            .unwrap(),
             ..default()
         };
         let things: Vec<Thing> = loadout.gear().entries().map(|(thing, _)| thing).collect();
         let mut profile = profile_with(0, &things);
         profile.loadout = loadout;
-        let (draft, _) = LoadoutDraft::of(&profile.loadout).emptied(ShipSlot::SternEngine);
-        let bow = Thing::Module(Module::Bow(Bow::Basic));
-        assert!(!make_with(&draft, TradeKind::Sell, bow, &mut profile));
-        assert!(make_with(&draft, TradeKind::Sell, ENGINE, &mut profile));
-        assert_eq!(profile.stash.credits(), sell_price(ENGINE));
+        let draft = LoadoutDraft::of(&profile.loadout);
+        let (draft, _) = draft.taken_off(ShipSlot::Core).unwrap();
+        let engine = Thing::Module(Module::Engine(Engine::Vectored));
+        assert!(!make_with(&draft, TradeKind::Sell, engine, &mut profile));
+        assert!(make_with(&draft, TradeKind::Sell, core, &mut profile));
+        assert_eq!(profile.stash.credits(), sell_price(core));
         assert_eq!(profile.loadout, Loadout::default());
-        assert_eq!(profile.stash.count(bow), 1);
+        assert_eq!(profile.stash.count(engine), 1);
+    }
+
+    /// All that is on the free ship is worth nothing.
+    #[test]
+    fn free_parts_are_not_for_sale() {
+        let mut profile = profile_with(0, &[]);
+        for module in Module::ALL {
+            assert!(!make(TradeKind::Sell, Thing::Module(module), &mut profile));
+        }
+        assert!(!make(
+            TradeKind::Sell,
+            Thing::Weapon(Loadout::FREE_WEAPON),
+            &mut profile
+        ));
+        assert_eq!(profile.stash.credits(), 0);
     }
 
     /// Each list names its own buttons, and only while they do something.

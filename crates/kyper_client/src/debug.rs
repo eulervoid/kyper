@@ -912,14 +912,12 @@ fn quickstart(
         for index in 0..MAX_LOCAL_PLAYERS {
             let mut loadout = Loadout {
                 fitting: fitting
-                    .clone()
-                    .map_or(LoadoutFitting::Free, LoadoutFitting::whole),
+                    .as_ref()
+                    .map_or(LoadoutFitting::default(), LoadoutFitting::whole),
                 ..default()
             };
             loadout.carried.items = items.clone();
-            if let Some(weapon) = weapon {
-                loadout.weapon = weapon;
-            }
+            loadout.own_weapon = weapon;
             settings.loadouts.insert(player_name(index), loadout);
         }
     }

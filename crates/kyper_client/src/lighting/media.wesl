@@ -91,6 +91,13 @@ fn media_grid_in_sight(grid: texture_2d_array<f32>, grid_sampler: sampler, view:
     return textureSampleLevel(grid, grid_sampler, point / MEDIA_GRID_SIZE, layer, 0.0).r;
 }
 
+/// The star's light in the haze where view `view` draws it over `point` of the plane, from the
+/// media grid `grid` (`haze_starlight` in `media_grid.wesl`).
+fn media_grid_haze_starlight(grid: texture_2d_array<f32>, grid_sampler: sampler, view: u32, point: vec2<f32>) -> f32 {
+    let layer = view * MEDIA_GRID_LAYERS_PER_VIEW + MEDIA_GRID_HEIGHTS;
+    return textureSampleLevel(grid, grid_sampler, point / MEDIA_GRID_SIZE, layer, 0.0).g;
+}
+
 /// The point at `height` on the ray from `camera` through `point`: there, `point` is drawn
 /// at the same spot of the screen.
 fn drawn_over(camera: vec3<f32>, point: vec3<f32>, height: f32) -> vec3<f32> {

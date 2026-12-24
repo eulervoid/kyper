@@ -16,7 +16,7 @@ use crate::dust_motes::DustMoteLooks;
 use crate::glimpse::GlimpseLooks;
 use crate::graphics::{GraphicsMode, RenderScale};
 use crate::headline::HeadlineFont;
-use crate::lighting::{FogStyle, LampLooks, OcclusionLooks, SceneLooks, StarLooks};
+use crate::lighting::{FogStyle, HazeLooks, LampLooks, OcclusionLooks, SceneLooks, StarLooks};
 
 pub(super) fn plugin(app: &mut App) {
     app.add_systems(
@@ -49,6 +49,7 @@ fn show(world: &mut World) {
             section::<HeadlineFont>(world, ui, true);
             section::<SceneLooks>(world, ui, true);
             section::<StarLooks>(world, ui, true);
+            section::<HazeLooks>(world, ui, true);
             section::<LampLooks>(world, ui, true);
             section::<FogStyle>(world, ui, true);
             section::<DustMoteLooks>(world, ui, true);

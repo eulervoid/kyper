@@ -9,15 +9,17 @@
 //!   the view draws their owners, and dimmed by the fog they cross (`fog_shade.wesl`);
 //! - a: the share of the star's light that reaches the texel: the view's own star shadow
 //!   map (bound in the pass), times the fog the star's ray crosses.
-//! - Above the height layers, one layer says whether the view's ship sees each texel (its
-//!   sight row), so particles get the fog of war.
+//! - Above the height layers, one layer for the plane: r says whether the view's ship sees
+//!   each texel (its sight row), so particles get the fog of war; g is the star's light in the
+//!   haze of open space, averaged over the heights of its slab ([`HazeLooks`]).
 //!
 //! The grid is one `Rgba16Float` 2D array, [`GRID_LAYERS_PER_VIEW`] layers per view (not 8
 //! bits: the faint end of smooth light would band). Its texels are addressed toroidally by
 //! world texel, so readers sample it by world XY alone, between the two height layers around
-//! them (`media_grid_light` in `media.wesl`). Particles read everything from it; the fog
-//! clouds and glow materials read the lamps from it, but take the star from the shadow map
-//! per pixel: at the star's 7° a layer apart shifts a shadow by about 4 m, so the grid's star
+//! them (`media_grid_light` in `media.wesl`). Particles read everything from it; the glow
+//! materials (the haze, the grid's lines) read the lamps from it and the star from
+//! the haze's average; the fog clouds read the lamps from it, but take the star from the shadow
+//! map per pixel: at the star's 7° a layer apart shifts a shadow by about 4 m, so the grid's star
 //! is only good enough for the soft particles. All of them shade with `media.wesl`.
 //!
 //! Only the part of a view's grid that the view shows is lit (`MediaFrame::lit_workgroups`): the
@@ -61,6 +63,7 @@ use bevy::{
 use kyper_sim::prelude::*;
 
 use super::fog_material::{FOG_TOP, FogLooks};
+use super::haze::{HAZE_HEIGHTS, HazeLooks};
 use super::slice_rows::{ExtractedSliceLamp, GpuSliceLamps};
 use super::{MediaSystems, SceneBuffers, slice_rows::MAX_LAMPS};
 use crate::camera::{FollowCamera, MAX_VIEWS, seen_from};
@@ -139,7 +142,8 @@ pub(super) fn plugin(app: &mut App) {
 #[extract_app(RenderApp)]
 pub struct MediaGrid {
     /// [`GRID_LAYERS_PER_VIEW`] layers per view: per height layer, rgb = the lamps' light,
-    /// a = the star's share; then r = in the view's ship's sight (0..1).
+    /// a = the star's share; then r = in the view's ship's sight (0..1), g = the star's
+    /// light in the haze ([`HazeLooks`]).
     pub light: Handle<Image>,
 }
 
@@ -181,6 +185,8 @@ pub(crate) struct MediaFrame {
     /// One per view, in the order of the cameras (and of the grid's layers).
     pub(super) views: Vec<MediaFrameView>,
     fog_clouds: GpuFogClouds,
+    /// The slab the haze takes the star's light in.
+    haze: HazeLooks,
     /// How coarsely the grid is lit (`GraphicsMode::media_block`).
     mode: GraphicsMode,
 }
@@ -189,6 +195,8 @@ pub(crate) struct MediaFrame {
 pub(super) struct MediaFrameView {
     /// The view's camera, in the main world.
     pub camera: Entity,
+    /// Where it is: the haze's slab is averaged along its rays.
+    camera_position: Vec3,
     /// World texel coordinate of the middle of the grid (and of the fog sheets' maps).
     center_texel: IVec2,
     /// The part of the world (m, along x and y) the view shows, down to [`LOWEST_READ`],
@@ -340,6 +348,7 @@ fn update_media_frame(
         With<FollowCamera>,
     >,
     clouds: Query<&FogCloud>,
+    haze: Res<HazeLooks>,
     mode: Res<GraphicsMode>,
     mut frame: ResMut<MediaFrame>,
 ) {
@@ -362,6 +371,7 @@ fn update_media_frame(
                 .as_ivec2();
             Some(MediaFrameView {
                 camera: *entity,
+                camera_position: transform.translation(),
                 // On a block corner, and so is the origin (half the grid is whole blocks), so
                 // the blocks stay put in the world as the camera moves.
                 center_texel: center_texel.div_euclid(IVec2::splat(block)) * block,
@@ -371,6 +381,7 @@ fn update_media_frame(
         })
         .collect();
     frame.fog_clouds = GpuFogClouds::new(clouds);
+    frame.haze = *haze;
     frame.mode = *mode;
 }
 
@@ -387,6 +398,9 @@ struct GpuMediaGridView {
     heights: u32,
     block: u32,
     first_workgroup: UVec2,
+    camera: Vec3,
+    haze_thickness: f32,
+    haze_weights: [Vec4; HAZE_HEIGHTS / 4],
 }
 
 /// Must match `MediaLamp` in `media_grid.wesl`.
@@ -556,6 +570,9 @@ fn write_media_buffers(
             heights: GRID_HEIGHTS,
             block: frame.mode.media_block(),
             first_workgroup: frame.lit_workgroups(index).min,
+            camera: view.camera_position,
+            haze_thickness: frame.haze.thickness,
+            haze_weights: frame.haze.weights(),
         });
         buffers.views[index].write_buffer(&render_device, &render_queue);
         buffers.lamps[index].set(view_lamps);
@@ -757,6 +774,7 @@ mod tests {
             let texel = (camera.truncate() / GRID_TEXEL_SIZE).floor().as_ivec2();
             MediaFrameView {
                 camera: Entity::PLACEHOLDER,
+                camera_position: camera,
                 center_texel: texel.div_euclid(IVec2::splat(block)) * block,
                 shown: shown_by(&projection, camera),
                 layers: RenderLayers::default(),
@@ -869,6 +887,11 @@ mod tests {
         assert_eq!(
             constant("MEDIA_GRID_LAYERS_PER_VIEW").parse(),
             Ok(GRID_LAYERS_PER_VIEW)
+        );
+        let pass = include_str!("media_grid.wesl");
+        assert_eq!(
+            wgsl_constant(pass, "HAZE_HEIGHTS").parse(),
+            Ok(HAZE_HEIGHTS)
         );
         let fog_shade = include_str!("fog_shade.wesl");
         assert!(fog_shade.contains(&format!("array<FogCloudShade, {MAX_FOG_CLOUDS}>")));

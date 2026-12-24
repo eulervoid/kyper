@@ -25,6 +25,7 @@ use kyper_sim::prelude::*;
 mod cutaway;
 mod fog_material;
 mod fog_sheets;
+mod haze;
 mod lamps;
 mod materials;
 mod media_grid;
@@ -45,6 +46,7 @@ mod warp_material;
 
 pub use fog_material::{FOG_BOTTOM, FOG_TOP, FogMaterial, FogNoise};
 pub use fog_sheets::{FogSheetsMaps, FogSheetsMaterial, FogStyle};
+pub use haze::HazeLooks;
 pub use lamps::LampLooks;
 pub use materials::GlowMaterial;
 pub(crate) use media_grid::MediaFrame;
@@ -177,7 +179,7 @@ pub fn plugin(app: &mut App) {
             scene_looks::plugin,
             fog_material::plugin,
             fog_sheets::plugin,
-            star::plugin,
+            (star::plugin, haze::plugin),
             lamps::plugin,
             slice_rows::plugin,
             media_grid::plugin,

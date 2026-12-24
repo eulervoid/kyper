@@ -236,8 +236,8 @@ fn rasterize(icon: Icon, size: UVec2, ui_scale: f32) -> Image {
     };
     icon.draw(&mut sketch);
     let is_silhouette = matches!(icon, Icon::Silhouette(_));
-    if magnification >= DETAIL_MAGNIFICATION && !is_silhouette {
-        drafting_marks(&mut sketch, icon.size());
+    if magnification >= LARGE_MAGNIFICATION && !is_silhouette {
+        corner_brackets(&mut sketch, icon.size());
     }
     ui_image(&sketch.pixmap)
 }
@@ -266,41 +266,28 @@ pub(crate) fn ui_image(pixmap: &Pixmap) -> Image {
     )
 }
 
-/// From how many times its own size on an icon shows the drawing's construction: smaller,
-/// the marks would only clutter it.
-const DETAIL_MAGNIFICATION: f32 = 2.5;
+/// From how many times its own size on an icon stands in corner brackets: smaller, they would
+/// only clutter it.
+const LARGE_MAGNIFICATION: f32 = 2.5;
 
-/// What a drawing is set out with, faint round a large icon: dash-dotted centre lines, a
-/// graduated scale along the foot and register marks in the top corners.
-fn drafting_marks(sketch: &mut Sketch, size: Vec2) {
+/// Faint brackets in the four corners round a large icon.
+fn corner_brackets(sketch: &mut Sketch, size: Vec2) {
+    const INSET: f32 = 0.2;
+    const ARM: f32 = 1.2;
     sketch.width = 0.6;
     sketch.dash = None;
-    sketch.ink = 0.3;
-    let center = size / 2.0;
-    for (from, to) in [
-        ((center.x, 0.0), (center.x, size.y)),
-        ((0.0, center.y), (size.x, center.y)),
-    ] {
-        centre_line(sketch, from, to, 1.0);
-    }
     sketch.ink = 0.5;
-    let foot = size.y - 0.2;
-    sketch.line((0.0, foot), (size.x, foot));
-    let divisions = 20;
-    for division in 0..=divisions {
-        let x = 0.1 + (size.x - 0.2) * division as f32 / divisions as f32;
-        let height = if division % 5 == 0 { 0.9 } else { 0.45 };
-        sketch.line((x, foot), (x, foot - height));
-    }
-    for (x, inwards) in [(0.2, 1.0), (size.x - 0.2, -1.0)] {
-        sketch.polyline(&[(x, 1.4), (x, 0.2), (x + inwards * 1.2, 0.2)]);
+    for (x, right) in [(INSET, ARM), (size.x - INSET, -ARM)] {
+        for (y, down) in [(INSET, ARM), (size.y - INSET, -ARM)] {
+            sketch.polyline(&[(x, y + down), (x, y), (x + right, y)]);
+        }
     }
 }
 
-/// A line of long dashes and dots, as an axis of symmetry is drawn, `coarseness` times as large
-/// as on an icon.
-fn centre_line(sketch: &mut Sketch, from: Point, to: Point, coarseness: f32) {
-    let [dash, dot, space] = [1.6, 0.3, 0.5].map(|length| length * coarseness);
+/// A line of long dashes and dots, as an axis of symmetry is drawn, for the drawings of the
+/// devices.
+fn centre_line(sketch: &mut Sketch, from: Point, to: Point) {
+    let [dash, dot, space] = [8.0, 1.5, 2.5];
     let (from, to) = (Vec2::from(from), Vec2::from(to));
     let length = from.distance(to);
     let at = |distance: f32| {

@@ -206,8 +206,8 @@ pub(super) fn draw(sketch: &mut Sketch, in_use: &[KeyCode]) {
     }
 
     sketch.ink = 0.22;
-    centre_line(sketch, (MOUSE_MIDDLE, 208.0), (MOUSE_MIDDLE, 346.0), 5.0);
-    centre_line(sketch, (238.0, MOUSE_SPLIT), (342.0, MOUSE_SPLIT), 5.0);
+    centre_line(sketch, (MOUSE_MIDDLE, 208.0), (MOUSE_MIDDLE, 346.0));
+    centre_line(sketch, (238.0, MOUSE_SPLIT), (342.0, MOUSE_SPLIT));
     sketch.ink = 0.3;
     dimension_line(sketch, MOUSE_MIN.0, MOUSE_MAX.0, 343.0);
     sketch.ink = 0.85;

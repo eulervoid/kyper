@@ -436,6 +436,7 @@ fn spawn_base_station(
                             .spawn(Node {
                                 flex_grow: 1.0,
                                 flex_basis: px(0),
+                                min_width: px(0),
                                 row_gap: px(GAP / 2.0),
                                 ..list()
                             })
@@ -459,6 +460,7 @@ fn spawn_base_station(
                                     },
                                 ));
                             });
+                        footer.spawn(station_tab::cost_sheet());
                         spawn_launch(footer, font);
                     });
             });
@@ -1143,6 +1145,8 @@ fn show_details(
         });
     for (mut icon, mut image, mut node) in &mut details_icons {
         let display = match thing {
+            // The tab has a larger drawing of it, and the cost needs the room.
+            Some(_) if *tab == Tab::Station => Display::None,
             Some(thing) => {
                 icon.set_if_neq(IconNode(Icon::Thing(thing)));
                 let color = accent_color(thing, profiles.livery(player.0));
@@ -1195,6 +1199,8 @@ fn show_details(
             }
             (Some(thing), DetailsText::Name) => prompt![ui::thing_name(thing)],
             (Some(thing), DetailsText::Description) => prompt![catalog::description(thing, &rockets, &mines)],
+            // What it costs stands beside the details, which leaves no room for it.
+            (Some(_), DetailsText::Usage) if *tab == Tab::Station => PromptText::default(),
             (Some(thing), DetailsText::Usage) => catalog::usage(thing, &buttons, &profiles.modules, &impact, &machines, &sentries),
             (Some(_), DetailsText::Facts) if is_free => {
                 prompt!["COMES WITH EVERY SHIP: NEVER LOST, AND NOT FOR SALE"]

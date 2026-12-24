@@ -84,7 +84,7 @@ pub(crate) const GRID_Z: f32 = -0.3;
 const DUST_Z: f32 = -0.35;
 
 use crate::{
-    LocalShip,
+    GameState, LocalShip,
     camera::{MAX_VIEWS, PlayerView, farthest_seen},
     glimpse::{BeamClarity, DrawnClarity},
     guards::{GuardModelAssets, insert_guard_model},
@@ -150,6 +150,8 @@ pub fn plugin(app: &mut App) {
         .add_observer(add_transport_visuals)
         .add_observer(add_beam_lights)
         .add_systems(Update, apply_starlit_dust)
+        .add_systems(OnEnter(GameState::BaseStation), hide_grid)
+        .add_systems(OnExit(GameState::BaseStation), show_grid)
         .add_systems(
             Startup,
             (
@@ -165,7 +167,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (
-                draw_reference,
+                draw_arena_edge.run_if(not(in_state(GameState::BaseStation))),
                 (
                     add_ship_visuals,
                     rebuild_ship_models,
@@ -531,6 +533,19 @@ pub(crate) fn decoration_random(seed: u32) -> impl FnMut() -> f32 {
 /// The grid's lines, a little either side of each cell's edge.
 const GRID_LINE_HALF_WIDTH: f32 = 0.06;
 
+/// The mesh of the grid's lines.
+#[derive(Component)]
+struct ArenaGrid;
+
+/// The base station isn't in the arena.
+fn hide_grid(mut grid: Single<&mut Visibility, With<ArenaGrid>>) {
+    **grid = Visibility::Hidden;
+}
+
+fn show_grid(mut grid: Single<&mut Visibility, With<ArenaGrid>>) {
+    **grid = Visibility::Inherited;
+}
+
 /// Very faint coordinate grid over the arena (`GridCell`), so motion is readable and
 /// places can be named (the cells' names are the HUD's, `hud::plane_labels`). Additive meshes, a little brighter where lit; they never occlude the
 /// dust or stars. They cover the whole arena, so every view sees them.
@@ -565,6 +580,7 @@ fn spawn_grid(
     let color = Color::srgb(0.012, 0.016, 0.024);
     commands.spawn((
         Name::new("Grid lines"),
+        ArenaGrid,
         Mesh3d(meshes.add(flat_mesh(&rects))),
         MeshMaterial3d(materials.add(GlowMaterial::new(
             &grid,
@@ -3056,7 +3072,7 @@ fn add_asteroid_visuals(
 }
 
 /// The arena's edge, a red line.
-fn draw_reference(mut gizmos: Gizmos, arena: Res<ArenaConfig>) {
+fn draw_arena_edge(mut gizmos: Gizmos, arena: Res<ArenaConfig>) {
     for side in arena.edge() {
         gizmos.line(
             side.from.extend(0.0),

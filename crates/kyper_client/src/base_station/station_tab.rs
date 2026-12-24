@@ -1,8 +1,8 @@
 //! The station tab: what the player's station can make (`docs/PLAN.md` §12.4). On the left the
-//! fabricators, to build and raise, the data cores of the stash, to decode, and what the focused
-//! row costs. In the middle every thing the fabricator last focused makes, known or not. On the
-//! right a drawing of what has the focus, over what it would do for the ship or what a fabricator's
-//! next level brings.
+//! fabricators, to build and raise, and the data cores of the stash, to decode. In the middle every
+//! thing the fabricator last focused makes, known or not. On the right a drawing of what has the
+//! focus, over what it would do for the ship or what a fabricator's next level brings. What the
+//! focused row costs stands in the panel's footer ([`cost_sheet`]), beside its details.
 //!
 //! All of it is done at once. The tab sees from the profile that something was done ([`StationNews`]),
 //! so it is the same for a game that joined a server, whose profile changes a moment later. The
@@ -51,7 +51,8 @@ pub(super) fn plugin(app: &mut App) {
                 (
                     show_rows,
                     enable_buttons,
-                    fill_sheets,
+                    fill_outlook,
+                    show_cost,
                     show_stats,
                     (show_drawing, print_drawing).chain(),
                 )
@@ -283,34 +284,39 @@ struct RecipeCaption;
 #[derive(Component)]
 struct RowValue(StationRow);
 
-/// Lines about what has the focus, respawned when they change.
-#[derive(Component)]
-struct Sheet {
-    kind: SheetKind,
-    lines: Vec<SheetLine>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SheetKind {
-    /// What it costs and what is missing.
-    Cost,
-    /// What a fabricator's next level makes, what a data core can teach, where to find an unknown
-    /// blueprint. Nothing for a thing: the details say what it does.
-    Outlook,
+/// What a fabricator's next level makes, what a data core can teach. Nothing for a thing: the
+/// details say what it does.
+#[derive(Component, Default)]
+struct OutlookSheet {
+    /// Respawned when they change.
+    lines: Vec<OutlookLine>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-enum SheetLine {
+enum OutlookLine {
     Caption(String),
-    Cost(CostPart),
     /// A thing whose blueprint is known, or not.
     Blueprint {
         thing: Thing,
         known: bool,
     },
     Note(String),
-    /// Why it can't be done.
-    Refusal(String),
+}
+
+/// What the focused row costs, in the footer; hidden if it costs nothing.
+#[derive(Component, Default)]
+pub(super) struct CostSheet {
+    /// Respawned when it changes.
+    shown: Option<RowCost>,
+}
+
+/// What the action of a row costs.
+#[derive(Debug, Clone, PartialEq)]
+struct RowCost {
+    caption: String,
+    parts: Vec<CostPart>,
+    /// The fabricator it takes, if the player hasn't got it.
+    refusal: Option<String>,
 }
 
 /// What the ship would be with the focused module; shown for modules only.
@@ -367,6 +373,9 @@ enum DrawingText {
 const SIDE_WIDTH: f32 = 290.0;
 const ACTION_WIDTH: f32 = 52.0;
 const LEVEL_WIDTH: f32 = 64.0;
+/// Wide enough for `EXOTIC CRYSTALS`, `10000 / 25` and `450 SHORT`.
+const COST_WIDTH: f32 = 274.0;
+const SHORT_WIDTH: f32 = 63.0;
 const DRAWING_SIZE: f32 = 84.0;
 /// How long (s) a drawing takes to print.
 const PRINT_SECS: f32 = 0.7;
@@ -378,29 +387,33 @@ pub(super) fn spawn_station_tab(page: &mut ChildSpawnerCommands, font: &UiFont) 
         row_gap: px(GAP),
         ..list()
     };
-    page.spawn(side_column()).with_children(|left| {
-        // They always fit; the marker leads the focus through them.
-        left.spawn((LeftRows, ScrollList, list()))
-            .with_children(|rows| {
-                let gap = |height| Node {
-                    height: px(height),
-                    flex_shrink: 0.0,
-                    ..default()
-                };
-                spawn_list_header(rows, font, "Fabricators", (), &[("", ACTION_WIDTH)]);
-                rows.spawn(gap(GAP / 2.0));
-                for kind in FabricatorKind::ALL {
-                    spawn_fabricator(rows, font, kind);
-                }
-                rows.spawn(gap(GAP));
-                let cells = [("COUNT", CELL_WIDTH), ("", ACTION_WIDTH)];
-                spawn_list_header(rows, font, "Data cores", (), &cells);
-                rows.spawn(gap(GAP / 2.0));
-                for class in DATA_CORE_CLASSES {
-                    spawn_data_core(rows, font, class);
-                }
-            });
-        spawn_sheet(left, SheetKind::Cost);
+    // They always fit; the marker leads the focus through them.
+    page.spawn((
+        LeftRows,
+        ScrollList,
+        Node {
+            row_gap: px(0),
+            ..side_column()
+        },
+    ))
+    .with_children(|rows| {
+        let gap = |height| Node {
+            height: px(height),
+            flex_shrink: 0.0,
+            ..default()
+        };
+        spawn_list_header(rows, font, "Fabricators", (), &[("", ACTION_WIDTH)]);
+        rows.spawn(gap(GAP / 2.0));
+        for kind in FabricatorKind::ALL {
+            spawn_fabricator(rows, font, kind);
+        }
+        rows.spawn(gap(GAP));
+        let cells = [("COUNT", CELL_WIDTH), ("", ACTION_WIDTH)];
+        spawn_list_header(rows, font, "Data cores", (), &cells);
+        rows.spawn(gap(GAP / 2.0));
+        for class in DATA_CORE_CLASSES {
+            spawn_data_core(rows, font, class);
+        }
     });
     page.spawn(Node {
         flex_grow: 1.0,
@@ -448,16 +461,27 @@ pub(super) fn spawn_station_tab(page: &mut ChildSpawnerCommands, font: &UiFont) 
                 ));
                 spawn_fitting_stats(stats, font);
             });
-        spawn_sheet(right, SheetKind::Outlook);
+        right.spawn((OutlookSheet::default(), list()));
     });
 }
 
-fn spawn_sheet(column: &mut ChildSpawnerCommands, kind: SheetKind) {
-    let sheet = Sheet {
-        kind,
-        lines: Vec::new(),
-    };
-    column.spawn((sheet, list()));
+/// Between the details and what launching does: a table behind a rule, without the icons of the
+/// rows there are to choose from.
+pub(super) fn cost_sheet() -> impl Bundle {
+    (
+        CostSheet::default(),
+        Node {
+            width: px(COST_WIDTH),
+            flex_shrink: 0.0,
+            // The panel's columns stand further apart than the cost needs.
+            margin: UiRect::horizontal(px(-GAP)),
+            padding: UiRect::left(px(GAP)),
+            border: UiRect::left(px(1)),
+            display: Display::None,
+            ..list()
+        },
+        BorderColor::all(colors::LINE),
+    )
 }
 
 fn row_node() -> Node {
@@ -912,7 +936,7 @@ fn enable_buttons(
     }
 }
 
-/// The row the sheets, the stats and the drawing are about: the focused one, or the fabricator
+/// The row the outlook, the stats and the drawing are about: the focused one, or the fabricator
 /// whose things are listed while the focus is on Launch.
 #[derive(SystemParam)]
 struct RowInView<'w, 's> {
@@ -925,67 +949,65 @@ impl RowInView<'_, '_> {
     /// `None` while the tab isn't open.
     fn get(&self) -> Option<StationRow> {
         let list = self.lists.single().ok()?;
-        let focused = self.focus.get();
-        let focused = focused.and_then(|focused| self.rows.get(focused).ok().copied());
-        Some(focused.unwrap_or(StationRow::Fabricator(list.fabricator)))
+        let fabricator = StationRow::Fabricator(list.fabricator);
+        Some(self.focused().unwrap_or(fabricator))
+    }
+
+    fn focused(&self) -> Option<StationRow> {
+        self.rows.get(self.focus.get()?).ok().copied()
     }
 }
 
-fn cost_lines(row: StationRow, profile: &Profile, draft: &LoadoutDraft) -> Vec<SheetLine> {
+/// `None` for what costs nothing, can't be raised further or is unknown.
+fn row_cost(row: StationRow, profile: &Profile, draft: &LoadoutDraft) -> Option<RowCost> {
     let station = &profile.station;
-    let costs = |caption: String, cost: &Cost| {
-        let parts = cost_parts(cost, profile, draft);
-        let parts = parts.into_iter().map(SheetLine::Cost);
-        [SheetLine::Caption(caption)]
-            .into_iter()
-            .chain(parts)
-            .collect::<Vec<_>>()
-    };
     match row {
-        StationRow::Fabricator(kind) => match FabricatorLevel::after(station.fabricator(kind)) {
-            Some(level) => costs(
-                format!("{} COSTS", level_name(level)),
-                &fabricator_cost(level),
-            ),
-            None => vec![SheetLine::Note("THIS IS THE HIGHEST LEVEL.".into())],
-        },
-        StationRow::Recipe(thing) => {
-            let Some(recipe) = recipe(thing).filter(|_| station.knows(thing)) else {
-                return Vec::new();
-            };
-            let mut lines = costs("ONE COSTS".into(), &recipe.cost);
-            if station.fabricator(recipe.fabricator) < Some(recipe.level) {
-                lines.push(SheetLine::Refusal(format!(
-                    "NEEDS THE {} FABRICATOR AT {}",
-                    fabricator_name(recipe.fabricator),
-                    level_name(recipe.level)
-                )));
-            }
-            lines
+        StationRow::Fabricator(kind) => {
+            let level = FabricatorLevel::after(station.fabricator(kind))?;
+            Some(RowCost {
+                caption: format!("{} COSTS", level_name(level)),
+                parts: cost_parts(&fabricator_cost(level), profile, draft),
+                refusal: None,
+            })
         }
-        StationRow::DataCore(_) => Vec::new(),
+        StationRow::Recipe(thing) => {
+            let recipe = recipe(thing).filter(|_| station.knows(thing))?;
+            let lacks_level = station.fabricator(recipe.fabricator) < Some(recipe.level);
+            Some(RowCost {
+                caption: "ONE COSTS".into(),
+                parts: cost_parts(&recipe.cost, profile, draft),
+                refusal: lacks_level.then(|| {
+                    format!(
+                        "NEEDS THE {} FABRICATOR AT {}",
+                        fabricator_name(recipe.fabricator),
+                        level_name(recipe.level)
+                    )
+                }),
+            })
+        }
+        StationRow::DataCore(_) => None,
     }
 }
 
-fn outlook_lines(row: StationRow, profile: &Profile) -> Vec<SheetLine> {
+fn outlook_lines(row: StationRow, profile: &Profile) -> Vec<OutlookLine> {
     let station = &profile.station;
-    let blueprint = |thing| SheetLine::Blueprint {
+    let blueprint = |thing| OutlookLine::Blueprint {
         thing,
         known: station.knows(thing),
     };
     match row {
         StationRow::Fabricator(kind) => {
             let Some(next) = FabricatorLevel::after(station.fabricator(kind)) else {
-                return Vec::new();
+                return vec![OutlookLine::Note("THIS IS THE HIGHEST LEVEL.".into())];
             };
-            let mut lines = vec![SheetLine::Caption(format!("{} MAKES", level_name(next)))];
+            let mut lines = vec![OutlookLine::Caption(format!("{} MAKES", level_name(next)))];
             let made = things_made_by(kind);
             let made = made
                 .into_iter()
                 .filter(|&thing| recipe(thing).is_some_and(|recipe| recipe.level == next));
             lines.extend(made.map(blueprint));
             if lines.len() == 1 {
-                lines.push(SheetLine::Note("NOTHING NEW YET.".into()));
+                lines.push(OutlookLine::Note("NOTHING NEW YET.".into()));
             }
             lines
         }
@@ -993,9 +1015,9 @@ fn outlook_lines(row: StationRow, profile: &Profile) -> Vec<SheetLine> {
             let unknown = station.unknown_things(class).count();
             if unknown == 0 {
                 let note = "YOU KNOW ALL BLUEPRINTS OF THIS CLASS. THE CORE STILL SELLS ON TRADE.";
-                return vec![SheetLine::Note(note.into())];
+                return vec![OutlookLine::Note(note.into())];
             }
-            let mut lines = vec![SheetLine::Caption("TEACHES ONE OF THESE".into())];
+            let mut lines = vec![OutlookLine::Caption("TEACHES ONE OF THESE".into())];
             lines.extend(station.unknown_things(class).map(blueprint));
             lines
         }
@@ -1003,45 +1025,114 @@ fn outlook_lines(row: StationRow, profile: &Profile) -> Vec<SheetLine> {
     }
 }
 
-fn fill_sheets(
+fn fill_outlook(
     mut commands: Commands,
     font: Res<UiFont>,
     player: Res<ShownPlayer>,
     profiles: Profiles,
-    drafts: Res<LoadoutDrafts>,
     row_in_view: RowInView,
-    mut sheets: Query<(Entity, &mut Sheet)>,
+    mut sheets: Query<(Entity, &mut OutlookSheet)>,
 ) {
-    let Some(row) = row_in_view.get() else {
-        return;
-    };
-    let (Some(profile), Some(draft)) = (profiles.get(player.0), drafts.get(player.0, &profiles))
-    else {
+    let (Some(row), Some(profile)) = (row_in_view.get(), profiles.get(player.0)) else {
         return;
     };
     let livery = profiles.livery(player.0);
+    let lines = outlook_lines(row, profile);
     for (entity, mut sheet) in &mut sheets {
-        let lines = match sheet.kind {
-            SheetKind::Cost => cost_lines(row, profile, &draft),
-            SheetKind::Outlook => outlook_lines(row, profile),
-        };
         if sheet.lines == lines {
             continue;
         }
         commands.entity(entity).despawn_related::<Children>();
         commands.entity(entity).with_children(|parent| {
             for line in &lines {
-                spawn_sheet_line(parent, &font, line, livery);
+                spawn_outlook_line(parent, &font, line, livery);
             }
         });
-        sheet.lines = lines;
+        sheet.lines = lines.clone();
     }
 }
 
-fn spawn_sheet_line(
+/// The footer outlasts the tab, so this also hides the cost once another one is open.
+fn show_cost(
+    mut commands: Commands,
+    font: Res<UiFont>,
+    player: Res<ShownPlayer>,
+    profiles: Profiles,
+    drafts: Res<LoadoutDrafts>,
+    row_in_view: RowInView,
+    mut sheets: Query<(Entity, &mut CostSheet, &mut Node)>,
+) {
+    let cost = row_in_view.focused().and_then(|row| {
+        let draft = drafts.get(player.0, &profiles)?;
+        row_cost(row, profiles.get(player.0)?, &draft)
+    });
+    for (entity, mut sheet, mut node) in &mut sheets {
+        if sheet.shown == cost {
+            continue;
+        }
+        commands.entity(entity).despawn_related::<Children>();
+        if let Some(cost) = &cost {
+            commands
+                .entity(entity)
+                .with_children(|sheet| spawn_cost(sheet, &font, cost));
+        }
+        node.display = match cost {
+            Some(_) => Display::Flex,
+            None => Display::None,
+        };
+        sheet.shown = cost.clone();
+    }
+}
+
+fn spawn_cost(sheet: &mut ChildSpawnerCommands, font: &UiFont, cost: &RowCost) {
+    let line = || Node {
+        column_gap: px(GAP / 2.0),
+        ..default()
+    };
+    sheet.spawn(line()).with_children(|cells| {
+        cells.spawn((
+            font.text(cost.caption.clone(), TEXT_SIZE, colors::EMPHASIS),
+            Node {
+                flex_grow: 1.0,
+                margin: UiRect::bottom(px(3)),
+                ..default()
+            },
+        ));
+        cells.spawn(font.text("HAVE / NEEDED", TEXT_SIZE, colors::SECONDARY_TEXT));
+        cells.spawn(cell(font, "", SHORT_WIDTH));
+    });
+    for part in &cost.parts {
+        let name = part.thing.map_or("CREDITS".into(), ui::thing_name);
+        let missing = part.missing();
+        let (amounts_color, short) = match missing {
+            0 => (colors::TEXT, String::new()),
+            _ => (colors::REFUSAL, format!("{missing} SHORT")),
+        };
+        sheet.spawn(line()).with_children(|cells| {
+            cells.spawn((
+                font.text(name, TEXT_SIZE, colors::SECONDARY_TEXT),
+                TextLayout::no_wrap(),
+                Node {
+                    flex_grow: 1.0,
+                    ..default()
+                },
+            ));
+            let amounts = format!("{} / {}", part.owned, part.needed);
+            cells.spawn(font.text(amounts, TEXT_SIZE, amounts_color));
+            cells
+                .spawn(cell(font, &short, SHORT_WIDTH))
+                .insert(TextColor(amounts_color));
+        });
+    }
+    if let Some(refusal) = &cost.refusal {
+        sheet.spawn(font.text(refusal.clone(), TEXT_SIZE, colors::REFUSAL));
+    }
+}
+
+fn spawn_outlook_line(
     sheet: &mut ChildSpawnerCommands,
     font: &UiFont,
-    line: &SheetLine,
+    line: &OutlookLine,
     livery: Color,
 ) {
     let text = |text: &String, color| {
@@ -1054,7 +1145,7 @@ fn spawn_sheet_line(
         )
     };
     match line {
-        SheetLine::Caption(caption) => {
+        OutlookLine::Caption(caption) => {
             sheet.spawn((
                 font.label(caption),
                 Node {
@@ -1064,60 +1155,28 @@ fn spawn_sheet_line(
                 },
             ));
         }
-        SheetLine::Note(note) => {
+        OutlookLine::Note(note) => {
             sheet.spawn(text(note, colors::SECONDARY_TEXT));
         }
-        SheetLine::Refusal(reason) => {
-            sheet
-                .spawn(text(reason, colors::REFUSAL))
-                .entry::<Node>()
-                .and_modify(|mut node| node.margin = UiRect::top(px(3)));
-        }
-        &SheetLine::Blueprint { thing, known } => {
+        &OutlookLine::Blueprint { thing, known } => {
             sheet.spawn(row_node()).with_children(|cells| {
                 if known {
-                    spawn_sheet_thing(cells, font, thing, livery);
+                    spawn_outlook_thing(cells, font, thing, livery);
                 } else {
                     spawn_unknown(cells, font, thing);
                 }
-            });
-        }
-        SheetLine::Cost(part) => {
-            sheet.spawn(row_node()).with_children(|cells| {
-                match part.thing {
-                    Some(thing) => spawn_sheet_thing(cells, font, thing, livery),
-                    None => {
-                        cells.spawn(icon_node());
-                        cells.spawn(row_name(font, "CREDITS"));
-                    }
-                }
-                let missing = part.missing();
-                let color = match missing {
-                    0 => colors::TEXT,
-                    _ => colors::REFUSAL,
-                };
-                let amounts = format!("{} / {}", part.owned, part.needed);
-                cells.spawn(font.text(amounts, TEXT_SIZE, color));
-                let missing = match missing {
-                    0 => String::new(),
-                    missing => format!("{missing} SHORT"),
-                };
-                cells.spawn((
-                    font.text(missing, TEXT_SIZE, color),
-                    TextLayout::justify(Justify::Right),
-                    Node {
-                        width: px(70),
-                        flex_shrink: 0.0,
-                        ..default()
-                    },
-                ));
             });
         }
     }
 }
 
 /// A thing's icon and name outside of a menu's row, which would tint them.
-fn spawn_sheet_thing(cells: &mut ChildSpawnerCommands, font: &UiFont, thing: Thing, livery: Color) {
+fn spawn_outlook_thing(
+    cells: &mut ChildSpawnerCommands,
+    font: &UiFont,
+    thing: Thing,
+    livery: Color,
+) {
     cells.spawn((
         IconNode(Icon::Thing(thing)),
         ImageNode::default().with_color(accent_color(thing, livery)),
@@ -1430,36 +1489,30 @@ mod tests {
     #[test]
     fn the_cost_says_what_is_missing() {
         let mut profile = Profile::default();
-        let lines = |profile: &Profile, thing| {
+        let cost_of = |profile: &Profile, thing| {
             let draft = LoadoutDraft::of(&profile.loadout);
-            cost_lines(StationRow::Recipe(thing), profile, &draft)
+            row_cost(StationRow::Recipe(thing), profile, &draft)
         };
-        let short = |lines: &[SheetLine]| -> u64 {
-            let missing = lines.iter().map(|line| match line {
-                SheetLine::Cost(part) => part.missing(),
-                _ => 0,
-            });
-            missing.sum()
-        };
-        let refused = |lines: &[SheetLine]| {
-            let mut lines = lines.iter();
-            lines.any(|line| matches!(line, SheetLine::Refusal(_)))
-        };
-        let kit = lines(&profile, KIT);
+        let short = |cost: &RowCost| -> u64 { cost.parts.iter().map(|part| part.missing()).sum() };
+        let kit = cost_of(&profile, KIT).unwrap();
         let cost = recipe(KIT).unwrap().cost;
         let units: u32 = cost.gear().entries().map(|(_, count)| count).sum();
         assert_eq!(short(&kit), cost.credits + u64::from(units));
-        assert!(refused(&kit));
+        assert!(kit.refusal.is_some());
 
         profile = rich_profile();
         assert!(act_on(
             StationRow::Fabricator(FabricatorKind::Equipment),
             &mut profile
         ));
-        let kit = lines(&profile, KIT);
+        let kit = cost_of(&profile, KIT).unwrap();
         assert_eq!(short(&kit), 0);
-        assert!(!refused(&kit));
-        assert_eq!(lines(&profile, VECTORED_ENGINE), [], "gives nothing away");
+        assert!(kit.refusal.is_none());
+        assert_eq!(
+            cost_of(&profile, VECTORED_ENGINE),
+            None,
+            "gives nothing away"
+        );
     }
 
     /// Every blueprint has a place in one of the lists, and in the outlook of one level.

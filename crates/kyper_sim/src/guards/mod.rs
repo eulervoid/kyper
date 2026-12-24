@@ -82,8 +82,8 @@ pub struct GuardConfig {
     pub drop_crystals: u32,
     pub drop_item_chance: f32,
     pub drop_items: Vec<ItemKind>,
-    /// A destroyed GuardShip's wreck is cleared after this long (ticks), once its
-    /// explosion has played.
+    /// A destroyed GuardShip, out of play, is cleared after this long (ticks), once its end
+    /// has been shown.
     pub wreck_ticks: u32,
     pub think_interval_ticks: u32,
     /// A squad engages a ship one of its members sees this close (m).
@@ -332,7 +332,7 @@ pub(crate) fn plugin(app: &mut App) {
                 scout::destroy_scouts,
             )
                 .in_set(SimSet::Destruction)
-                .after(crate::ship::destroy_ships)
+                .after(crate::ship_end::destroy_ships)
                 .run_if(is_authoritative),
         )
         .add_systems(
@@ -576,7 +576,8 @@ pub(crate) fn roam_waypoint(from: Vec2, leg: f32, arena: &ArenaConfig, rng: &mut
     arena.nearest_inside(ArenaPart::Whole, from + heading * leg, EDGE_CLEARANCE)
 }
 
-/// A destroyed GuardShip stays a wreck for a moment (its explosion plays), then is cleared.
+/// A destroyed GuardShip stays for a moment, out of play (its end is shown), then is cleared.
+/// What it leaves behind, a derelict or loot, stays ([`crate::ship_end`]).
 fn wreck_guards(
     mut commands: Commands,
     tick: Res<SimTick>,

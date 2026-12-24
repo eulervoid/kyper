@@ -22,6 +22,7 @@ use crate::light::{LightConfig, Sight};
 use crate::match_loop::MatchState;
 use crate::rig::{MiningRig, RigState};
 use crate::ship::{Propulsion, Ship, ShipInactive};
+use crate::ship_end::ShipEnd;
 use crate::weapon::{Projectile, Weapons};
 use crate::{SimRole, SimSet, SimTick, TICK_HZ, is_authoritative};
 
@@ -41,6 +42,8 @@ pub enum NoiseKind {
     Shot,
     ShieldBreak,
     Explosion,
+    /// A ship going dead ([`ShipEnd::Derelict`]).
+    ShipBreakdown,
     /// A Guard scout signalling a ship it sees (PLAN §9.4).
     GuardSignal,
 }
@@ -56,6 +59,7 @@ impl NoiseKind {
             NoiseKind::Shot => 60.0,
             NoiseKind::ShieldBreak => 50.0,
             NoiseKind::Explosion => 120.0,
+            NoiseKind::ShipBreakdown => 60.0,
             // As far as a scout sees, so the ship it signals about hears it.
             NoiseKind::GuardSignal => 60.0,
         }
@@ -155,7 +159,7 @@ pub(crate) fn plugin(app: &mut App) {
         })
         .add_observer(shot_noise)
         .add_observer(explosion_noise)
-        .add_observer(ship_explosion_noise);
+        .add_observer(ship_end_noise);
 }
 
 /// Noises of ongoing actions (hard thrust, beams) and breaking shields; drops old ones.
@@ -235,7 +239,7 @@ fn explosion_noise(
 }
 
 /// On every insert, not just the first: a ship aboard a transport can still be shot down.
-fn ship_explosion_noise(
+fn ship_end_noise(
     add: On<Insert<ShipInactive>>,
     role: Res<SimRole>,
     tick: Res<SimTick>,
@@ -246,8 +250,12 @@ fn ship_explosion_noise(
         return;
     };
     match inactive {
-        ShipInactive::Destroyed { at, .. } => {
-            noises.make(NoiseKind::Explosion, add.entity, at, *tick)
+        ShipInactive::Destroyed { at, end, .. } => {
+            let kind = match end {
+                ShipEnd::Explosion => NoiseKind::Explosion,
+                ShipEnd::Derelict => NoiseKind::ShipBreakdown,
+            };
+            noises.make(kind, add.entity, at, *tick);
         }
         ShipInactive::Aboard | ShipInactive::Extracted { .. } => {}
     }

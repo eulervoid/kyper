@@ -18,7 +18,7 @@ use crate::crystal::Crystals;
 use crate::drill::UnitProgress;
 use crate::fitting::Fitting;
 use crate::guards::GuardShip;
-use crate::health::{Destroyed, Health, Shield};
+use crate::health::{Health, Shield};
 use crate::hold::{Hold, HoldConfig, kilograms};
 use crate::input::{PointHeading, PreviousShipInput, ShipInput, Steering};
 use crate::item::ItemUse;
@@ -30,6 +30,7 @@ use crate::part_damage::PartConditions;
 use crate::rng::SimRng;
 use crate::salvage::Salvage;
 use crate::ship_color::ShipColor;
+use crate::ship_end::ShipEnd;
 use crate::ship_stats::{DirectionalThrust, ModuleConfig, ShipOutput, ShipStats};
 use crate::tally::Tally;
 use crate::transport::BeaconCharge;
@@ -145,7 +146,11 @@ pub enum Brake {
 pub enum ShipInactive {
     /// `respawn_tick` is `None` if it is out until the next match: with permadeath, but for
     /// AI ships with time for another run ([`AiConfig::next_run`]).
-    Destroyed { at: Vec2, respawn_tick: Option<u64> },
+    Destroyed {
+        at: Vec2,
+        end: ShipEnd,
+        respawn_tick: Option<u64>,
+    },
     /// In the arms of its transport, which is on its way out of the arena. The run ends
     /// with [`ShipInactive::Extracted`] once it leaves, or [`ShipInactive::Destroyed`] if
     /// it is shot down first.
@@ -312,13 +317,9 @@ pub(crate) fn plugin(app: &mut App) {
         )
         .add_systems(
             FixedUpdate,
-            (destroy_ships, respawn_ships)
-                .chain()
+            // The server's call, like the ship's end (`ship_end`).
+            respawn_ships
                 .in_set(SimSet::Destruction)
-                .after(crate::pickup::drop_loot_of_destroyed_ships)
-                // Death and respawn are the server's call. A predicted death can't be
-                // rolled back: the server never had that `ShipInactive`, so there is no
-                // confirmed state to restore.
                 .run_if(is_authoritative),
         )
         .add_observer(build_ship)
@@ -957,27 +958,6 @@ pub(crate) fn turn_turrets(
         };
         let angle = Vec2::Y.angle_to(aim);
         turret.set_if_neq(Turret { angle });
-    }
-}
-
-pub(crate) fn destroy_ships(
-    mut commands: Commands,
-    mut destroyed: MessageReader<Destroyed>,
-    next_runs: NextRuns,
-    mut ships: Query<(&Position, &mut LinearVelocity, &mut AngularVelocity), With<Ship>>,
-) {
-    for event in destroyed.read() {
-        let Ok((position, mut lin, mut ang)) = ships.get_mut(event.entity) else {
-            continue;
-        };
-        lin.0 = Vec2::ZERO;
-        ang.0 = 0.0;
-        commands
-            .entity(event.entity)
-            .insert(ShipInactive::Destroyed {
-                at: position.0,
-                respawn_tick: next_runs.respawn_tick(event.entity),
-            });
     }
 }
 

@@ -105,6 +105,9 @@
 //! first local ship, a row for each: the next one along every 0.15 s, so one screenshot shows a
 //! burst at every age (`nest`, `canister`, `mining_rig`, `probe`, `decoy`, `guard_probe`,
 //! `guard_scout`; local matches only).
+//! `KYPER_SHIP_ENDS=<dx>,<dy>,<secs>` puts a ship of every end that far (m) from the first local
+//! ship and destroys them `secs` into the match, 8 m apart along x: a derelict, an explosion and a
+//! Guard ship's derelict, all drifting to the right with 40 crystals aboard (local matches only).
 //! `KYPER_COLLISION_ASSIST=on|off` sets whether players' ships brake by themselves before
 //! obstacles (local matches and `KYPER_HOST`, also `kyper_server`; on a joined server, its
 //! setting counts). The tuning panel switches it during a local match.
@@ -348,6 +351,7 @@ pub fn plugin(app: &mut App) {
             set_rig_once.run_if(|| std::env::var_os("KYPER_RIG").is_some()),
             drop_guard_probe_once.run_if(|| std::env::var_os("KYPER_GUARD_PROBE_AT").is_some()),
             line_up_breakups.run_if(|| std::env::var_os("KYPER_BREAKUPS").is_some()),
+            show_ship_ends.run_if(|| std::env::var_os("KYPER_SHIP_ENDS").is_some()),
             hold_part_damage.run_if(|| std::env::var_os("KYPER_PART_DAMAGE").is_some()),
             hold_shields.run_if(|| std::env::var_os("KYPER_SHIELD").is_some()),
             spawn_scout_once.run_if(|| std::env::var_os("KYPER_GUARD_SCOUT").is_some()),
@@ -1469,6 +1473,93 @@ fn spawn_own_transport(
         .and_modify(move |mut transport| {
             transport.stow(Crystals::of(CrystalKind::Common, load), container_capacity);
         });
+}
+
+/// How far [`show_ship_ends`] got.
+#[derive(Default)]
+enum ShipEndsShown {
+    #[default]
+    Nothing,
+    Ships([(Entity, ShipEnd); 3]),
+    Ends,
+}
+
+/// `KYPER_SHIP_ENDS`, see the module docs.
+fn show_ship_ends(
+    mut commands: Commands,
+    mut shown: Local<ShipEndsShown>,
+    tick: Res<SimTick>,
+    config: Res<ShipConfig>,
+    local_ships: Res<LocalShips>,
+    ships: Query<&Position, With<Ship>>,
+    mut doomed_ships: Query<(&mut Health, &mut Shield, &mut Hold)>,
+    mut damage: MessageWriter<kyper_sim::health::Damage>,
+) {
+    const SPACING: f32 = 8.0;
+    let value = std::env::var("KYPER_SHIP_ENDS").unwrap_or_default();
+    let numbers: Vec<f32> = value
+        .split(',')
+        .filter_map(|number| number.trim().parse().ok())
+        .collect();
+    let [x, y, secs] = numbers[..] else {
+        warn!("KYPER_SHIP_ENDS: {value:?} is no dx,dy,secs");
+        return;
+    };
+    match &*shown {
+        ShipEndsShown::Nothing => {
+            let first = local_ships.0.first();
+            let Some(local) = first.and_then(|&ship| ships.get(ship).ok()) else {
+                return;
+            };
+            let mut index = 0.0;
+            let spawned = [
+                (ShipEnd::Derelict, false),
+                (ShipEnd::Explosion, false),
+                (ShipEnd::Derelict, true),
+            ]
+            .map(|(end, is_guard)| {
+                let at = local.0 + Vec2::new(x + index * SPACING, y);
+                index += 1.0;
+                let ship = spawn_ship(&mut commands, &config, at);
+                commands
+                    .entity(ship)
+                    .insert(avian2d::prelude::LinearVelocity(Vec2::X * 1.5));
+                if is_guard {
+                    commands.entity(ship).insert(GuardShip {
+                        role: GuardRole::Formation,
+                        firepower: 1.0,
+                    });
+                }
+                (ship, end)
+            });
+            *shown = ShipEndsShown::Ships(spawned);
+        }
+        ShipEndsShown::Ships(doomed) if tick.0 as f32 >= secs * kyper_sim::TICK_HZ as f32 => {
+            for &(ship, end) in doomed {
+                let (Ok(position), Ok((mut health, mut shield, mut hold))) =
+                    (ships.get(ship), doomed_ships.get_mut(ship))
+                else {
+                    continue;
+                };
+                shield.charge = 0.0;
+                health.current = 1.0;
+                hold.set_crystals(Crystals::of(CrystalKind::Common, 40));
+                damage.write(kyper_sim::health::Damage {
+                    target: ship,
+                    amount: match end {
+                        ShipEnd::Derelict => 10.0,
+                        ShipEnd::Explosion => 100.0,
+                    },
+                    point: position.0,
+                    direction: Vec2::X,
+                    area: HitArea::Point,
+                    source: None,
+                });
+            }
+            *shown = ShipEndsShown::Ends;
+        }
+        ShipEndsShown::Ships(_) | ShipEndsShown::Ends => {}
+    }
 }
 
 /// `KYPER_BREAKUPS`, see the module docs.

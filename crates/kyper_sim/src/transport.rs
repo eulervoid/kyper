@@ -60,6 +60,7 @@ use crate::pickup::{Pickup, PickupConfig};
 use crate::rng::SimRng;
 use crate::seeker::Seeker;
 use crate::ship::{NextRuns, Ship, ShipInactive};
+use crate::ship_end::ShipEnd;
 use crate::ship_stats::ShipStats;
 use crate::slice::CrossSection;
 use crate::weapon::Weapons;
@@ -1578,6 +1579,7 @@ pub(crate) fn shoot_down_transports(
                     .entity(transport.caller)
                     .try_insert(ShipInactive::Destroyed {
                         at: position.0,
+                        end: ShipEnd::Explosion,
                         respawn_tick: next_runs.respawn_tick(transport.caller),
                     });
             }

@@ -5,8 +5,8 @@
 //! - What breaks up requires a [`Breakable`]. That is all a new kind of thing needs here; the
 //!   client's effect for it follows from the exhaustive match on the enum.
 //! - What goes out with a blast (mines, seekers) leaves an
-//!   [`Explosion`](crate::explosion::Explosion) instead, and ships, transports, sentries and
-//!   rocks have ends of their own.
+//!   [`Explosion`](crate::explosion::Explosion) instead, and ships ([`crate::ship_end`]),
+//!   transports, sentries and rocks have ends of their own.
 //! - A [`Breakup`] is a short-lived entity rather than a message, for the same reasons as an
 //!   `Explosion`. A client can't go by the thing's despawn: things also despawn there when its
 //!   ships stop perceiving them, when a battery runs flat and when the match ends.
@@ -47,6 +47,8 @@ pub enum Breakable {
     Decoy,
     GuardProbe,
     GuardScout,
+    /// The empty derelict of a destroyed ship ([`crate::ship_end`]).
+    DerelictShip,
 }
 
 /// Something broke up here, at its `Position`.

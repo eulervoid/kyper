@@ -7,7 +7,7 @@
 //! scavengers and nests are drawn only in the views whose player sees or glimpses them, as
 //! faintly as they are glimpsed (`crate::glimpse`).
 
-use avian2d::prelude::Position;
+use avian2d::prelude::{Position, SpatialQuery, SpatialQueryFilter};
 use bevy::{
     app::{HierarchyPropagatePlugin, Propagate, PropagateSet},
     asset::RenderAssetUsages,
@@ -18,6 +18,7 @@ use bevy::{
     prelude::*,
 };
 use kyper_net::contacts::KnownContacts;
+use kyper_sim::light::blocked_by_cross_section;
 use kyper_sim::{
     TICK_HZ,
     arena::{ArenaConfig, ArenaPart},
@@ -82,7 +83,8 @@ use crate::{
     livery,
     models::{Model, ModelLamp, Models, SENTRY_HEAD_SEAT, SHIP_TURRET_SEAT},
     ship_model::{
-        ShipModelAssets, ShipModelPart, insert_module_pickup, insert_ship_model, thruster_layout,
+        ShipFinish, ShipModelAssets, ShipModelPart, insert_module_pickup, insert_ship_model,
+        thruster_layout,
     },
     thruster::{Thruster, Thrusters},
 };
@@ -739,6 +741,41 @@ impl LocalSight<'_, '_> {
             .filter(|view| self.reveal.0 || drawn(view))
             .map(|view| PlayerView::own_layer(view.index));
         RenderLayers::from_iter(layers)
+    }
+}
+
+/// Which views' ships have line of sight to a spot, for effects of what isn't an observable
+/// itself.
+#[derive(SystemParam)]
+pub struct SpotSight<'w, 's> {
+    sight: LocalSight<'w, 's>,
+    ships: Query<'w, 's, &'static Position, With<Ship>>,
+    spatial: SpatialQuery<'w, 's>,
+    sections: Query<'w, 's, (), With<CrossSection>>,
+}
+
+impl SpotSight<'_, '_> {
+    /// The render layers of the views that see the middle or a side of something `radius` (m)
+    /// big round `at`, as something right in front may hide the middle. `body`, if it is one
+    /// that blocks sight, doesn't hide itself.
+    pub fn layers_seeing(&self, at: Vec2, radius: f32, body: Option<Entity>) -> RenderLayers {
+        self.sight.layers_where(|view| {
+            self.ships.get(view.ship).is_ok_and(|ship| {
+                let side = (at - ship.0).normalize_or_zero().perp() * radius;
+                let filter = SpatialQueryFilter::from_excluded_entities(
+                    std::iter::once(view.ship).chain(body),
+                );
+                [Vec2::ZERO, side, -side].into_iter().any(|offset| {
+                    !blocked_by_cross_section(
+                        &self.spatial,
+                        &self.sections,
+                        ship.0,
+                        at + offset,
+                        &filter,
+                    )
+                })
+            })
+        })
     }
 }
 
@@ -2711,7 +2748,7 @@ fn add_ship_visuals(
                 &stats.into(),
                 &modules,
                 &ship_models,
-                Some(&materials.hull_paint),
+                ShipFinish::Livery(&materials.hull_paint),
                 &mut meshes,
             );
         }
@@ -2782,7 +2819,7 @@ fn rebuild_ship_models(
             &stats.into(),
             &modules,
             &ship_models,
-            Some(&materials.hull_paint),
+            ShipFinish::Livery(&materials.hull_paint),
             &mut meshes,
         );
     }

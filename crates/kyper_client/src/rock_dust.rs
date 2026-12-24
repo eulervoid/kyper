@@ -7,17 +7,15 @@
 //! breaks (rocks are always sent to network clients, and only the server breaks them), so a
 //! `Breakup` for each would be traffic for nothing.
 
-use avian2d::prelude::{LinearVelocity, Position, Rotation, SpatialQuery, SpatialQueryFilter};
+use avian2d::prelude::{LinearVelocity, Position, Rotation};
 use bevy::{camera::visibility::RenderLayers, prelude::*};
 use kyper_sim::asteroid::AsteroidFieldConfig;
-use kyper_sim::light::blocked_by_cross_section;
 use kyper_sim::prelude::*;
 
 use crate::blast_dust::{HAZE_ALBEDO, MOTE_ALBEDO};
 use crate::breakup::{BreakupAssets, BreakupLook, Dust, spawn_burst};
-use crate::camera::PlayerView;
 use crate::hit::HitAssets;
-use crate::render::LocalSight;
+use crate::render::SpotSight;
 
 /// How far (m) past the rock's edge the cloud surely spreads: enough to show from behind a
 /// surviving piece.
@@ -89,10 +87,7 @@ fn rock_look(area: f32) -> BreakupLook {
 /// right in front may hide the middle.
 fn show_rock_dust(
     mut crumbled: MessageReader<CrumbledRock>,
-    sight: LocalSight,
-    ships: Query<&Position>,
-    spatial: SpatialQuery,
-    sections: Query<(), With<CrossSection>>,
+    sight: SpotSight,
     assets: Res<BreakupAssets>,
     hit_assets: Res<HitAssets>,
     mut commands: Commands,
@@ -100,20 +95,7 @@ fn show_rock_dust(
     for rock in crumbled.read() {
         let at = rock.position;
         let radius = (rock.area / std::f32::consts::PI).sqrt();
-        let seeing = sight.layers_where(|view: &PlayerView| {
-            ships.get(view.ship).is_ok_and(|ship| {
-                let side = (at - ship.0).normalize_or_zero().perp() * (radius + CLOUD_SPREAD);
-                [Vec2::ZERO, side, -side].into_iter().any(|offset| {
-                    !blocked_by_cross_section(
-                        &spatial,
-                        &sections,
-                        ship.0,
-                        at + offset,
-                        &SpatialQueryFilter::from_excluded_entities([view.ship]),
-                    )
-                })
-            })
-        });
+        let seeing = sight.layers_seeing(at, radius + CLOUD_SPREAD, None);
         if seeing == RenderLayers::none() {
             continue;
         }

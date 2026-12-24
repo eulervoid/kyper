@@ -1,4 +1,4 @@
-//! Explosions where ships are destroyed and where the sim's `Explosion`s (mines, seekers) go off,
+//! Explosions where ships blow up and where the sim's `Explosion`s (mines, seekers) go off,
 //! the dust, sparks and debris where a chip comes off an asteroid, the burst where a transport's
 //! cargo container is shot open, and the flash where a transport warps out at the arena edge.
 //! Presentation only.
@@ -80,7 +80,7 @@ const DEBRIS_SECS: f32 = 0.9;
 pub fn plugin(app: &mut App) {
     app.add_plugins(HanabiPlugin)
         .init_resource::<ExplosionAssets>()
-        .add_observer(explode_destroyed_ship)
+        .add_observer(explode_ship)
         .add_systems(
             Update,
             (
@@ -230,7 +230,7 @@ struct Shard {
 
 /// Only in the views whose player could see the ship right before it died: the layers
 /// `render::apply_sight` put it on. A glow never reveals a ship (PLAN §7.4).
-fn explode_destroyed_ship(
+fn explode_ship(
     add: On<Add<ShipInactive>>,
     ships: Query<(&ShipInactive, &Propagate<RenderLayers>)>,
     assets: Res<ExplosionAssets>,
@@ -241,8 +241,18 @@ fn explode_destroyed_ship(
         return;
     };
     let at = match inactive {
-        ShipInactive::Destroyed { at, .. } => at,
-        ShipInactive::Aboard | ShipInactive::Extracted { .. } => return,
+        ShipInactive::Destroyed {
+            at,
+            end: ShipEnd::Explosion,
+            ..
+        } => at,
+        // Its derelict breaks down (`crate::ship_breakdown`).
+        ShipInactive::Destroyed {
+            end: ShipEnd::Derelict,
+            ..
+        }
+        | ShipInactive::Aboard
+        | ShipInactive::Extracted { .. } => return,
     };
     if *layers == RenderLayers::none() {
         return;

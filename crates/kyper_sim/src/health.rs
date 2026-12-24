@@ -109,10 +109,13 @@ pub enum HitArea {
     Blast { centre: Vec2, radius: f32 },
 }
 
-/// Sent once when an entity's health reaches zero.
+/// Sent once when an entity's health reaches zero, with the hit that did it.
 #[derive(Message, Clone, Copy, Debug)]
 pub struct Destroyed {
     pub entity: Entity,
+    /// All the damage of the hit, more than was left to destroy.
+    pub damage: f32,
+    pub area: HitArea,
     pub point: Vec2,
     pub direction: Vec2,
     pub source: Option<Entity>,
@@ -247,6 +250,8 @@ pub(crate) fn apply_damage(
         if hp.current <= 0.0 {
             destroyed.write(Destroyed {
                 entity: hit.target,
+                damage: hit.amount,
+                area: hit.area,
                 point: hit.point,
                 direction: hit.direction,
                 source: hit.source,

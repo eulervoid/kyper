@@ -69,6 +69,7 @@ pub mod seeker;
 pub mod sentry;
 pub mod ship;
 pub mod ship_color;
+pub mod ship_end;
 pub mod ship_stats;
 pub mod slice;
 pub mod smoke;
@@ -154,6 +155,7 @@ pub mod prelude {
         Brake, Propulsion, Ship, ShipConfig, ShipControls, ShipInactive, Turret, spawn_ship,
     };
     pub use crate::ship_color::ShipColor;
+    pub use crate::ship_end::{BroughtDown, ShipEnd, ShipEndConfig};
     pub use crate::ship_stats::{CanisterMount, ModuleConfig, PlacedModule, ShipOutput, ShipStats};
     pub use crate::slice::{CrossSection, ShadowCaster, StarFootprint};
     pub use crate::smoke::{Smoke, SmokeConfig};
@@ -311,7 +313,7 @@ impl Plugin for SimPlugin {
                 input::plugin,
                 (health::plugin, part_damage::plugin, breakup::plugin),
                 impact::plugin,
-                ship::plugin,
+                (ship::plugin, ship_end::plugin),
                 weapon::plugin,
                 beam::plugin,
                 asteroid::plugin,

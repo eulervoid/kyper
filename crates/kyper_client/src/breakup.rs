@@ -79,7 +79,7 @@ const METAL_ALBEDO: Vec3 = Vec3::new(0.68, 0.72, 0.77);
 const SOOT_ALBEDO: Vec3 = Vec3::new(0.19, 0.19, 0.2);
 
 /// How a thing built breaks up: `amount` 1 for a drone.
-fn wreckage(amount: f32, shard_scale: f32, lamp: Option<LinearRgba>) -> BreakupLook {
+pub(crate) fn wreckage(amount: f32, shard_scale: f32, lamp: Option<LinearRgba>) -> BreakupLook {
     BreakupLook {
         shards: Dust {
             count: 26.0 * amount,
@@ -115,6 +115,11 @@ fn breakup_look(of: Breakable) -> BreakupLook {
         Breakable::Canister => wreckage(0.8, 1.5, None),
         Breakable::MiningRig => wreckage(1.4, 1.6, Some(crate::mining::BEACON_LIGHT.color)),
         Breakable::ShipPart => wreckage(1.0, 1.2, None),
+        // Long dead: nothing in it sparks any more.
+        Breakable::DerelictShip => BreakupLook {
+            glow: None,
+            ..wreckage(2.1, 2.0, None)
+        },
         // Its hoard glows in the crystals' colour.
         Breakable::Nest => wreckage(2.1, 2.0, lamp(CRYSTAL_COLOR)),
     }

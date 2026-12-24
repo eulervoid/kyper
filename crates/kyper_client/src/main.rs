@@ -58,6 +58,7 @@ mod salvage;
 mod screen_marks;
 mod scroll_list;
 mod shield;
+mod ship_breakdown;
 mod ship_model;
 mod shot;
 mod smoke;
@@ -148,6 +149,7 @@ fn main() -> AppExit {
                 explosion::plugin,
                 breakup::plugin,
                 part_damage::plugin,
+                ship_breakdown::plugin,
                 rock_dust::plugin,
             ),
             fog::plugin,

@@ -52,6 +52,7 @@ use crate::{
     ram::RamHit,
     rock_dust::CrumbledRock,
     shield::ShieldImpact,
+    ship_breakdown::BreakdownBurst,
     shot::ShotFired,
     warp::{OPENING_SECS, RiftOpens, RiftPassed, WarpTraveller},
 };
@@ -85,6 +86,7 @@ pub fn plugin(app: &mut App) {
                 play_sim_explosions,
                 (
                     play_breakups,
+                    play_breakdown_bursts,
                     // As the dust is shown: not for the rocks that go with the match or the
                     // ships.
                     play_crumbling_rocks
@@ -107,7 +109,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(PostUpdate, follow_ships.after(TransformSystems::Propagate))
         .add_observer(add_listener)
         .add_observer(play_shot)
-        .add_observer(play_ship_explosion);
+        .add_observer(play_ship_end);
 }
 
 /// Mutes the main bus while virtual time is paused, and gives it its volume back after.
@@ -258,6 +260,8 @@ enum SoundFile {
     Explosion,
     /// Something small and built breaking up.
     Breakup,
+    /// The hull of a ship cracking as it goes dead.
+    ShipBreakdown,
     /// A mine noticing a ship and arming.
     MineArmed,
     /// A scavenger spotting loot and setting off for it.
@@ -274,7 +278,7 @@ enum SoundFile {
 }
 
 impl SoundFile {
-    const ALL: [Self; 21] = [
+    const ALL: [Self; 22] = [
         Self::Shot,
         Self::ChargedShot,
         Self::LauncherShot,
@@ -289,6 +293,7 @@ impl SoundFile {
         Self::RamHit,
         Self::Explosion,
         Self::Breakup,
+        Self::ShipBreakdown,
         Self::MineArmed,
         Self::ScavengerSpots,
         Self::SpaceGathering,
@@ -311,9 +316,11 @@ impl SoundFile {
             Self::ShieldHit => ("sonniss/shield_hit", 1),
             Self::ShieldBreak => ("sonniss/shield_break", 1),
             // Ram hits and clamps play the metal impacts slow and loud, break-ups in between.
-            Self::HullHit | Self::RamHit | Self::Breakup | Self::DockingClamps => {
-                ("kenney/impactMetal", 5)
-            }
+            Self::HullHit
+            | Self::RamHit
+            | Self::Breakup
+            | Self::ShipBreakdown
+            | Self::DockingClamps => ("kenney/impactMetal", 5),
             // Single hits cut from one recording of rocks landing; a bump plays them slower.
             Self::RockHit | Self::RockBump | Self::RockImpact => ("sonniss/rock_hit", 7),
             Self::Explosion => ("sonniss/explosion", 1),
@@ -390,6 +397,10 @@ impl SoundFile {
             Self::Breakup => Mix {
                 volume: 0.8,
                 hearing_range: BREAKUP_HEARING_RANGE,
+            },
+            Self::ShipBreakdown => Mix {
+                volume: 1.0,
+                hearing_range: NoiseKind::ShipBreakdown.hearing_range(),
             },
             Self::MineArmed => Mix {
                 volume: 0.3,
@@ -944,6 +955,37 @@ impl OneShots<'_, '_> {
             Playing::new(seed).speed(speed + wobble(seed)),
         );
     }
+
+    /// A ship going dead: its hull cracks, its power arcs out, deep and long, and gas hisses
+    /// out of it. No boom, so it doesn't pass for an explosion.
+    fn play_breakdown(&mut self, at: Vec2, seed: u64) {
+        let wobble = wobble(seed);
+        for (file, level, speed) in [
+            (SoundFile::ShipBreakdown, 1.0, 0.45),
+            (SoundFile::ShieldBreak, 1.0, 0.4),
+            (SoundFile::DockingGas, 1.6, 0.6),
+        ] {
+            let playing = Playing::new(seed).level(level).speed(speed + wobble);
+            self.play(file, at, playing);
+        }
+    }
+}
+
+/// Something in a dead ship bursts: a small, dull bang.
+fn play_breakdown_bursts(mut bursts: MessageReader<BreakdownBurst>, mut sounds: OneShots) {
+    for burst in bursts.read() {
+        let seed = burst.seed as u64;
+        sounds.play(
+            SoundFile::Explosion,
+            burst.position,
+            Playing::new(seed).level(0.25).speed(1.9 + wobble(seed)),
+        );
+        sounds.play(
+            SoundFile::ShipBreakdown,
+            burst.position,
+            Playing::new(seed).level(0.4).speed(0.8 + wobble(seed)),
+        );
+    }
 }
 
 /// A little speed change from a seed, `0..=0.09`, so repeats don't sound mechanical.
@@ -985,17 +1027,22 @@ fn play_shot(
     sounds.play(file, position.0, playing);
 }
 
-fn play_ship_explosion(
-    add: On<Add<ShipInactive>>,
-    ships: Query<&ShipInactive>,
-    mut sounds: OneShots,
-) {
+fn play_ship_end(add: On<Add<ShipInactive>>, ships: Query<&ShipInactive>, mut sounds: OneShots) {
     let Ok(&inactive) = ships.get(add.entity) else {
         return;
     };
     match inactive {
         // Deeper than a mine or seeker going off.
-        ShipInactive::Destroyed { at, .. } => sounds.play_explosion(at, add.entity.to_bits(), 0.8),
+        ShipInactive::Destroyed {
+            at,
+            end: ShipEnd::Explosion,
+            ..
+        } => sounds.play_explosion(at, add.entity.to_bits(), 0.8),
+        ShipInactive::Destroyed {
+            at,
+            end: ShipEnd::Derelict,
+            ..
+        } => sounds.play_breakdown(at, add.entity.to_bits()),
         ShipInactive::Aboard | ShipInactive::Extracted { .. } => {}
     }
 }
@@ -1034,6 +1081,7 @@ fn play_breakups(
             Breakable::Canister => (0.8, 0.7, None),
             Breakable::ShipPart => (1.0, 0.75, Some(1.1)),
             Breakable::Nest => (1.0, 0.5, None),
+            Breakable::DerelictShip => (0.9, 0.55, None),
         };
         sounds.play(
             SoundFile::Breakup,

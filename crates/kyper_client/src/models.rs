@@ -385,7 +385,7 @@ impl Model {
         match kind {
             DerelictKind::Wreck => Some(Model::Wreck),
             DerelictKind::Satellite => Some(Model::Satellite),
-            DerelictKind::Ship(_) => None,
+            DerelictKind::Ship(_) | DerelictKind::GuardShip(_) => None,
         }
     }
 }

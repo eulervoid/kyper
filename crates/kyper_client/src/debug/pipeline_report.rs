@@ -1,6 +1,6 @@
 //! `KYPER_PIPELINE_REPORT=1`: logs which pipelines compile in which frame and how long the
 //! frame waits for them, to find the freezes they cause; and how long the warm-up and its
-//! longest frame took.
+//! longest frame took, and how many stuttered.
 //!
 //! Metal keeps compiled shaders on disk, per app, so only the first start is slow. For a cold
 //! start, run a copy of the binary from an `.app` bundle with a bundle identifier not used
@@ -33,6 +33,7 @@ pub(super) fn plugin(app: &mut App) {
             started: Instant::now(),
             last_frame: Instant::now(),
             longest_warm_up_frame: Duration::ZERO,
+            long_warm_up_frames: 0,
             frame: 0,
             state: GameState::default(),
             ready: Vec::new(),
@@ -47,6 +48,9 @@ pub(super) fn plugin(app: &mut App) {
         );
 }
 
+/// Frames longer than this show as a stutter.
+const LONG_FRAME: Duration = Duration::from_millis(40);
+
 #[derive(Resource)]
 struct PipelineReport {
     started: Instant,
@@ -56,6 +60,8 @@ struct PipelineReport {
     /// The longest frame of the warm-up after its first compiling one, which shows the
     /// loading screen.
     longest_warm_up_frame: Duration,
+    /// How many of the same frames took longer than [`LONG_FRAME`].
+    long_warm_up_frames: u32,
     /// Whether each pipeline of the cache was ready when last looked at.
     ready: Vec<bool>,
 }
@@ -71,13 +77,18 @@ fn extract_frame(
         (GameState::WarmUp, GameState::WarmUp) => {
             if frame.0 > 2 {
                 report.longest_warm_up_frame = report.longest_warm_up_frame.max(frame_time);
+                if frame_time > LONG_FRAME {
+                    report.long_warm_up_frames += 1;
+                }
             }
         }
         (GameState::WarmUp, _) => info!(
-            "KYPER_PIPELINE_REPORT: {:.2} s, frame {}: warm-up over, its longest frame took {:.0} ms",
+            "KYPER_PIPELINE_REPORT: {:.2} s, frame {}: warm-up over, its longest frame took {:.0} ms, {} took over {} ms",
             report.started.elapsed().as_secs_f32(),
             frame.0,
             report.longest_warm_up_frame.as_secs_f32() * 1000.0,
+            report.long_warm_up_frames,
+            LONG_FRAME.as_millis(),
         ),
         _ => {}
     }

@@ -7,7 +7,10 @@
 //! arrive, and returns them one by one: first those of the loading screen, then as many per
 //! frame as compile within [`FRAME_BUDGET`].
 //!
-//! Pipelines that share a shader still compile together, once it is through.
+//! Pipelines that share a shader still compile together, once it is through, and with a cold
+//! cache even one takes longer than a frame. So once a frame turns out to compile that long,
+//! `compile_ahead` compiles everything on threads of its own first, while the gate stays shut.
+//! Where Bevy itself compiles beside the frame (not on macOS), that never comes to pass.
 
 use std::sync::{
     Arc,
@@ -30,15 +33,18 @@ use bevy::{
     shader::{ShaderCacheError, ShaderDefVal, ShaderImport},
 };
 
-use super::WarmUp;
+use super::compile_ahead::CompileAhead;
+use super::{QUIET_FRAMES, WarmUp};
 use crate::GameState;
 
 /// No further shader goes through in a frame that compiled for this long. Shaders that Metal
 /// has on disk take a few ms each, so a warm start isn't held up; one it doesn't have mostly
 /// takes longer than this by itself.
 const FRAME_BUDGET: Duration = Duration::from_millis(50);
+/// The same for shaders compiled ahead, so that the loading screen keeps moving meanwhile.
+const FRAME_BUDGET_AHEAD: Duration = Duration::from_millis(5);
 /// A frame that compiled for this long had shaders that Metal doesn't have on disk.
-const COLD_COMPILE: Duration = Duration::from_millis(150);
+const COLD_COMPILE: Duration = Duration::from_millis(100);
 
 /// The ends of the paths of the shaders that draw the loading screen: the UI's, and those that
 /// bring a camera's image to the window. One that is missing here only shows it later.
@@ -116,7 +122,7 @@ impl CompileProgress {
         self.0.waiting.load(Ordering::Relaxed)
     }
 
-    /// Whether some shaders weren't on disk, so that each new pipeline may take long.
+    /// Whether some shaders weren't on disk, so that all compile ahead.
     pub fn is_cold(&self) -> bool {
         self.0.cold.load(Ordering::Relaxed)
     }
@@ -133,16 +139,22 @@ enum Opening {
     Everything,
 }
 
-/// Render world: the shaders held back.
+/// Render world: holds shaders back.
 #[derive(Resource, Default)]
 pub(crate) struct ShaderGate {
     opening: Opening,
-    held: HashMap<AssetId<Shader>, Shader>,
+    /// All shaders that arrived, held back or not.
+    shaders: HashMap<AssetId<Shader>, Shader>,
+    held: HashSet<AssetId<Shader>>,
     /// What any shader imports. A shader that needs one of these doesn't wait for it but
     /// fails, so they are never held.
     imported: HashSet<ShaderImport>,
     /// How long this frame waited for the pipelines let through.
     waited: Duration,
+    /// Only with a cold cache.
+    ahead: Option<CompileAhead>,
+    /// How many frames in a row nothing compiled there.
+    quiet_frames_ahead: u32,
 }
 
 impl ShaderGate {
@@ -161,14 +173,43 @@ impl ShaderGate {
             .filter(|pipeline| !matches!(pipeline.state, CachedPipelineState::Ok(_)))
             .flat_map(|pipeline| shaders_of(&pipeline.descriptor))
             .flatten()
-            .find(|id| {
-                self.held.get(id).is_some_and(|shader| match self.opening {
-                    Opening::LoadingScreen => LOADING_SCREEN_SHADERS
-                        .iter()
-                        .any(|path| shader.path.ends_with(path)),
-                    Opening::Budgeted | Opening::Everything => true,
-                })
-            })
+            .find(|id| self.held.contains(id) && self.may_pass(id))
+    }
+
+    fn may_pass(&self, id: &AssetId<Shader>) -> bool {
+        match self.opening {
+            Opening::LoadingScreen => LOADING_SCREEN_SHADERS
+                .iter()
+                .any(|path| self.shaders[id].path.ends_with(path)),
+            Opening::Budgeted | Opening::Everything => true,
+        }
+    }
+
+    /// Hands what waits to [`CompileAhead`].
+    fn compile_ahead(&mut self, cache: &PipelineCache) {
+        let Some(ahead) = &mut self.ahead else {
+            return;
+        };
+        ahead.update();
+        for (index, pipeline) in cache.pipelines().enumerate() {
+            if !matches!(pipeline.state, CachedPipelineState::Ok(_)) {
+                ahead.compile(index, &pipeline.descriptor);
+            }
+        }
+        if ahead.is_compiling() {
+            self.quiet_frames_ahead = 0;
+        } else {
+            self.quiet_frames_ahead += 1;
+        }
+    }
+
+    /// Whether to hold everything back for now, as some of it still compiles ahead or more is
+    /// likely to turn up: a pipeline that does after its shader went through holds the frame up.
+    fn waits_for_ahead(&self) -> bool {
+        match self.opening {
+            Opening::LoadingScreen | Opening::Everything => false,
+            Opening::Budgeted => self.ahead.is_some() && self.quiet_frames_ahead < QUIET_FRAMES,
+        }
     }
 }
 
@@ -236,14 +277,17 @@ fn hold_shaders(
     }
     for (id, shader) in arrived.0.drain(..) {
         cache.remove_shader(id);
-        gate.held.insert(id, shader);
+        if let Some(ahead) = &gate.ahead {
+            ahead.add_shader(id, &shader);
+        }
+        gate.held.insert(id);
+        gate.shaders.insert(id, shader);
     }
-    let imported: Vec<_> = gate
+    let imported = gate
         .held
-        .extract_if(|_, shader| gate.imported.contains(&shader.import_path))
-        .collect();
-    for (id, shader) in imported {
-        return_shader(&mut cache, &device, id, shader);
+        .extract_if(|id| gate.imported.contains(&gate.shaders[id].import_path));
+    for id in imported {
+        set_shader(&mut cache, &device, id, gate.shaders[&id].clone());
     }
 }
 
@@ -255,16 +299,30 @@ pub(crate) fn release_shaders(
     let start = Instant::now();
     // Takes in what this frame queued.
     cache.process_queue();
-    while start.elapsed() < FRAME_BUDGET
-        && let Some(id) = gate.next_wanted(&cache)
-        && let Some(shader) = gate.held.remove(&id)
-    {
-        return_shader(&mut cache, &device, id, shader);
-        // One call queues again what waited for the shader, the next compiles it.
-        cache.process_queue();
-        cache.process_queue();
+    gate.compile_ahead(&cache);
+    if !gate.waits_for_ahead() {
+        let budget = match gate.ahead {
+            Some(_) => FRAME_BUDGET_AHEAD,
+            None => FRAME_BUDGET,
+        };
+        while start.elapsed() < budget
+            && let Some(id) = gate.next_wanted(&cache)
+        {
+            gate.held.remove(&id);
+            set_shader(&mut cache, &device, id, gate.shaders[&id].clone());
+            // One call queues again what waited for the shader, the next compiles it.
+            cache.process_queue();
+            cache.process_queue();
+        }
     }
     gate.waited = start.elapsed();
+    if gate.waited > COLD_COMPILE && gate.ahead.is_none() {
+        let ahead = CompileAhead::start(&device);
+        for (id, shader) in &gate.shaders {
+            ahead.add_shader(*id, shader);
+        }
+        gate.ahead = Some(ahead);
+    }
 }
 
 fn release_everything(
@@ -272,14 +330,17 @@ fn release_everything(
     mut cache: ResMut<PipelineCache>,
     device: Res<RenderDevice>,
 ) {
-    for (id, shader) in gate.held.drain() {
-        return_shader(&mut cache, &device, id, shader);
+    let gate = &mut *gate;
+    for id in gate.held.drain() {
+        set_shader(&mut cache, &device, id, gate.shaders[&id].clone());
     }
+    gate.shaders.clear();
+    gate.ahead = None;
 }
 
-/// Puts a shader into the cache as Bevy's `PipelineCache::extract_shaders` does: with the
+/// Puts a shader into a cache as Bevy's `PipelineCache::extract_shaders` does: with the
 /// definitions that `PipelineCache::new` gives every shader. Compare them when updating Bevy.
-fn return_shader(
+pub(super) fn set_shader(
     cache: &mut PipelineCache,
     device: &RenderDevice,
     id: AssetId<Shader>,
@@ -324,23 +385,28 @@ fn count_pipelines(
     cache: Res<PipelineCache>,
     gate: Res<ShaderGate>,
     progress: Res<CompileProgress>,
-    mut ready_before: Local<u32>,
+    mut compiled_before: Local<u32>,
 ) {
-    let (mut ready, mut known) = (0, 0);
-    let mut compiling = false;
-    for pipeline in cache.pipelines() {
+    let ahead = gate.ahead.as_ref();
+    // Those compiled ahead count as ready, as Bevy hardly takes time for them.
+    let (mut ready, mut compiled, mut known) = (0, 0, 0);
+    let mut compiling = ahead.is_some_and(CompileAhead::is_compiling);
+    for (index, pipeline) in cache.pipelines().enumerate() {
         known += 1;
         match &pipeline.state {
             CachedPipelineState::Ok(_)
             | CachedPipelineState::Err(
                 ShaderCacheError::ProcessShaderError(_) | ShaderCacheError::CreateShaderModule(_),
-            ) => ready += 1,
+            ) => {
+                compiled += 1;
+                ready += 1;
+            }
             CachedPipelineState::Creating(_) => compiling = true,
             CachedPipelineState::Queued
             | CachedPipelineState::Err(
                 ShaderCacheError::ShaderNotLoaded(_)
                 | ShaderCacheError::ShaderImportNotYetAvailable,
-            ) => {}
+            ) => ready += u32::from(ahead.is_some_and(|ahead| ahead.is_done(index))),
         }
     }
     let counts = &progress.0;
@@ -349,13 +415,11 @@ fn count_pipelines(
     counts
         .waiting
         .store(gate.next_wanted(&cache).is_some(), Ordering::Relaxed);
-    if gate.waited > COLD_COMPILE {
-        counts.cold.store(true, Ordering::Relaxed);
-    }
-    if compiling || ready != *ready_before {
+    counts.cold.store(ahead.is_some(), Ordering::Relaxed);
+    if compiling || compiled != *compiled_before {
         progress.restart_quiet_frames();
     } else {
         counts.quiet_frames.fetch_add(1, Ordering::Relaxed);
     }
-    *ready_before = ready;
+    *compiled_before = compiled;
 }

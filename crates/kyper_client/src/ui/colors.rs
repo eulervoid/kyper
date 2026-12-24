@@ -106,11 +106,12 @@ pub fn thing_name(class: Rarity) -> Color {
     }
 }
 
-/// The frame round the icon of a thing of this class. Common ones have none.
+/// The frame round the icon of a thing of this class: fainter than its name, as rows of them
+/// stand close together. Common ones have none.
 pub fn thing_frame(class: Rarity) -> Color {
     match class {
         Rarity::Common => Color::NONE,
-        Rarity::Rare | Rarity::Exotic | Rarity::Legendary => rarity(class),
+        Rarity::Rare | Rarity::Exotic | Rarity::Legendary => rarity(class).with_alpha(0.5),
     }
 }
 
@@ -130,4 +131,31 @@ const fn faded(color: Color, opacity: f32) -> Color {
         panic!("the colours here are sRGB");
     };
     Color::srgba(srgba.red, srgba.green, srgba.blue, opacity)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::evac_color;
+
+    #[test]
+    fn legendary_passes_for_no_other_signal() {
+        let others = [
+            ("text", TEXT),
+            ("common", COMMON),
+            ("rare", RARE),
+            ("exotic", EXOTIC),
+            ("loss", LOSS),
+            ("success", SUCCESS),
+            ("refusal", REFUSAL),
+            ("damaged part", DAMAGED_PART),
+            ("own evac", evac_color(true)),
+            ("other's evac", evac_color(false)),
+        ];
+        for (name, other) in others {
+            let [legendary, other] = [LEGENDARY, other].map(|color| Oklaba::from(color).to_vec3());
+            let difference = legendary.distance(other);
+            assert!(difference > 0.15, "{name}: {difference}");
+        }
+    }
 }

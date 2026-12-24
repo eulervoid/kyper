@@ -289,7 +289,7 @@ struct Description {
 struct DetailsIcon;
 
 /// A line of the details of what is focused.
-#[derive(Component, Debug, Clone, Copy)]
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
 enum DetailsText {
     Name,
     Description,
@@ -1129,7 +1129,7 @@ fn show_details(
     (things, descriptions): (Query<(&RowThing, Has<FreePart>)>, Query<&Description>),
     (preferences, rules): (Query<&Preference>, Query<&MatchRule>),
     mut details_icons: Query<(&mut IconNode, &mut ImageNode, &mut Node), With<DetailsIcon>>,
-    mut lines: Query<(&DetailsText, &mut PromptText)>,
+    mut lines: Query<(&DetailsText, &mut PromptText, &mut TextColor)>,
 ) {
     let focused = focus.get();
     let (thing, is_free) = focused
@@ -1172,7 +1172,14 @@ fn show_details(
     let credits = profiles
         .get(player.0)
         .map_or(0, |profile| profile.stash.credits());
-    for (line, mut text) in &mut lines {
+    for (line, mut text, mut color) in &mut lines {
+        if *line == DetailsText::Name {
+            let name_color = match thing.map(Thing::rarity) {
+                None | Some(Rarity::Common) => colors::EMPHASIS,
+                Some(class) => colors::thing_name(class),
+            };
+            color.set_if_neq(TextColor(name_color));
+        }
         let shown = match (thing, line) {
             (None, DetailsText::Description) => explanation.clone().unwrap_or_else(|| prompt!["WHAT YOU TAKE IN IS LOST IF YOUR SHIP IS. LEAVE ON A TRANSPORT TO KEEP IT AND WHAT YOU FOUND."]),
             (None, DetailsText::Name) => {

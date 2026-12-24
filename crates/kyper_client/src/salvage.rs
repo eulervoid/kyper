@@ -26,7 +26,7 @@ use crate::render::{
     BEAM_Z, CANNON_COLOR, CHARGE_CANNON_COLOR, CRYSTAL_COLOR, DECOY_COLOR, DROPPED_MINE_COLOR,
     EMP_COLOR, FLARE_COLOR, GRENADE_LAUNCHER_COLOR, LocalSight, MINING_LASER_COLOR,
     MINING_RIG_COLOR, MODULE_COLOR, PROBE_COLOR, REPAIR_KIT_COLOR, ROCKET_COLOR,
-    SHIELD_CHARGE_COLOR, SMOKE_COLOR, glow_disc,
+    SHIELD_CHARGE_COLOR, SMOKE_COLOR, WARP_BEACON_COLOR, glow_disc,
 };
 use crate::roster::InputDevice;
 use crate::ship_model::{ShipFinish, ShipModelAssets, insert_ship_model};
@@ -86,6 +86,7 @@ struct SalvageAssets {
     smoke: Handle<SceneMaterial>,
     decoy: Handle<SceneMaterial>,
     mining_rig: Handle<SceneMaterial>,
+    warp_beacon: Handle<SceneMaterial>,
     mining_laser: Handle<SceneMaterial>,
     cannon: Handle<SceneMaterial>,
     charge_cannon: Handle<SceneMaterial>,
@@ -140,6 +141,7 @@ impl FromWorld for SalvageAssets {
             smoke: glowing(SMOKE_COLOR, 3.0),
             decoy: glowing(DECOY_COLOR, 3.0),
             mining_rig: glowing(MINING_RIG_COLOR, 3.0),
+            warp_beacon: glowing(WARP_BEACON_COLOR, 3.0),
             mining_laser: glowing(MINING_LASER_COLOR, 3.0),
             cannon: glowing(CANNON_COLOR, 3.0),
             charge_cannon: glowing(CHARGE_CANNON_COLOR, 3.0),
@@ -512,6 +514,7 @@ fn watch_salvage(
                     Pickup::Item(ItemKind::Smoke) => &assets.smoke,
                     Pickup::Item(ItemKind::Decoy) => &assets.decoy,
                     Pickup::Item(ItemKind::MiningRig) => &assets.mining_rig,
+                    Pickup::Item(ItemKind::WarpBeacon) => &assets.warp_beacon,
                     Pickup::Weapon(WeaponKind::MiningLaser) => &assets.mining_laser,
                     Pickup::Weapon(WeaponKind::Cannon) => &assets.cannon,
                     Pickup::Weapon(WeaponKind::ChargeCannon) => &assets.charge_cannon,

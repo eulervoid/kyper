@@ -569,6 +569,7 @@ mod tests {
 
     use bevy::state::app::StatesPlugin;
     use bevy_replicon::shared::server_entity_map::ServerEntityMap;
+    use kyper_sim::transport::WarpOutTraveller;
     use kyper_sim::weapon::ProjectileKind;
     use lightyear::prelude::server::ClientOf;
 
@@ -720,6 +721,7 @@ mod tests {
             until_tick,
         };
         let warp_out = WarpOut {
+            traveller: WarpOutTraveller::Ship,
             direction: Dir2::Y,
             until_tick,
         };

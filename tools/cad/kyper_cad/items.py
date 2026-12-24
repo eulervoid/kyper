@@ -113,3 +113,19 @@ def data_core():
         pieces.append(paint(turn * Pos(138, 0, 72) * Box(76, 16, 10, align=MIN_Z), style.TEAM, "track"))
         pieces.append(paint(turn * Rot(0, 0, 30) * Pos(226, 0, -112) * Box(52, 120, 196, align=MIN_Z), style.PLATE, "guard"))
     return Compound(children=pieces, label="item_data_core")
+
+
+def warp_beacon():
+    """A lit core held between two heavy half rings that don't meet: the ring of a transport's
+    warp drive, small enough to carry."""
+    pieces = [paint(Sphere(92), style.TEAM, "core")]
+    pieces.append(disc(0, 0, -96, 128, 60, style.DARK, "socket", 14))
+    gap = Pos(0, 0, 0) * Box(130, 700, 300)
+    pieces.append(paint(ring(290, 214, 84, -42) - gap, style.PLATE, "drive_ring"))
+    pieces.append(paint(ring(262, 240, 12, 42) - gap, style.TEAM, "coil"))
+    for side in (-1, 1):
+        pieces.append(block(side * 170, 0, -34, 100, 64, 68, style.HULL, "strut", 10))
+        for angle in (-42, 42):
+            clamp = Rot(0, 0, angle + (180 if side < 0 else 0)) * Pos(252, 0, -58) * Box(96, 54, 116, align=MIN_Z)
+            pieces.append(paint(clamp, style.DARK, "clamp"))
+    return Compound(children=pieces, label="item_warp_beacon")

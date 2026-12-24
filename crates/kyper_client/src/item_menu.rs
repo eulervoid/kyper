@@ -126,7 +126,7 @@ impl ItemMenu {
 
 /// The item a tap uses: the chosen one while the hold has it; when it has run out, another
 /// of its family (a drone probe for the last basic probe); failing that, the first kind the
-/// hold has.
+/// hold has. A warp beacon ends the run, so it is only ever ready once chosen.
 pub fn ready_item(chosen: ReadyItem, hold: &Hold) -> Option<ItemKind> {
     let carried = |kind: &ItemKind| hold.count(*kind) > 0;
     let family = |kind: ItemKind| -> &'static [ItemKind] {
@@ -142,6 +142,7 @@ pub fn ready_item(chosen: ReadyItem, hold: &Hold) -> Option<ItemKind> {
             ItemKind::Smoke => &[ItemKind::Smoke],
             ItemKind::Decoy => &[ItemKind::Decoy],
             ItemKind::MiningRig => &[ItemKind::MiningRig],
+            ItemKind::WarpBeacon => &[ItemKind::WarpBeacon],
         }
     };
     chosen
@@ -152,7 +153,12 @@ pub fn ready_item(chosen: ReadyItem, hold: &Hold) -> Option<ItemKind> {
                 .0
                 .and_then(|kind| family(kind).iter().copied().find(carried))
         })
-        .or_else(|| ItemKind::ALL.into_iter().find(carried))
+        .or_else(|| {
+            ItemKind::ALL
+                .into_iter()
+                .filter(|kind| *kind != ItemKind::WarpBeacon)
+                .find(carried)
+        })
 }
 
 /// The direction of `kind`'s slice (unit, Y up): clockwise from the top in
@@ -456,6 +462,15 @@ mod tests {
             Some(ItemKind::RepairKit)
         );
         assert_eq!(ready_item(ReadyItem(None), &Hold::default()), None);
+    }
+
+    #[test]
+    fn a_warp_beacon_is_ready_only_once_chosen() {
+        let hold = hold_with(&[(ItemKind::WarpBeacon, 1)]);
+        let beacon = Some(ItemKind::WarpBeacon);
+        assert_eq!(ready_item(ReadyItem(None), &hold), None);
+        assert_eq!(ready_item(ReadyItem(Some(ItemKind::Rocket)), &hold), None);
+        assert_eq!(ready_item(ReadyItem(beacon), &hold), beacon);
     }
 
     #[test]

@@ -591,16 +591,25 @@ impl MapEntities for Transport {
 /// How long (ticks) a [`WarpOut`] stays around: long enough to replicate and be shown.
 pub const WARP_OUT_TICKS: u64 = 32;
 
-/// Where a transport warped out at the arena edge. Short-lived, like an `Explosion`, so
-/// clients show the flash from replicated state after the transport itself is gone.
+/// Where a transport warped out at the arena edge, or a ship with a warp beacon
+/// ([`crate::warp_beacon`]). Short-lived, like an `Explosion`, so
+/// clients show the flash from replicated state after the transport or ship itself is gone.
 #[derive(Component, Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 #[require(DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 pub struct WarpOut {
-    /// The way the transport was flying.
+    pub traveller: WarpOutTraveller,
+    /// The way the transport was flying, or the ship's nose pointed.
     pub direction: Dir2,
     /// Despawned at this tick.
     pub until_tick: u64,
+}
+
+/// What warped out.
+#[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WarpOutTraveller {
+    Transport,
+    Ship,
 }
 
 /// How long a ship has held the beacon button so far (0 when released).
@@ -1099,6 +1108,7 @@ pub(crate) fn fly_transports(
             commands.spawn((
                 Name::new("Warp out"),
                 WarpOut {
+                    traveller: WarpOutTraveller::Transport,
                     direction: Dir2::new(velocity.0).unwrap_or(Dir2::Y),
                     until_tick: tick.0 + WARP_OUT_TICKS,
                 },

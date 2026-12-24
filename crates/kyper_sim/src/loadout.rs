@@ -247,18 +247,18 @@ pub struct TakenIn(pub Gear);
 #[reflect(Component)]
 pub struct Haul {
     /// The crystals its transports carried out, with the ship or without it (hauled off in
-    /// canisters or over the tether), and, when the ship left on one, its fitted weapon,
+    /// canisters or over the tether), and, when the ship left on one or with a warp beacon, its fitted weapon,
     /// everything else in its hold and its own modules, without the free ship's cannon. Damaged
     /// parts come out damaged, and broken ones not at all.
     pub extracted: Gear,
-    /// What became of each own part that can break of the ship that left on a transport, in the
+    /// What became of each own part that can break of the ship that left the arena, in the
     /// order of [`Spine::breakable_modules`](crate::fitting::Spine::breakable_modules), so its
     /// loadout can follow; empty if there was none.
     #[serde(default)]
     pub extracted_parts: Vec<ExtractedPart>,
 }
 
-/// An own engine, pair of jets or cargo pod of a ship that left on a transport.
+/// An own engine, pair of jets or cargo pod of a ship that left the arena.
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ExtractedPart {
     pub module: Module,
@@ -267,7 +267,8 @@ pub struct ExtractedPart {
 }
 
 impl Haul {
-    /// The ship leaves on a transport whose containers hold `load`: that, its fitted weapon,
+    /// The ship leaves the arena with `load`, what its transport's containers hold or, with a warp
+    /// beacon, all its crystals: that, its fitted weapon,
     /// the gear in its hold and its own modules go into the haul, and its loadout is safe. It
     /// comes back (in a respawn match) with the free loadout. Crystals still in its hold found
     /// no intact container, so they stay behind.

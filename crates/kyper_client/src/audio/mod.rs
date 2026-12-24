@@ -266,7 +266,7 @@ enum SoundFile {
     MineArmed,
     /// A scavenger spotting loot and setting off for it.
     ScavengerSpots,
-    /// Space gathering for a transport's warp, for [`OPENING_SECS`].
+    /// Space gathering for a warp, for [`OPENING_SECS`].
     SpaceGathering,
     SpaceTearing,
     /// A transport's docking arms unfolding, reaching or folding.
@@ -931,20 +931,32 @@ impl OneShots<'_, '_> {
     /// Plays a variation of `file` at `at`, picked by `playing.seed`, so a burst doesn't
     /// repeat one recording. Silent without an audio output.
     fn play(&mut self, file: SoundFile, at: Vec2, playing: Playing) {
+        self.spawn(file, playing, Transform::from_translation(at.extend(0.0)));
+    }
+
+    /// Like [`Self::play`], where `source` is, and only as long as it is there.
+    fn play_on(&mut self, source: Entity, file: SoundFile, playing: Playing) {
+        if let Some(sound) = self.spawn(file, playing, Transform::default()) {
+            self.commands.entity(sound).insert(ChildOf(source));
+        }
+    }
+
+    fn spawn(&mut self, file: SoundFile, playing: Playing, transform: Transform) -> Option<Entity> {
         if !self.has_output() {
-            return;
+            return None;
         }
         let variations = &self.files.0[file as usize];
         let sample = variations[(playing.seed % variations.len() as u64) as usize].clone();
         let mix = file.mix();
-        self.commands.spawn((
+        let sound = self.commands.spawn((
             Name::new("One-shot sound"),
             OneShotPool,
             SamplePlayer::new(sample),
             PlaybackSettings::default().with_speed(playing.speed),
             sample_effects![mix.spatial(playing.level)],
-            Transform::from_translation(at.extend(0.0)),
+            transform,
         ));
+        Some(sound.id())
     }
 
     /// An explosion; `speed` below 1 makes it bigger.
@@ -1258,26 +1270,29 @@ fn play_guard_flankers(
     }
 }
 
-/// Space gathering for a transport's warp. The sound ends as the warp comes, so for one that
-/// comes sooner (a transport leaving) it runs faster.
+/// Space gathering for a warp, heard until something goes through the rift or it has closed again.
+/// The sound ends as the warp comes, so it runs faster for one that comes sooner (a transport
+/// leaving) and slower, and so deeper, for one that is told earlier (a ship's).
 fn play_gathering_space(mut gathers: MessageReader<RiftOpens>, mut sounds: OneShots) {
     for gather in gathers.read() {
         let speed = OPENING_SECS / gather.secs_left.max(1.0);
-        sounds.play(
+        sounds.play_on(
+            gather.rift,
             SoundFile::SpaceGathering,
-            gather.at,
             Playing::new(0).speed(speed as f64),
         );
     }
 }
 
-/// Space tearing open: deep for a transport, higher and quieter for each Guard.
+/// Space tearing open: deep for a transport, higher for a ship, higher still and quieter for
+/// each Guard.
 fn play_torn_space(mut torn: MessageReader<RiftPassed>, mut sounds: OneShots) {
     for (index, tear) in torn.read().enumerate() {
         let seed = index as u64 * 5;
         let (level, speed) = match tear.traveller {
             WarpTraveller::ArrivingTransport => (1.0, 0.85),
             WarpTraveller::LeavingTransport => (1.0, 0.95),
+            WarpTraveller::LeavingShip => (0.8, 1.15),
             WarpTraveller::Guard => (0.4, 1.5),
         };
         sounds.play(

@@ -107,6 +107,9 @@ pub(super) fn description(
         Thing::Item(ItemKind::MiningRig) => {
             "DRILLS A ROCK ON ITS OWN, FASTER THAN A SHIP AND WITH LESS LOST, INTO CANISTERS OF 40. LOUD, AND ANYONE CAN TAKE THEM: GUARD IT."
         }
+        Thing::Item(ItemKind::WarpBeacon) => {
+            "TAKES THE SHIP OUT ON THE SPOT WITH ALL IT CARRIES, AS IF A TRANSPORT HAD: NO ZONE, NO LANE. GOOD FOR ONE USE."
+        }
         Thing::Item(ItemKind::Mine) => {
             "BLOWS UP ON ANY SHIP THAT COMES CLOSE, YOURS TOO. HARMLESS FOR 2 S AFTER IT IS DROPPED."
         }
@@ -274,6 +277,9 @@ pub(super) fn usage(
         }
         Thing::Item(ItemKind::Mine | ItemKind::EmpMine) => item_use("DROPPED BEHIND YOU"),
         Thing::Item(ItemKind::Smoke) => item_use("DROPPED WHERE YOU ARE"),
+        Thing::Item(ItemKind::WarpBeacon) => item_use(
+            "TAKES 5 S, WHILE EVERYONE NEARBY SEES AND HEARS SPACE GATHER. HITS DON'T STOP IT, LOSING THE SHIP DOES",
+        ),
         Thing::Item(ItemKind::MiningRig) => item_use(&format!(
             "SET ON THE ROCK YOUR AIM POINTS AT, UP TO {} OFF",
             units::length(rigs.reach)

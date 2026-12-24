@@ -152,7 +152,8 @@ impl UseGlow {
                 kind: used,
                 done_tick,
             }) if *used == kind => {
-                let left = done_tick.saturating_sub(tick.0) as f32 / config.use_ticks.max(1) as f32;
+                let left = done_tick.saturating_sub(tick.0) as f32
+                    / config.ticks_to_use(kind).max(1) as f32;
                 self.progress = (1.0 - left).clamp(0.0, 1.0);
                 self.level = (self.level + step).min(1.0);
             }

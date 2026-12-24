@@ -10483,6 +10483,170 @@ fn repair_kit_mends_the_main_parts() {
     assert_eq!(item_count(&app, ship, ItemKind::RepairKit), 0);
 }
 
+fn warp_beacon_ticks(app: &App) -> u32 {
+    app.world().resource::<ItemConfig>().warp_beacon_ticks
+}
+
+/// A warp beacon takes the ship out where it is, hits or not, with what a transport would have
+/// taken out. In a respawn match it comes back with the free loadout.
+#[test]
+fn a_warp_beacon_takes_the_ship_out_on_the_spot() {
+    let mut app = empty_app();
+    let ship = spawn_outfitted_ship(&mut app, Vec2::new(3.0, -5.0));
+    give_items(&mut app, ship, ItemKind::WarpBeacon, 1);
+    app.world_mut()
+        .get_mut::<Hold>(ship)
+        .unwrap()
+        .set_crystals(common(7));
+
+    press_use(&mut app, ship, ItemKind::WarpBeacon);
+    for _ in 0..warp_beacon_ticks(&app) / 2 {
+        app.update();
+    }
+    let now = *app.world().resource::<SimTick>();
+    let ears = pos(&app, ship) + Vec2::X * 75.0;
+    let listener = app.world_mut().spawn_empty().id();
+    let heard = app.world().resource::<Noises>().heard_last_tick(
+        listener,
+        ears,
+        &Sight::default(),
+        SimTick(now.0 + 1),
+    );
+    assert_eq!(heard.map(|noise| noise.source), Some(ship), "heard afar");
+    assert!(app.world().get::<Exposure>(ship).unwrap().until_tick > now.0);
+    hit(&mut app, ship, 5.0);
+    for _ in 0..warp_beacon_ticks(&app) / 2 - 2 {
+        app.update();
+    }
+    assert!(app.world().get::<ShipInactive>(ship).is_none(), "not yet");
+    let spot = pos(&app, ship);
+    run_until(&mut app, 4, |app| {
+        app.world().get::<ShipInactive>(ship).is_some()
+    });
+
+    assert!(matches!(
+        app.world().get::<ShipInactive>(ship),
+        Some(ShipInactive::Extracted { banked, respawn_tick: Some(_) }) if banked.units() == 7
+    ));
+    let warp_out = app.world_mut().query::<&WarpOut>().single(app.world());
+    assert_eq!(warp_out.unwrap().traveller, WarpOutTraveller::Ship);
+    assert!(warp_outs(&mut app)[0].distance(spot) < 0.5);
+    let extracted = Gear {
+        crystals: common(7),
+        ..test_loadout().gear()
+    };
+    assert_eq!(app.world().get::<Haul>(ship).unwrap().extracted, extracted);
+
+    run_until(&mut app, 64 * 10, |app| {
+        app.world().get::<ShipInactive>(ship).is_none()
+    });
+    app.update();
+    assert!(is_free(&app, ship), "it comes back with the free loadout");
+    assert_eq!(item_use(&app, ship), ItemUse::Idle);
+    assert_eq!(app.world().get::<Haul>(ship).unwrap().extracted, extracted);
+}
+
+#[test]
+fn a_warp_beacon_banks_the_canisters_on_the_ships_mounts() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    give_items(&mut app, ship, ItemKind::WarpBeacon, 1);
+    load_crystals(&mut app, ship, 5);
+    mount_canister(&mut app, ship, 0, 40);
+    press_use(&mut app, ship, ItemKind::WarpBeacon);
+    let ticks = warp_beacon_ticks(&app);
+    run_until(&mut app, ticks + 4, |app| {
+        app.world().get::<ShipInactive>(ship).is_some()
+    });
+    let haul = app.world().get::<Haul>(ship).unwrap();
+    assert_eq!(haul.extracted.crystals.units(), 45);
+    assert_eq!(mounts(&app, ship).mounted().count(), 0);
+}
+
+#[test]
+fn a_ship_destroyed_while_space_gathers_stays_and_drops_its_warp_beacon() {
+    let mut app = empty_app();
+    let ship = spawn_outfitted_ship(&mut app, Vec2::ZERO);
+    spare_what_is_aboard(&mut app);
+    give_items(&mut app, ship, ItemKind::WarpBeacon, 1);
+    press_use(&mut app, ship, ItemKind::WarpBeacon);
+    for _ in 0..warp_beacon_ticks(&app) / 2 {
+        app.update();
+    }
+    destroy_ship(&mut app, ship);
+    let dropped = app
+        .world_mut()
+        .query::<&Pickup>()
+        .iter(app.world())
+        .filter(|pickup| **pickup == Pickup::Item(ItemKind::WarpBeacon))
+        .count();
+    assert_eq!(dropped, 1, "for the hunter");
+    for _ in 0..warp_beacon_ticks(&app) {
+        app.update();
+        assert!(warp_outs(&mut app).is_empty());
+    }
+    assert_eq!(app.world().get::<Haul>(ship), Some(&Haul::default()));
+}
+
+/// With permadeath it ends the run, and the results tell of an extraction.
+#[test]
+fn a_warp_beacon_ends_the_run_in_a_permadeath_match() {
+    let mut app = empty_app();
+    app.world_mut().resource_mut::<MatchSettings>().death_rule = DeathRule::Permadeath;
+    let ship = spawn_outfitted_ship(&mut app, Vec2::ZERO);
+    give_items(&mut app, ship, ItemKind::WarpBeacon, 2);
+    press_use(&mut app, ship, ItemKind::WarpBeacon);
+    let ticks = warp_beacon_ticks(&app);
+    run_until(&mut app, ticks + 4, |app| {
+        app.world().get::<ShipInactive>(ship).is_some()
+    });
+    assert!(matches!(
+        app.world().get::<ShipInactive>(ship),
+        Some(ShipInactive::Extracted {
+            respawn_tick: None,
+            ..
+        })
+    ));
+    run_until(&mut app, 64 * 4, |app| {
+        app.world().contains_resource::<MatchResults>()
+    });
+    let result = &app.world().resource::<MatchResults>().ships[0];
+    assert_eq!(result.fate, ShipFate::Extracted);
+    assert_eq!(
+        result.haul.extracted.count(ItemKind::WarpBeacon),
+        1,
+        "the used one is gone, the spare comes out"
+    );
+}
+
+/// A pilot that would lose a fight leaves with its warp beacon; one with an even chance keeps it.
+#[test]
+fn ai_leaves_with_a_warp_beacon_when_it_is_outmatched() {
+    for (charge, leaves) in [(30.0, true), (100.0, false)] {
+        let mut app = empty_app();
+        let pilot = spawn_test_ai(&mut app, Vec2::ZERO);
+        spawn_test_ship(&mut app, Vec2::new(0.0, 18.0));
+        app.update();
+        app.world_mut().get_mut::<Shield>(pilot).unwrap().charge = charge;
+        give_items(&mut app, pilot, ItemKind::WarpBeacon, 1);
+        run_until(&mut app, 64 * 2, |app| {
+            item_use(app, pilot) != ItemUse::Idle
+        });
+        assert_eq!(item_use(&app, pilot) != ItemUse::Idle, leaves, "{charge}");
+        if leaves {
+            let ticks = warp_beacon_ticks(&app);
+            run_until(&mut app, ticks + 4, |app| {
+                app.world().get::<ShipInactive>(pilot).is_some()
+            });
+            assert!(matches!(
+                app.world().get::<ShipInactive>(pilot),
+                Some(ShipInactive::Extracted { .. })
+            ));
+        }
+    }
+}
+
 #[test]
 fn using_an_item_that_cannot_help_costs_nothing() {
     let mut app = empty_app();

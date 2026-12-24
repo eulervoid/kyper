@@ -77,6 +77,7 @@ pub mod tally;
 pub mod transport;
 pub mod turn_assist;
 pub mod valuable;
+pub mod warp_beacon;
 pub mod weapon;
 pub mod weld;
 
@@ -162,7 +163,7 @@ pub mod prelude {
     pub use crate::tally::{Killer, Tally};
     pub use crate::transport::{
         BeaconCharge, CONTAINERS, Container, Course, Lane, Transport, TransportConfig,
-        TransportState, WarpOut,
+        TransportState, WarpOut, WarpOutTraveller,
     };
     pub use crate::turn_assist::{HullTurn, TurnAssist, TurnAssistConfig};
     pub use crate::valuable::Valuable;
@@ -351,7 +352,7 @@ impl Plugin for SimPlugin {
                 rocket::plugin,
                 (flare::plugin, decoy::plugin, smoke::plugin),
                 (loadout::plugin, ship_color::plugin),
-                tally::plugin,
+                (tally::plugin, warp_beacon::plugin),
                 fog::plugin,
                 megastructure::plugin,
             ));

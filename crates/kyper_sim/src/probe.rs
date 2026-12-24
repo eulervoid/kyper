@@ -27,6 +27,7 @@ use crate::asteroid::{Asteroid, AsteroidShape};
 use crate::breakup::Breakable;
 use crate::crystal::RockContents;
 use crate::decoy::Decoy;
+use crate::detour::clear_direction;
 use crate::health::{Destroyed, Health};
 use crate::hold::Hold;
 use crate::input::{PreviousShipInput, ShipInput};
@@ -349,6 +350,7 @@ pub(crate) fn launch_probes(
             | ItemKind::Decoy
             | ItemKind::MiningRig
             | ItemKind::CompressingRig
+            | ItemKind::CanisterDepot
             | ItemKind::WarpBeacon => continue,
         };
         if !hold.remove_item(item) {
@@ -537,10 +539,7 @@ fn drone_goal(
 }
 
 /// Drones steer towards their goal ([`drone_goal`]), round the rocks and the megastructure in
-/// their way, and hold there.
-/// Each looks along the way it wants to go; if a rock is in the way, it tries ever wider
-/// angles to either side, and takes the first clear one, on the side it is already moving
-/// towards. With no way clear, it stops.
+/// their way ([`clear_direction`]), and hold there. With no way clear, they stop.
 pub(crate) fn fly_drone_probes(
     config: Res<ProbeConfig>,
     spatial: SpatialQuery,
@@ -556,7 +555,6 @@ pub(crate) fn fly_drone_probes(
         Forces,
     )>,
 ) {
-    const ANGLES: [f32; 7] = [0.0, 0.35, 0.7, 1.05, 1.4, 1.75, 2.1];
     let probe_shape = Collider::circle(config.radius + config.drone_clearance);
     for (entity, probe, position, mass, mut propulsion, mut forces) in &mut probes {
         match probe.kind {
@@ -583,42 +581,17 @@ pub(crate) fn fly_drone_probes(
                     .drone_cruise_speed
                     .min((2.0 * braking * distance).sqrt());
                 let lookahead = (speed * config.drone_lookahead_secs + 1.0).min(distance);
-                let filter = SpatialQueryFilter::from_excluded_entities([entity]);
-                let clear = |direction: Vec2| {
-                    let Ok(direction) = Dir2::new(direction) else {
-                        return false;
-                    };
-                    let cast = ShapeCastConfig {
-                        max_distance: lookahead,
-                        ignore_origin_penetration: true,
-                        ..default()
-                    };
-                    spatial
-                        .cast_shape_predicate(
-                            &probe_shape,
-                            position.0,
-                            Rotation::IDENTITY,
-                            direction,
-                            &cast,
-                            &filter,
-                            &|hit| obstacles.contains(hit),
-                        )
-                        .is_none()
-                };
-                ANGLES
-                    .iter()
-                    .find_map(|&angle| {
-                        let sides =
-                            [angle, -angle].map(|angle| towards.rotate(Vec2::from_angle(angle)));
-                        // The side it already moves towards first, so it doesn't dither.
-                        let [first, second] = if sides[0].dot(velocity) >= sides[1].dot(velocity) {
-                            sides
-                        } else {
-                            [sides[1], sides[0]]
-                        };
-                        [first, second].into_iter().find(|&side| clear(side))
-                    })
-                    .map_or(Vec2::ZERO, |direction| direction * speed)
+                clear_direction(
+                    &spatial,
+                    entity,
+                    &probe_shape,
+                    position.0,
+                    towards,
+                    lookahead,
+                    velocity,
+                    |hit| obstacles.contains(hit),
+                )
+                .map_or(Vec2::ZERO, |direction| direction * speed)
             }
             // Arrived (or right on it): hold.
             _ => Vec2::ZERO,

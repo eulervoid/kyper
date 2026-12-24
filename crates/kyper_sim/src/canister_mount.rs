@@ -268,7 +268,7 @@ pub(crate) fn spawn_released_canister(
     let crystals = canister.crystals;
     commands
         .spawn((
-            canister_bundle(config, Canister { crystals }, position, rotation),
+            canister_bundle(config, Canister::unowned(crystals), position, rotation),
             LinearVelocity(velocity),
         ))
         .insert(canister.health);

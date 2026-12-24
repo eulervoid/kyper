@@ -848,6 +848,7 @@ pub fn item_name(kind: ItemKind) -> &'static str {
         ItemKind::Decoy => "DECOY",
         ItemKind::MiningRig => "MINING RIG",
         ItemKind::CompressingRig => "COMPRESSING RIG",
+        ItemKind::CanisterDepot => "CANISTER DEPOT",
         ItemKind::WarpBeacon => "WARP BEACON",
     }
 }

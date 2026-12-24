@@ -194,6 +194,10 @@ fn item_cost(kind: ItemKind) -> Option<Cost> {
             .crystals(Common, 50)
             .material(Scrap, 8)
             .material(Electronics, 3),
+        ItemKind::CanisterDepot => Cost::credits(20)
+            .material(Scrap, 5)
+            .material(Electronics, 1)
+            .material(DroneCore, 3),
         ItemKind::CompressingRig => Cost::credits(160)
             .crystals(Rare, 20)
             .material(Scrap, 12)

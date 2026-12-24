@@ -124,6 +124,9 @@ pub(super) fn description(
         Thing::Item(ItemKind::MiningRig) => {
             "DRILLS A ROCK ON ITS OWN, FASTER THAN A SHIP AND WITH LESS LOST, INTO CANISTERS OF 40. LOUD, AND ANYONE CAN TAKE THEM: GUARD IT."
         }
+        Thing::Item(ItemKind::CanisterDepot) => {
+            "ITS 3 DRONES FETCH THE CANISTERS YOUR MACHINES PUSH OUT WITHIN 60 M AND MOOR UP TO 8. TAKE THEM WITH YOUR BEAM, AS ANYONE CAN: GUARD IT."
+        }
         Thing::Item(ItemKind::WarpBeacon) => {
             "TAKES THE SHIP OUT ON THE SPOT WITH ALL IT CARRIES, AS IF A TRANSPORT HAD: NO ZONE, NO LANE. GOOD FOR ONE USE."
         }
@@ -285,7 +288,7 @@ pub(super) fn usage(
     buttons: &UseButtons,
     modules: &ModuleConfig,
     impact: &ImpactConfig,
-    rigs: &RigConfig,
+    machines: &MachineConfig,
 ) -> PromptText {
     let item = buttons.item;
     let item_use = |how: &str| {
@@ -316,7 +319,11 @@ pub(super) fn usage(
         ),
         Thing::Item(ItemKind::MiningRig | ItemKind::CompressingRig) => item_use(&format!(
             "SET ON THE ROCK YOUR AIM POINTS AT, UP TO {} OFF. BEAM IT AND HOLD THE BUTTON TO DRILL TO PACK IT UP AGAIN",
-            units::length(rigs.reach)
+            units::length(machines.reach)
+        )),
+        Thing::Item(ItemKind::CanisterDepot) => item_use(&format!(
+            "SET ON THE ROCK YOUR AIM POINTS AT, UP TO {} OFF, WHERE THERE IS ROOM. BEAM IT AND HOLD THE BUTTON TO DRILL TO PACK IT UP AGAIN",
+            units::length(machines.reach)
         )),
         Thing::Weapon(_) => prompt![
             "FIT IT, OR CARRY IT AS A SPARE. ",

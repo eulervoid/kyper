@@ -97,13 +97,13 @@ pub fn plugin(app: &mut App) {
                         .run_if(in_state(MatchState::Running))
                         .run_if(any_with_component::<LocalShip>),
                 ),
+                (play_tug_spotting, play_moorings),
                 (
                     play_mine_arming,
                     play_discoveries.after(detect_discoveries).after(tell_finds),
                     play_common_finds.after(tell_finds),
                     play_prospector_scans,
                 ),
-                play_scavenger_spotting,
                 play_track_chirps,
                 (play_scan_news, play_slowed_engines),
                 (
@@ -181,12 +181,13 @@ enum LoopSound {
 }
 
 impl LoopSound {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Engine,
         Self::Sampled(SampledLoop::TractorBeam),
         Self::Sampled(SampledLoop::MiningLaser),
         Self::Sampled(SampledLoop::SeekerWhine),
         Self::Sampled(SampledLoop::Drill),
+        Self::Sampled(SampledLoop::Winches),
     ];
 
     fn mix(self) -> Mix {
@@ -213,6 +214,10 @@ impl LoopSound {
                 volume: 0.45,
                 hearing_range: NoiseKind::Drill.hearing_range(),
             },
+            Self::Sampled(SampledLoop::Winches) => Mix {
+                volume: 0.35,
+                hearing_range: NoiseKind::Winches.hearing_range(),
+            },
         }
     }
 }
@@ -220,7 +225,7 @@ impl LoopSound {
 /// A loop played from a sample synthesized at startup.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SampledLoop {
-    /// A ship's, grappler's or scavenger's tractor beam.
+    /// A ship's, grappler's or tug's tractor beam.
     TractorBeam,
     /// A ship's mining laser, while its beam is on.
     MiningLaser,
@@ -228,14 +233,17 @@ enum SampledLoop {
     SeekerWhine,
     /// A ship's drill or a mining rig at work.
     Drill,
+    /// A canister depot at work.
+    Winches,
 }
 
 impl SampledLoop {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 5] = [
         Self::TractorBeam,
         Self::MiningLaser,
         Self::SeekerWhine,
         Self::Drill,
+        Self::Winches,
     ];
 
     /// The sample, mono.
@@ -245,6 +253,7 @@ impl SampledLoop {
             Self::MiningLaser => synth::mining_laser(rate),
             Self::SeekerWhine => synth::seeker_whine(rate),
             Self::Drill => synth::drill(rate),
+            Self::Winches => synth::winches(rate),
         }
     }
 }
@@ -287,7 +296,7 @@ enum SoundFile {
     ShipBreakdown,
     /// A mine noticing a ship and arming.
     MineArmed,
-    /// A scavenger spotting loot and setting off for it.
+    /// A tug spotting loot and setting off for it.
     ScavengerSpots,
     /// Space gathering for a warp, for [`OPENING_SECS`].
     SpaceGathering,
@@ -752,9 +761,21 @@ impl LoopSourceItem<'_, '_> {
             LoopSound::Sampled(SampledLoop::SeekerWhine) => self.seeker.map(seeker_intensity),
             LoopSound::Sampled(SampledLoop::Drill) => match (self.clamp, self.machine) {
                 (Some(clamp), _) => Some(drill_intensity(clamp.drill())),
-                (None, Some(machine)) => Some(machine_intensity(machine)),
+                (None, Some(machine)) => match machine.kind {
+                    MachineKind::Rig(kind) => Some(rig_intensity(kind, &machine.state)),
+                    MachineKind::CanisterDepot => None,
+                },
                 (None, None) => None,
             },
+            LoopSound::Sampled(SampledLoop::Winches) => {
+                self.machine.and_then(|machine| match machine.kind {
+                    MachineKind::CanisterDepot => Some(Intensity {
+                        level: if machine.is_working() { 1.0 } else { 0.0 },
+                        speed: 1.0,
+                    }),
+                    MachineKind::Rig(_) => None,
+                })
+            }
         }?;
         Some(if self.inactive {
             Intensity::SILENT
@@ -822,18 +843,19 @@ fn drill_intensity(drill: Drill) -> Intensity {
     }
 }
 
-/// A rig grinds slower and deeper than a ship's drill, a compressing one deeper still.
-fn machine_intensity(machine: &Machine) -> Intensity {
-    match (machine.kind, machine.state) {
-        (MachineKind::Rig(RigKind::Mining), MachineState::Working { .. }) => Intensity {
+/// How loud and fast a drilling rig grinds: slower and deeper than a ship's drill, a compressing
+/// one deeper still.
+fn rig_intensity(kind: RigKind, state: &MachineState) -> Intensity {
+    match (kind, state) {
+        (RigKind::Mining, MachineState::Working { .. }) => Intensity {
             level: 0.8,
             speed: 0.8,
         },
-        (MachineKind::Rig(RigKind::Compressing), MachineState::Working { .. }) => Intensity {
+        (RigKind::Compressing, MachineState::Working { .. }) => Intensity {
             level: 0.8,
             speed: 0.65,
         },
-        (MachineKind::Rig(_), MachineState::Loose) => Intensity::SILENT,
+        (RigKind::Mining | RigKind::Compressing, MachineState::Loose) => Intensity::SILENT,
     }
 }
 
@@ -1153,10 +1175,12 @@ fn play_breakups(
     for (entity, breakup, position) in &breakups {
         let seed = entity.to_bits();
         let (level, speed, crackle_speed) = match breakup.of {
-            Breakable::Grappler | Breakable::Scavenger => (0.8, 0.8, Some(1.5)),
+            Breakable::Grappler | Breakable::Scavenger | Breakable::Collector => {
+                (0.8, 0.8, Some(1.5))
+            }
             Breakable::GuardScout | Breakable::GuardProbe => (0.8, 0.75, Some(1.3)),
             Breakable::Probe | Breakable::Decoy => (0.5, 1.2, Some(2.0)),
-            Breakable::Rig(RigKind::Mining) => (0.9, 0.65, Some(1.3)),
+            Breakable::Rig(RigKind::Mining) | Breakable::CanisterDepot => (0.9, 0.65, Some(1.3)),
             Breakable::Rig(RigKind::Compressing) => (1.0, 0.55, Some(1.2)),
             Breakable::Canister => (0.8, 0.7, None),
             Breakable::ShipPart => (1.0, 0.75, Some(1.1)),
@@ -1479,22 +1503,20 @@ fn play_scout_signals(
     }
 }
 
-/// Whether the client last heard a scavenger fetching, so it chirps once as it sets off.
+/// Whether the client last heard a tug fetching, so it chirps once as it sets off.
 #[derive(Component)]
 struct HeardFetching(bool);
 
-/// A scavenger chirps as it spots loot and sets off for it.
-fn play_scavenger_spotting(
-    mut scavengers: Query<
-        (Entity, &Scavenger, &Position, Option<&mut HeardFetching>),
-        Changed<Scavenger>,
-    >,
+/// A tug chirps as it spots loot and sets off for it: a depot's collector higher than a
+/// scavenger, and quieter, as it does so for as long as its rigs drill.
+fn play_tug_spotting(
+    mut tugs: Query<(Entity, &Tug, &Position, Option<&mut HeardFetching>), Changed<Tug>>,
     mut sounds: OneShots,
 ) {
-    for (entity, scavenger, position, heard) in &mut scavengers {
-        let fetching = match scavenger.task {
-            ScavengerTask::Fetching { .. } => true,
-            ScavengerTask::Waiting | ScavengerTask::Towing { .. } => false,
+    for (entity, tug, position, heard) in &mut tugs {
+        let fetching = match tug.task {
+            TugTask::Fetching { .. } => true,
+            TugTask::Waiting | TugTask::Towing { .. } => false,
         };
         let Some(mut heard) = heard else {
             sounds
@@ -1505,13 +1527,47 @@ fn play_scavenger_spotting(
         };
         if fetching && !heard.0 {
             let seed = entity.to_bits();
+            let (level, speed) = match tug.kind {
+                TugKind::Scavenger => (1.0, 0.97),
+                TugKind::Collector { .. } => (0.6, 1.35),
+            };
             sounds.play(
                 SoundFile::ScavengerSpots,
                 position.0,
-                Playing::new(seed).speed(0.97 + wobble(seed)),
+                Playing::new(seed).level(level).speed(speed + wobble(seed)),
             );
         }
         heard.0 = fetching;
+    }
+}
+
+/// Whether the client last saw a canister moored, so the clamps sound once as they close.
+#[derive(Component)]
+struct HeardMoored(bool);
+
+/// The clamps of a depot's berth closing on a canister.
+fn play_moorings(
+    mut canisters: Query<
+        (Entity, &Canister, &Position, Option<&mut HeardMoored>),
+        Changed<Canister>,
+    >,
+    mut sounds: OneShots,
+) {
+    for (entity, canister, position, heard) in &mut canisters {
+        let moored = matches!(canister.custody, Custody::Moored { .. });
+        let Some(mut heard) = heard else {
+            sounds.commands.entity(entity).insert(HeardMoored(moored));
+            continue;
+        };
+        if moored && !heard.0 {
+            let seed = entity.to_bits();
+            sounds.play(
+                SoundFile::DockingClamps,
+                position.0,
+                Playing::new(seed).level(0.6).speed(1.1 + wobble(seed)),
+            );
+        }
+        heard.0 = moored;
     }
 }
 

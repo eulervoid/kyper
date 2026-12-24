@@ -51,7 +51,6 @@ use crate::pickup::Pickup;
 use crate::rig::{Rig, RigConfig, RigKind};
 use crate::rng::SimRng;
 use crate::salvage::{Derelict, HatchContents, Salvage, SalvageConfig};
-use crate::scavenger::{Scavenger, ScavengerTask};
 use crate::seeker::Seeker;
 use crate::sentry::SentryConfig;
 use crate::ship::{Ship, ShipInactive};
@@ -60,6 +59,7 @@ use crate::ship_stats::{ModuleConfig, ShipOutput, ShipStats};
 use crate::slice::CrossSection;
 use crate::survey::Survey;
 use crate::transport::{Transport, TransportConfig};
+use crate::tug::{Tug, TugKind};
 use crate::weapon::{HitSurface, WeaponConfigs, WeaponKind, Weapons};
 
 /// A ship as `GoalWorld::ships` has it.
@@ -156,7 +156,7 @@ pub(crate) struct GoalWorld<'w, 's> {
     seekers: Query<'w, 's, &'static Seeker>,
     scouts: Query<'w, 's, &'static GuardScout>,
     grapplers: Query<'w, 's, (&'static Grappler, &'static Position)>,
-    scavengers: Query<'w, 's, (&'static Scavenger, &'static Position)>,
+    tugs: Query<'w, 's, (&'static Tug, &'static Position)>,
     sentry_config: Res<'w, SentryConfig>,
     sentries: SentryQuery<'w, 's>,
     derelicts: Query<
@@ -702,9 +702,11 @@ fn shoot_scavenger(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
     let (drone, _) = nearest(
         situation.here,
         situation.sight.visible.iter().filter_map(|&entity| {
-            let (scavenger, position) = world.scavengers.get(entity).ok()?;
-            let ScavengerTask::Towing { loot } = scavenger.task else {
-                return None;
+            let (tug, position) = world.tugs.get(entity).ok()?;
+            let loot = match tug.kind {
+                TugKind::Scavenger => tug.task.load()?,
+                // A rival's machine, not a thief.
+                TugKind::Collector { .. } => return None,
             };
             let worth_having = world.pickups.get(loot).is_ok_and(|(.., pickup)| {
                 pickup.thing().is_none() && pickup.fits(situation.hold, &world.hold_config)

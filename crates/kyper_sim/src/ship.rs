@@ -10,6 +10,7 @@ use crate::beam::{BeamConfig, TractorBeam};
 use crate::canister::CanisterConfig;
 use crate::canister_mount::CanisterMounts;
 use crate::clamp::{Clamp, ClampConfig, ClampPose, approach_thrust};
+use crate::collision::CollisionLayer;
 use crate::collision_assist::{
     AssistedShip, CollisionAssist, CollisionAssistConfig, assisted_acceleration,
     switch_collision_assist,
@@ -363,6 +364,7 @@ pub fn ship_physics(
     (
         RigidBody::Dynamic,
         stats.collider(modules),
+        CollisionLayer::ship(),
         // The modules' numbers, not the collider's shape: `weigh_holds` adds the cargo.
         Mass(stats.mass),
         NoAutoMass,

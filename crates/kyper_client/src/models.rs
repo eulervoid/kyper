@@ -65,6 +65,8 @@ pub enum Model {
     RigBit,
     /// Turns on the rig's derrick, at `RIG_BEACON_SEAT`.
     RigBeacon,
+    /// The canister depot's pylon.
+    Depot,
     /// A drilling ship's clamp arm, in two parts that each lie along +Y from their joint:
     /// the upper arm from the shoulder to the elbow (`CLAMP_UPPER_ARM_LENGTH`), the
     /// forearm from the elbow to where its claw grips (`CLAMP_FOREARM_LENGTH`).
@@ -80,6 +82,8 @@ pub enum Model {
     Seeker,
     Grappler,
     Scavenger,
+    /// A canister depot's drone.
+    Collector,
     Nest,
     BasicProbe,
     DroneProbe,
@@ -134,7 +138,7 @@ pub const DOCKING_UPPER_ARM_LENGTH: f32 = 2.0;
 pub const DOCKING_FOREARM_LENGTH: f32 = 1.9;
 
 impl Model {
-    const ALL: [Model; 44] = [
+    const ALL: [Model; 46] = [
         Model::MiningLaserTurret,
         Model::CannonTurret,
         Model::ChargeCannonTurret,
@@ -152,6 +156,7 @@ impl Model {
         Model::CompressingRigJaw,
         Model::RigBit,
         Model::RigBeacon,
+        Model::Depot,
         Model::ClampUpperArm,
         Model::ClampForearm,
         Model::DockingUpperArm,
@@ -160,6 +165,7 @@ impl Model {
         Model::Seeker,
         Model::Grappler,
         Model::Scavenger,
+        Model::Collector,
         Model::Nest,
         Model::BasicProbe,
         Model::DroneProbe,
@@ -200,6 +206,7 @@ impl Model {
             Model::CompressingRigJaw => "compressing_rig_jaw.glb",
             Model::RigBit => "rig_bit.glb",
             Model::RigBeacon => "rig_beacon.glb",
+            Model::Depot => "depot.glb",
             Model::ClampUpperArm => "clamp_upper_arm.glb",
             Model::ClampForearm => "clamp_forearm.glb",
             Model::DockingUpperArm => "docking_upper_arm.glb",
@@ -208,6 +215,7 @@ impl Model {
             Model::Seeker => "seeker.glb",
             Model::Grappler => "grappler.glb",
             Model::Scavenger => "scavenger.glb",
+            Model::Collector => "collector.glb",
             Model::Nest => "nest.glb",
             Model::BasicProbe => "probe_basic.glb",
             Model::DroneProbe => "probe_drone.glb",
@@ -249,6 +257,7 @@ impl Model {
             | Model::CompressingRigJaw
             | Model::RigBit
             | Model::RigBeacon
+            | Model::Depot
             | Model::ClampUpperArm
             | Model::ClampForearm
             | Model::DockingUpperArm
@@ -257,6 +266,7 @@ impl Model {
             | Model::Seeker
             | Model::Grappler
             | Model::Scavenger
+            | Model::Collector
             | Model::Nest
             | Model::BasicProbe
             | Model::DroneProbe
@@ -292,9 +302,10 @@ impl Model {
         };
         match (self, lamp) {
             // A rig's lamps glare, so a drilling rig is seen from afar.
-            (Model::RigBase | Model::CompressingRigBase, Lamp::Lens | Lamp::Hopper) => {
-                Blink::Bright(8.0)
-            }
+            (
+                Model::RigBase | Model::CompressingRigBase | Model::Depot,
+                Lamp::Lens | Lamp::Hopper,
+            ) => Blink::Bright(8.0),
             (_, Lamp::Glow | Lamp::Lens | Lamp::Window | Lamp::Hopper | Lamp::Press) => {
                 Blink::Steady
             }
@@ -338,6 +349,7 @@ impl Model {
                 | Model::CompressingRigJaw
                 | Model::RigBit
                 | Model::RigBeacon
+                | Model::Depot
                 | Model::ClampUpperArm
                 | Model::ClampForearm
                 | Model::DockingUpperArm
@@ -345,6 +357,7 @@ impl Model {
                 | Model::Mine
                 | Model::Grappler
                 | Model::Scavenger
+                | Model::Collector
                 | Model::Nest
                 | Model::BasicProbe
                 | Model::DroneProbe
@@ -523,7 +536,7 @@ enum Lamp {
     Hopper,
     /// The bed of a compressing rig's press, in condensed crystal's colour.
     Press,
-    /// A mining rig's running lamps, the `n`th of each row; they light in turn.
+    /// A rig's or canister depot's running lamps, the `n`th of each row; they light in turn.
     Chase(usize),
 }
 
@@ -578,6 +591,11 @@ impl ModelLamp {
     /// Whether this is a rig's hopper rim.
     pub fn is_hopper(&self) -> bool {
         self.0 == Lamp::Hopper
+    }
+
+    /// Whether this is one of the running lamps that light in turn.
+    pub fn is_running_lamp(&self) -> bool {
+        matches!(self.0, Lamp::Chase(_))
     }
 
     /// Whether this is one of a transport's lamps that lead into its berth and mark its
@@ -995,7 +1013,9 @@ fn fill_strips(
         {
             pod_share(crystals.units() as f32 / canister_config.capacity.max(1) as f32)
         } else if let Ok((rig, machine)) = rigs.get(parent.parent()) {
-            let MachineKind::Rig(kind) = machine.kind;
+            let MachineKind::Rig(kind) = machine.kind else {
+                continue;
+            };
             pod_share(rig_config.store_fill(kind, &rig.store))
         } else {
             continue;
@@ -1395,12 +1415,15 @@ mod tests {
             let half_size = RigConfig::default().of(kind).body.half_size;
             assert_inside(model, -half_size, half_size);
         }
+        let half_size = DepotConfig::default().body.half_size;
+        assert_inside(Model::Depot, -half_size, half_size);
         // The hazards fill their bodies; what sticks out (aerials, claws, prongs) is small.
         for (model, radius) in [
             (Model::Mine, MineConfig::default().radius),
             (Model::Seeker, SeekerConfig::default().radius),
             (Model::Grappler, GrapplerConfig::default().radius),
-            (Model::Scavenger, ScavengerConfig::default().radius),
+            (Model::Scavenger, TugConfig::default().radius),
+            (Model::Collector, TugConfig::default().radius),
             (Model::Nest, ScavengerConfig::default().nest_radius),
             (Model::BasicProbe, ProbeConfig::default().radius),
             (Model::DroneProbe, ProbeConfig::default().radius),

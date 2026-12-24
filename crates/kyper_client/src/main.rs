@@ -15,6 +15,7 @@ mod child_server;
 mod confirmed;
 mod crystals;
 mod debug;
+mod depot;
 mod device_takeover;
 mod discovery;
 mod docking;
@@ -185,7 +186,7 @@ fn main() -> AppExit {
             (
                 canister::plugin,
                 machine::plugin,
-                mining::plugin,
+                (mining::plugin, depot::plugin),
                 docking::plugin,
             ),
             (shot::plugin, megastructure::plugin),

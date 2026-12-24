@@ -1,4 +1,4 @@
-//! Send rate of bodies that only drift (rocks, pickups, derelicts): nothing in them pushes,
+//! Send rate of bodies that only drift (rocks, pickups, derelicts, loose canisters): nothing in them pushes,
 //! so while nothing else does either, their velocity stays the same (or decays by their
 //! damping) and every client predicts them exactly. They are sent in every
 //! [`NEAR_SEND_PERIOD`]th replication send until their velocity changes (a contact, a shot,
@@ -13,6 +13,10 @@
 //! lightyear takes a body missing from an update as unchanged, which would leave a drifting
 //! one standing where it was last sent, and roll the client back on every update. So the
 //! client fills in where the body drifted to ([`carry_drift_forward`]).
+//!
+//! A canister moored at a depot goes where its rock does. It is sent as rarely as one that
+//! drifts, whatever pushes the rock, and the client fills in where the rock has taken it
+//! ([`carry_moored_forward`]).
 
 use avian2d::prelude::*;
 use bevy::prelude::*;
@@ -41,6 +45,7 @@ pub(crate) fn server_plugin(app: &mut App) {
     app.add_observer(add_drift::<Asteroid>)
         .add_observer(add_drift::<Pickup>)
         .add_observer(add_drift::<Derelict>)
+        .add_observer(add_drift::<Canister>)
         .add_systems(FixedPostUpdate, detect_pushes.after(PhysicsSystems::Last))
         .add_systems(
             PostUpdate,
@@ -53,7 +58,8 @@ pub(crate) fn server_plugin(app: &mut App) {
 pub(crate) fn client_plugin(app: &mut App) {
     app.add_systems(
         PreUpdate,
-        carry_drift_forward
+        (carry_drift_forward, carry_moored_forward)
+            .chain()
             .after(ReplicationSystems::Receive)
             .before(RollbackSystems::Check)
             .run_if(resource_exists::<PredictionManager>),
@@ -91,10 +97,11 @@ type DriftingBody<'a> = (
     &'a AngularVelocity,
     Option<&'a LinearDamping>,
     Option<&'a AngularDamping>,
+    Option<&'a Canister>,
 );
 
 fn detect_pushes(tick: Res<SimTick>, mut bodies: Query<DriftingBody>) {
-    for (mut drift, linear, angular, linear_damping, angular_damping) in &mut bodies {
+    for (mut drift, linear, angular, linear_damping, angular_damping, canister) in &mut bodies {
         let expected_linear =
             drift.linear * damped(linear_damping.map_or(0.0, |damping| damping.0));
         let expected_angular =
@@ -102,7 +109,8 @@ fn detect_pushes(tick: Res<SimTick>, mut bodies: Query<DriftingBody>) {
         let noise = |speed: f32| VELOCITY_EPSILON * (1.0 + speed);
         let pushed = expected_linear.distance(linear.0) > noise(linear.length())
             || (expected_angular - angular.0).abs() > noise(angular.0.abs());
-        if pushed {
+        let is_moored = canister.is_some_and(|canister| canister.weld().is_some());
+        if pushed && !is_moored {
             drift.disturbed_until = tick.0 + DISTURBED_TICKS;
         }
         drift.linear = linear.0;
@@ -172,7 +180,10 @@ type ConfirmedDrift<'a> = (
 fn carry_drift_forward(
     checkpoints: Res<ReplicationCheckpointMap>,
     mut carried_to: Local<Option<Tick>>,
-    mut bodies: Query<ConfirmedDrift, Or<(With<Asteroid>, With<Pickup>, With<Derelict>)>>,
+    mut bodies: Query<
+        ConfirmedDrift,
+        Or<(With<Asteroid>, With<Pickup>, With<Derelict>, With<Canister>)>,
+    >,
 ) {
     let confirmed = checkpoints.last_confirmed_tick();
     if *carried_to == confirmed {
@@ -227,6 +238,84 @@ fn carry_drift_forward(
                 );
             }
         }
+    }
+}
+
+/// Client: writes where its rock has taken every moored canister into its confirmed history,
+/// as the server has it: the weld holds it there. The rock's own is up to date by now.
+fn carry_moored_forward(
+    checkpoints: Res<ReplicationCheckpointMap>,
+    mut carried_to: Local<Option<Tick>>,
+    rocks: Query<
+        (
+            &ConfirmedHistory<Position>,
+            &ConfirmedHistory<Rotation>,
+            &ConfirmedHistory<LinearVelocity>,
+            &ConfirmedHistory<AngularVelocity>,
+        ),
+        (With<Asteroid>, Without<Canister>),
+    >,
+    mut canisters: Query<
+        (
+            &ConfirmedHistory<Canister>,
+            &mut ConfirmedHistory<Position>,
+            &mut ConfirmedHistory<Rotation>,
+            &mut ConfirmedHistory<LinearVelocity>,
+            &mut ConfirmedHistory<AngularVelocity>,
+        ),
+        Without<Asteroid>,
+    >,
+) {
+    let confirmed = checkpoints.last_confirmed_tick();
+    if *carried_to == confirmed {
+        return;
+    }
+    *carried_to = confirmed;
+    let Some(confirmed) = confirmed else {
+        return;
+    };
+    for (canister, mut positions, mut rotations, mut linear_velocities, mut angular_velocities) in
+        &mut canisters
+    {
+        let moored_to = canister
+            .newest_present()
+            .and_then(|(_, canister)| canister.weld());
+        let Some(weld) = moored_to else {
+            continue;
+        };
+        let Ok((rock_positions, rock_rotations, rock_velocities, rock_spins)) =
+            rocks.get(weld.asteroid)
+        else {
+            continue;
+        };
+        let (
+            Some((at, rock_position)),
+            Some((_, rock_rotation)),
+            Some((_, velocity)),
+            Some((_, spin)),
+        ) = (
+            rock_positions.newest_present(),
+            rock_rotations.newest_present(),
+            rock_velocities.newest_present(),
+            rock_spins.newest_present(),
+        )
+        else {
+            continue;
+        };
+        // An update may have brought one newer than the last whole one.
+        if at != confirmed {
+            continue;
+        }
+        let rock = Isometry2d::new(rock_position.0, Rot2::from(*rock_rotation));
+        let pose = weld.pose_on(rock);
+        let offset = pose.translation - rock.translation;
+        positions.insert_present(confirmed, Position(pose.translation));
+        rotations.insert_present(confirmed, Rotation::from(pose.rotation));
+        linear_velocities.insert_present(
+            confirmed,
+            LinearVelocity(velocity.0 + spin.0 * offset.perp()),
+        );
+        angular_velocities.insert_present(confirmed, AngularVelocity(spin.0));
     }
 }
 

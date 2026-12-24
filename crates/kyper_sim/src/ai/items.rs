@@ -21,10 +21,11 @@ use crate::hold::Hold;
 use crate::input::ShipInput;
 use crate::item::{ItemConfig, ItemKind, ItemUse};
 use crate::light::{ContactKind, LightConfig, Sight};
+use crate::machine::{MachineConfig, MachineSpot};
 use crate::mine::{Mine, MineConfig, Prey};
 use crate::part_damage::PartConditions;
 use crate::probe::{Probe, ProbeConfig};
-use crate::rig::{RigConfig, RigKind, RigRocks, RigSpot, rig_spot, standing_pose};
+use crate::rig::{RigConfig, RigKind, RigRocks, rig_spot};
 use crate::rocket::RocketConfig;
 use crate::ship::{ShipControls, ShipInactive, Turret};
 use crate::slice::CrossSection;
@@ -50,6 +51,7 @@ pub(crate) struct ItemWorld<'w, 's> {
     decoy_config: Res<'w, DecoyConfig>,
     flare_config: Res<'w, FlareConfig>,
     probe_config: Res<'w, ProbeConfig>,
+    machine_config: Res<'w, MachineConfig>,
     rig_config: Res<'w, RigConfig>,
     drill_config: Res<'w, DrillConfig>,
     surroundings: Surroundings<'w, 's>,
@@ -686,9 +688,9 @@ impl Carrier<'_> {
     }
 
     /// Where its mining rig would stand on `rock`, if it set it now.
-    fn rig_spot(&self, world: &ItemWorld, rock: Entity) -> Option<RigSpot> {
+    fn rig_spot(&self, world: &ItemWorld, rock: Entity) -> Option<MachineSpot> {
         rig_spot(
-            &world.rig_config,
+            &world.machine_config,
             RigKind::Mining,
             &world.spatial,
             &world.rocks,
@@ -708,7 +710,7 @@ impl Carrier<'_> {
     fn rig(&self, world: &ItemWorld, rock: Entity) -> Option<Launch> {
         let body = &world.rig_config.of(RigKind::Mining).body;
         let spot = self.rig_spot(world, rock)?;
-        let pose = standing_pose(body, &spot);
+        let pose = spot.standing_pose(body);
         let in_the_way = world.spatial.shape_intersections(
             &Collider::rectangle(body.half_size.x * 2.0, body.half_size.y * 2.0),
             pose.translation,

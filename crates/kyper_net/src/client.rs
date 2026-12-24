@@ -15,10 +15,11 @@ use kyper_sim::pickup::pickup_physics;
 use kyper_sim::prelude::*;
 use kyper_sim::probe::probe_physics;
 use kyper_sim::salvage::derelict_physics;
-use kyper_sim::scavenger::{nest_physics, scavenger_physics};
+use kyper_sim::scavenger::nest_physics;
 use kyper_sim::seeker::seeker_physics;
 use kyper_sim::sentry::sentry_physics;
 use kyper_sim::transport::{Transport, transport_physics};
+use kyper_sim::tug::tug_physics;
 use kyper_sim::{decoy::decoy_physics, flare::flare_physics};
 use lightyear::netcode::NetcodeClient;
 use lightyear::netcode::client_plugin::NetcodeConfig;
@@ -74,7 +75,7 @@ impl Plugin for NetClientPlugin {
         .add_observer(sentry_blueprint)
         .add_observer(grappler_blueprint)
         .add_observer(guard_scout_blueprint)
-        .add_observer(scavenger_blueprint)
+        .add_observer(tug_blueprint)
         .add_observer(nest_blueprint)
         .add_observer(derelict_blueprint);
     }
@@ -436,16 +437,14 @@ fn guard_scout_blueprint(
     }
 }
 
-fn scavenger_blueprint(
-    trigger: On<Add<Scavenger>>,
+fn tug_blueprint(
+    trigger: On<Add<Tug>>,
     without_body: Query<(), Without<RigidBody>>,
-    config: Res<ScavengerConfig>,
+    config: Res<TugConfig>,
     mut commands: Commands,
 ) {
     if without_body.contains(trigger.entity) {
-        commands
-            .entity(trigger.entity)
-            .insert(scavenger_physics(&config));
+        commands.entity(trigger.entity).insert(tug_physics(&config));
     }
 }
 

@@ -1,7 +1,7 @@
 //! Noise (PLAN §7.5): loud actions leave a short-lived [`Noise`] where they happen, which
 //! AI ships and hunting hazards hear and investigate. Shots, thrust above the exposure
 //! threshold, working tractor beams and mining lasers, drills and mining rigs biting into
-//! rock, warp beacons, explosions and breaking shields make noise, as far as players hear the same
+//! rock, canister depots, warp beacons, explosions and breaking shields make noise, as far as players hear the same
 //! sounds ([`NoiseKind::hearing_range`]).
 //!
 //! Hearing ignores rocks, like the players' ears, but a listener only reacts to a noise
@@ -40,6 +40,8 @@ pub enum NoiseKind {
     MiningLaser,
     /// A ship's drill or a mining rig at work: the sound that gives a mining operation away.
     Drill,
+    /// A canister depot at work.
+    Winches,
     Shot,
     ShieldBreak,
     Explosion,
@@ -59,6 +61,7 @@ impl NoiseKind {
             NoiseKind::TractorBeam => 30.0,
             NoiseKind::MiningLaser => 35.0,
             NoiseKind::Drill => 55.0,
+            NoiseKind::Winches => 40.0,
             NoiseKind::Shot => 60.0,
             NoiseKind::ShieldBreak => 50.0,
             NoiseKind::Explosion => 120.0,
@@ -206,7 +209,7 @@ pub(crate) fn make_noises(
     }
     for (entity, position, machine) in &machines {
         if machine.is_working() {
-            noises.make(NoiseKind::Drill, entity, position.0, *tick);
+            noises.make(machine.kind.noise(), entity, position.0, *tick);
         }
     }
     for (holder, position, beam) in &beams {

@@ -1,7 +1,7 @@
 //! Machines (`docs/PLAN.md` §6.4, §12.5): what players set up on rocks and leave to work on
 //! its own. What they have in common is here: whose it is, the weld onto its rock, its work
 //! lights and noise ([`crate::noise`]), packing it up, and telling its owner about trouble. What
-//! a machine does is its own module's ([`crate::rig`]).
+//! a machine does is its own module's ([`crate::rig`], [`crate::depot`]).
 //!
 //! A ship packs a machine up into its hold ([`Packing`]) by holding it on its beam and the
 //! attach button down: that takes a while and exposes the ship. Anyone can, but it takes
@@ -21,14 +21,16 @@ use serde::{Deserialize, Serialize};
 use crate::asteroid::Asteroid;
 use crate::beam::TractorBeam;
 use crate::clamp::Clamp;
+use crate::depot::DepotConfig;
 use crate::health::{Damage, Destroyed, Health};
 use crate::hold::{Hold, HoldConfig, Thing};
 use crate::input::ShipInput;
 use crate::item::ItemKind;
 use crate::light::{Exposure, LightConfig, LightSource};
 use crate::match_loop::MatchState;
+use crate::noise::NoiseKind;
 use crate::rig::{RigConfig, RigKind};
-use crate::ship::{Ship, ShipInactive};
+use crate::ship::{Ship, ShipInactive, Turret};
 use crate::slice::CrossSection;
 use crate::weld::{Weld, WeldJoint, WeldStrength, Welded, joint_load, weld_holds};
 use crate::{SimRole, SimSet, SimTick, is_authoritative};
@@ -36,6 +38,8 @@ use crate::{SimRole, SimSet, SimTick, is_authoritative};
 #[derive(Resource, Reflect, Debug, Clone)]
 #[reflect(Resource)]
 pub struct MachineConfig {
+    /// How far (m) along its turret from its centre a ship can set a machine.
+    pub reach: f32,
     /// How long (ticks) its owner's ship takes to pack a machine up.
     pub pack_ticks: u32,
     /// How long (ticks) any other ship takes.
@@ -48,6 +52,7 @@ pub struct MachineConfig {
 impl Default for MachineConfig {
     fn default() -> Self {
         Self {
+            reach: 12.0,
             pack_ticks: 6 * 64,
             steal_ticks: 12 * 64,
             alarm_pause_ticks: 10 * 64,
@@ -72,12 +77,14 @@ pub struct MachineBody {
 #[derive(SystemParam)]
 pub struct MachineBodies<'w> {
     rigs: Res<'w, RigConfig>,
+    depot: Res<'w, DepotConfig>,
 }
 
 impl MachineBodies<'_> {
     pub fn of(&self, kind: MachineKind) -> &MachineBody {
         match kind {
             MachineKind::Rig(kind) => &self.rigs.of(kind).body,
+            MachineKind::CanisterDepot => &self.depot.body,
         }
     }
 }
@@ -85,6 +92,7 @@ impl MachineBodies<'_> {
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MachineKind {
     Rig(RigKind),
+    CanisterDepot,
 }
 
 impl MachineKind {
@@ -92,6 +100,15 @@ impl MachineKind {
     pub fn item(self) -> ItemKind {
         match self {
             MachineKind::Rig(kind) => kind.item(),
+            MachineKind::CanisterDepot => ItemKind::CanisterDepot,
+        }
+    }
+
+    /// The noise it makes at work.
+    pub fn noise(self) -> NoiseKind {
+        match self {
+            MachineKind::Rig(_) => NoiseKind::Drill,
+            MachineKind::CanisterDepot => NoiseKind::Winches,
         }
     }
 }
@@ -150,6 +167,46 @@ impl MapEntities for Machine {
     }
 }
 
+/// Where on a rock a machine is set: a point on its surface and the outward normal there, both
+/// in world space.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MachineSpot {
+    pub rock: Entity,
+    pub surface: Vec2,
+    pub normal: Vec2,
+}
+
+impl MachineSpot {
+    /// How a machine stands on it: on the surface, bottom (-Y) towards the rock.
+    pub fn standing_pose(&self, body: &MachineBody) -> Isometry2d {
+        Isometry2d::new(
+            self.surface + self.normal * (body.half_size.y + 0.05),
+            Rot2::radians(Vec2::Y.angle_to(self.normal)),
+        )
+    }
+}
+
+impl MachineConfig {
+    /// Where the turret of `ship`, at `position`, points at a rock within reach.
+    pub fn rock_in_reach(
+        &self,
+        spatial: &SpatialQuery,
+        ship: Entity,
+        position: Vec2,
+        turret: &Turret,
+        is_rock: impl Fn(Entity) -> bool,
+    ) -> Option<MachineSpot> {
+        let direction = Dir2::new(turret.direction()).unwrap_or(Dir2::Y);
+        let filter = SpatialQueryFilter::from_excluded_entities([ship]);
+        let hit = spatial.cast_ray(position, direction, self.reach, true, &filter)?;
+        is_rock(hit.entity).then(|| MachineSpot {
+            rock: hit.entity,
+            surface: position + *direction * hit.distance,
+            normal: hit.normal,
+        })
+    }
+}
+
 /// Physics of a machine. Network clients add this to replicated machines.
 pub fn machine_physics(body: &MachineBody) -> impl Bundle + use<> {
     (
@@ -159,22 +216,22 @@ pub fn machine_physics(body: &MachineBody) -> impl Bundle + use<> {
     )
 }
 
-/// A `kind` of machine of the ship named `owner`, at work at `pose`, welded onto `rock`, which
-/// stands at `rock_pose`.
+/// A `kind` of machine of the ship named `owner`, at work on `spot`, welded onto its rock,
+/// which stands at `rock_pose`.
 pub(crate) fn machine_bundle(
     kind: MachineKind,
     owner: Name,
     body: &MachineBody,
-    pose: Isometry2d,
-    rock: Entity,
+    spot: MachineSpot,
     rock_pose: Isometry2d,
 ) -> impl Bundle + use<> {
+    let pose = spot.standing_pose(body);
     (
         Machine {
             kind,
             owner,
             state: MachineState::Working {
-                weld: Weld::new(rock, rock_pose, pose),
+                weld: Weld::new(spot.rock, rock_pose, pose),
                 strain_ticks: 0,
             },
         },

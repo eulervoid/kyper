@@ -1092,9 +1092,7 @@ mod tests {
         let canister = app
             .world_mut()
             .spawn((
-                Canister {
-                    crystals: Crystals::of(CrystalKind::Rare, 10),
-                },
+                Canister::unowned(Crystals::of(CrystalKind::Rare, 10)),
                 DrawnClarity([0.0; crate::camera::MAX_VIEWS]),
                 GlobalTransform::from_xyz(25.0, 0.0, 0.0),
             ))

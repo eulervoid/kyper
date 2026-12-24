@@ -180,9 +180,14 @@ impl NoiseItem<'_, '_> {
             })
         )
         .then_some(NoiseKind::Shot.hearing_range());
-        let drilling = (self.clamp.is_some_and(|clamp| clamp.drill() != Drill::Idle)
-            || self.machine.is_some_and(Machine::is_working))
-        .then_some(NoiseKind::Drill.hearing_range());
+        let drilling = self
+            .clamp
+            .is_some_and(|clamp| clamp.drill() != Drill::Idle)
+            .then_some(NoiseKind::Drill.hearing_range());
+        let machine = self
+            .machine
+            .filter(|machine| machine.is_working())
+            .map(|machine| machine.kind.noise().hearing_range());
         let signal = self
             .scout
             .and_then(GuardScout::signalling)
@@ -202,6 +207,7 @@ impl NoiseItem<'_, '_> {
             ship_shots,
             sentry_shots,
             drilling,
+            machine,
             signal,
             gathering_space,
             explosion,

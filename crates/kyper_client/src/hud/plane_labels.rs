@@ -75,10 +75,7 @@ fn spawn_plane_labels(
             }
             let (color, justify) = match named {
                 Named::Cell(_) => (colors::CELL_LABEL, JustifyContent::Start),
-                Named::Zone(_) => (
-                    Color::from(ZONE_COLOR.to_linear() * 4.0),
-                    JustifyContent::Center,
-                ),
+                Named::Zone(_) => (ZONE_COLOR, JustifyContent::Center),
             };
             commands
                 .spawn((

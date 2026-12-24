@@ -54,6 +54,7 @@ mod results;
 mod rock_dust;
 mod roster;
 mod salvage;
+mod screen_marks;
 mod scroll_list;
 mod shield;
 mod ship_model;
@@ -134,7 +135,12 @@ fn main() -> AppExit {
                 headline::plugin,
             ),
             lighting::plugin,
-            (render::plugin, starfield::plugin, dust_motes::plugin),
+            (
+                render::plugin,
+                screen_marks::plugin,
+                starfield::plugin,
+                dust_motes::plugin,
+            ),
             thruster::plugin,
             (
                 emp::plugin,

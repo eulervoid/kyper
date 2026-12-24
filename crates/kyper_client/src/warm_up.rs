@@ -29,6 +29,7 @@ use crate::lighting::{
     MediaGrid, ModelTexture, PreviewMaterial, SceneBuffers, SceneMaterial, ShieldMaterial,
     SightFog, WarpMaterial, additive_glow, preview_material, scene_material,
 };
+use crate::screen_marks::ScreenMarkGizmos;
 use crate::ui::{self, TEXT_SIZE, UiFont, colors};
 use cycloid::Cycloid;
 use shader_gate::CompileProgress;
@@ -66,6 +67,7 @@ pub fn plugin(app: &mut App) {
                 show_progress,
                 cycloid::draw_cycloid,
                 draw_line_strip,
+                draw_screen_mark,
             )
                 .run_if(in_state(GameState::WarmUp)),
         )
@@ -379,4 +381,9 @@ fn cast_shadows(
 /// Gizmo lines that are joined up have a pipeline of their own.
 fn draw_line_strip(mut gizmos: Gizmos) {
     gizmos.linestrip([Vec3::ZERO, Vec3::X, Vec3::Y], Color::WHITE);
+}
+
+/// Gizmo lines of the composite camera, which draws in 2D, have pipelines of their own too.
+fn draw_screen_mark(mut gizmos: Gizmos<ScreenMarkGizmos>) {
+    gizmos.line_2d(Vec2::ZERO, Vec2::X, Color::WHITE);
 }

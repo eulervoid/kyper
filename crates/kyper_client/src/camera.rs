@@ -37,8 +37,8 @@ const SPLIT_SEAM: u32 = 2;
 /// Render layers `VIEW_LAYERS_START + index` are seen by one view only (per-view gizmos).
 const VIEW_LAYERS_START: usize = 1;
 /// The composite camera's render layer, after the views' and the ship previews' layers:
-/// it sees only the views' tiles.
-const COMPOSITE_LAYER: usize = VIEW_LAYERS_START + 2 * MAX_VIEWS;
+/// it sees only the views' tiles and the marks over them (`crate::screen_marks`).
+pub const COMPOSITE_LAYER: usize = VIEW_LAYERS_START + 2 * MAX_VIEWS;
 /// The composite camera renders after the views, whose orders are their indices.
 const COMPOSITE_CAMERA_ORDER: isize = MAX_VIEWS as isize;
 

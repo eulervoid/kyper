@@ -89,13 +89,14 @@ use crate::{
 
 use crate::asteroid_mesh;
 use crate::crystals::RockGlows;
+use crate::screen_marks::{ScreenMarkGizmos, ViewScreen, ViewScreens};
 
 pub fn plugin(app: &mut App) {
     app.insert_resource(ClearColor(Color::srgb(0.0, 0.0, 0.0)))
         .init_resource::<RevealAll>()
         .init_resource::<SolidMaterials>()
-        .init_gizmo_group::<PointerGizmos<0>>()
-        .init_gizmo_group::<PointerGizmos<1>>()
+        .init_gizmo_group::<PlaneMarkGizmos<0>>()
+        .init_gizmo_group::<PlaneMarkGizmos<1>>()
         .init_gizmo_group::<SightGizmos<0>>()
         .init_gizmo_group::<SightGizmos<1>>()
         // `apply_sight` puts each observable on the layers of the views that draw it, with
@@ -138,7 +139,7 @@ pub fn plugin(app: &mut App) {
                 spawn_grid,
                 create_projectile_assets,
                 create_pickup_assets,
-                configure_pointer_gizmos,
+                configure_plane_mark_gizmos,
                 configure_sight_gizmos,
             ),
         )
@@ -162,14 +163,6 @@ pub fn plugin(app: &mut App) {
                 aim_sentries,
                 fill_nests,
                 draw_transports,
-                draw_evac_pointers::<0>,
-                draw_evac_pointers::<1>,
-                draw_aim_tick::<0>,
-                draw_aim_tick::<1>,
-                draw_heading_tick::<0>,
-                draw_heading_tick::<1>,
-                draw_charge_lines::<0>,
-                draw_charge_lines::<1>,
             ),
         )
         .add_systems(
@@ -179,17 +172,29 @@ pub fn plugin(app: &mut App) {
                 draw_probe_scans::<1>,
                 draw_own_decoys::<0>,
                 draw_own_decoys::<1>,
-                draw_track_pointers::<0>,
-                draw_track_pointers::<1>,
-                draw_guard_arrival_pointers::<0>,
-                draw_guard_arrival_pointers::<1>,
-                draw_zone_pointers::<0>,
-                draw_zone_pointers::<1>,
-                draw_motherlode_pointers::<0>,
-                draw_motherlode_pointers::<1>,
+                draw_zone_rims::<0>,
+                draw_zone_rims::<1>,
+                keep_hairlines_a_logical_pixel::<0>,
+                keep_hairlines_a_logical_pixel::<1>,
             ),
         )
-        .add_systems(Update, flicker_flares);
+        .add_systems(Update, flicker_flares)
+        // Once everything is where it will be drawn, so that the marks on the screen stay with
+        // what they mark as the camera follows its ship.
+        .add_systems(
+            PostUpdate,
+            (
+                draw_aim_ticks,
+                draw_heading_ticks,
+                draw_charge_lines,
+                draw_evac_pointers,
+                draw_track_pointers,
+                draw_guard_arrival_pointers,
+                draw_zone_pointers,
+                draw_motherlode_pointers,
+            )
+                .after(TransformSystems::Propagate),
+        );
 }
 
 /// Shared materials of the solid meshes.
@@ -582,8 +587,9 @@ fn quads_mesh(quads: impl IntoIterator<Item = [Vec2; 4]>) -> Mesh {
 /// its cell's edges, so it reads apart from the grid's lines.
 const ZONE_RIM_DASH: f32 = 1.25;
 const ZONE_RIM_INSET: f32 = 1.5;
-/// Like the evac colour, but quiet: it is always there.
-pub const ZONE_COLOR: Color = Color::srgb(0.16, 0.085, 0.022);
+/// Like the evac colour, but quieter: it is always there. Clear against space and lit rocks
+/// alike.
+pub const ZONE_COLOR: Color = Color::srgb(0.78, 0.45, 0.15);
 
 /// Faint coloured noise far behind everything: a hint of nebula.
 fn spawn_nebula(
@@ -1494,7 +1500,7 @@ const PING_ARROW_COLOR: Color = Color::srgb(1.0, 0.28, 0.22);
 /// Around each of the view's own probes: a marker ring, a faint ring where its scan
 /// reaches, and an arrow towards each tracked ship in its range (`crate::tracking`).
 fn draw_probe_scans<const VIEW: usize>(
-    mut gizmos: Gizmos<PointerGizmos<VIEW>>,
+    mut gizmos: Gizmos<PlaneMarkGizmos<VIEW>>,
     tick: Res<SimTick>,
     config: Res<ProbeConfig>,
     views: Query<&PlayerView>,
@@ -1559,7 +1565,7 @@ fn draw_probe_scans<const VIEW: usize>(
 /// A marker ring round each of the view's own decoys, as round its probes, in the decoy's
 /// amber, so the player can find it.
 fn draw_own_decoys<const VIEW: usize>(
-    mut gizmos: Gizmos<PointerGizmos<VIEW>>,
+    mut gizmos: Gizmos<PlaneMarkGizmos<VIEW>>,
     views: Query<&PlayerView>,
     decoys: Query<(&Decoy, &Transform)>,
 ) {
@@ -1828,56 +1834,71 @@ fn draw_transports(
     }
 }
 
-/// Hairline gizmos for HUD-like marks in the world, like a technical drawing. One group
-/// per view, on that view's own render layer, so a mark at one view's edge doesn't show in
-/// the other where they overlap.
+/// Hairline gizmos for HUD-like marks that lie on the plane, like a technical drawing: one
+/// logical pixel wide (`keep_hairlines_a_logical_pixel`). One group per view, on that view's
+/// own render layer, as each marks what its own player needs. Marks that move with a ship or
+/// stand still on the screen are `crate::screen_marks`.
 #[derive(Default, Reflect, GizmoConfigGroup)]
-pub(crate) struct PointerGizmos<const VIEW: usize>;
+pub(crate) struct PlaneMarkGizmos<const VIEW: usize>;
 
-fn configure_pointer_gizmos(mut store: ResMut<GizmoConfigStore>) {
+fn configure_plane_mark_gizmos(mut store: ResMut<GizmoConfigStore>) {
     fn configure<const VIEW: usize>(store: &mut GizmoConfigStore) {
-        let config = store.config_mut::<PointerGizmos<VIEW>>().0;
-        config.line.width = 1.0;
-        config.render_layers = RenderLayers::layer(PlayerView::own_layer(VIEW));
+        store.config_mut::<PlaneMarkGizmos<VIEW>>().0.render_layers =
+            RenderLayers::layer(PlayerView::own_layer(VIEW));
     }
     configure::<0>(&mut store);
     configure::<1>(&mut store);
 }
 
-/// The aim tick: a short hairline across the turret's heading, this far out (m) and this
-/// long, faint in the colour of its owner's marks. Like a mark on a protractor rather than a crosshair.
-const AIM_TICK_DISTANCE: f32 = 5.0;
-const AIM_TICK_LENGTH: f32 = 0.9;
-const AIM_TICK_ALPHA: f32 = 0.35;
+/// A gizmo line's width counts the pixels of the view's image, so a hairline takes as many as
+/// a logical pixel has there: two on a Retina display, fewer at a lower `RenderScale`.
+fn keep_hairlines_a_logical_pixel<const VIEW: usize>(
+    mut store: ResMut<GizmoConfigStore>,
+    views: Query<(&PlayerView, &Camera)>,
+) {
+    let image_scale_factor = views
+        .iter()
+        .find(|(view, _)| view.index == VIEW)
+        .and_then(|(_, camera)| camera.target_scaling_factor());
+    if let Some(image_scale_factor) = image_scale_factor {
+        store.config_mut::<PlaneMarkGizmos<VIEW>>().0.line.width =
+            hairline_width(image_scale_factor);
+    }
+}
+
+/// How wide (px of the view's image) a hairline is drawn in an image with this many pixels per
+/// logical one. Never less than one: Bevy would draw it one wide all the same, but fainter.
+fn hairline_width(image_scale_factor: f32) -> f32 {
+    image_scale_factor.max(1.0)
+}
+
+/// The aim tick: a short hairline along the turret's heading, from this far out (m) and this
+/// long, in the colour of its owner's marks. Like a mark on a protractor rather than a crosshair.
+const AIM_TICK_DISTANCE: f32 = 6.5;
+const AIM_TICK_LENGTH: f32 = 2.0;
 
 /// Where the view's own ship is aiming, as a radial tick past its hull.
-fn draw_aim_tick<const VIEW: usize>(
-    mut gizmos: Gizmos<PointerGizmos<VIEW>>,
-    views: Query<&PlayerView>,
+fn draw_aim_ticks(
+    mut gizmos: Gizmos<ScreenMarkGizmos>,
+    screens: ViewScreens,
     ships: Query<(&Turret, &Transform, Has<LocalShip>), (With<Ship>, Without<ShipInactive>)>,
 ) {
-    let Some(view) = views.iter().find(|view| view.index == VIEW) else {
-        return;
-    };
-    let Ok((turret, transform, is_local)) = ships.get(view.ship) else {
-        return;
-    };
-    let color = mark_color(is_local);
-    let direction = turret.direction();
-    let center = transform.translation.truncate();
-    let start = center + direction * AIM_TICK_DISTANCE;
-    let end = start + direction * AIM_TICK_LENGTH;
-    gizmos.line(
-        start.extend(BEAM_Z),
-        end.extend(BEAM_Z),
-        color.with_alpha(AIM_TICK_ALPHA),
-    );
+    for screen in screens.iter() {
+        let Ok((turret, transform, is_local)) = ships.get(screen.view.ship) else {
+            continue;
+        };
+        let direction = turret.direction();
+        let start = transform.translation.truncate() + direction * AIM_TICK_DISTANCE;
+        let end = start + direction * AIM_TICK_LENGTH;
+        screen.plane_line(&mut gizmos, start, end, mark_color(is_local));
+    }
 }
 
 /// The heading tick: with point-and-burn steering, a short hairline across where the hull
-/// is turning to, at the aim tick's distance, while it still has this far (rad) to go. It
-/// lies across the direction, so it doesn't read as an aim tick.
+/// is turning to, while it still has this far (rad) to go. It lies across the direction, and
+/// closer in than the aim tick starts, so the two read apart even where they point the same way.
 const HEADING_TICK_MIN_ANGLE: f32 = 0.1;
+const HEADING_TICK_DISTANCE: f32 = 5.0;
 const HEADING_TICK_LENGTH: f32 = 1.0;
 const HEADING_TICK_ALPHA: f32 = 0.6;
 /// While the turn assist holds the turn back, the tick is broken: this share of it is left
@@ -1886,101 +1907,126 @@ const HEADING_TICK_BLOCKED_GAP: f32 = 0.5;
 
 /// Where the view's own ship is turning to with [`Steering::Point`]: a slow hull shows
 /// it took the stick before it gets there.
-fn draw_heading_tick<const VIEW: usize>(
-    mut gizmos: Gizmos<PointerGizmos<VIEW>>,
-    views: Query<&PlayerView>,
+fn draw_heading_ticks(
+    mut gizmos: Gizmos<ScreenMarkGizmos>,
+    screens: ViewScreens,
     ships: Query<
         (&ShipInput, &HullTurn, &Transform, Has<LocalShip>),
         (With<Ship>, Without<ShipInactive>),
     >,
 ) {
-    let Some(view) = views.iter().find(|view| view.index == VIEW) else {
-        return;
-    };
-    let Ok((input, hull_turn, transform, is_local)) = ships.get(view.ship) else {
-        return;
-    };
-    let target = match input.steering {
-        Steering::Point {
-            thrust,
-            heading: PointHeading::FollowThrust,
-        } => thrust.try_normalize(),
-        Steering::Point {
-            heading: PointHeading::Hold,
-            ..
+    for screen in screens.iter() {
+        let Ok((input, hull_turn, transform, is_local)) = ships.get(screen.view.ship) else {
+            continue;
+        };
+        let target = match input.steering {
+            Steering::Point {
+                thrust,
+                heading: PointHeading::FollowThrust,
+            } => thrust.try_normalize(),
+            Steering::Point {
+                heading: PointHeading::Hold,
+                ..
+            }
+            | Steering::Absolute { .. }
+            | Steering::Relative { .. } => None,
+        };
+        let Some(target) = target else {
+            continue;
+        };
+        let hull = (transform.rotation * Vec3::Y).truncate();
+        if hull.angle_to(target).abs() < HEADING_TICK_MIN_ANGLE {
+            continue;
         }
-        | Steering::Absolute { .. }
-        | Steering::Relative { .. } => None,
-    };
-    let Some(target) = target else {
-        return;
-    };
-    let hull = (transform.rotation * Vec3::Y).truncate();
-    if hull.angle_to(target).abs() < HEADING_TICK_MIN_ANGLE {
-        return;
-    }
-    let color = mark_color(is_local);
-    let center = transform.translation.truncate() + target * AIM_TICK_DISTANCE;
-    let across = target.perp() * HEADING_TICK_LENGTH / 2.0;
-    let gap = match hull_turn {
-        HullTurn::Free => 0.0,
-        HullTurn::Blocked => HEADING_TICK_BLOCKED_GAP,
-    };
-    for side in [-across, across] {
-        gizmos.line(
-            (center + side * gap).extend(BEAM_Z),
-            (center + side).extend(BEAM_Z),
-            color.with_alpha(HEADING_TICK_ALPHA),
-        );
+        let color = mark_color(is_local).with_alpha(HEADING_TICK_ALPHA);
+        let center = transform.translation.truncate() + target * HEADING_TICK_DISTANCE;
+        let across = target.perp() * HEADING_TICK_LENGTH / 2.0;
+        let gap = match hull_turn {
+            HullTurn::Free => 0.0,
+            HullTurn::Blocked => HEADING_TICK_BLOCKED_GAP,
+        };
+        for side in [-across, across] {
+            screen.plane_line(&mut gizmos, center + side * gap, center + side, color);
+        }
     }
 }
 
-/// How far (m) the charge line reaches from the muzzle, and how faint it is when the
-/// charge starts and when it is full.
-const CHARGE_LINE_LENGTH: f32 = 30.0;
-const CHARGE_LINE_ALPHA: [f32; 2] = [0.06, 0.28];
+/// How far the charge line reaches, as a share of the way from the middle of the view to its
+/// edge, and how strong it is when the charge starts and when it is full.
+const CHARGE_LINE_REACH: f32 = 0.95;
+const CHARGE_LINE_ALPHA: [f32; 2] = [0.35, 0.9];
 
-/// While a charge cannon charges, a faint line along its barrel, growing stronger with the
-/// charge: drawn for every ship the view's player sees, so the target can see it coming.
-fn draw_charge_lines<const VIEW: usize>(
-    mut gizmos: Gizmos<PointerGizmos<VIEW>>,
+/// While a charge cannon charges, a line along its barrel, growing stronger with the charge:
+/// drawn for every ship the view's player sees, so the target can see it coming. It reaches
+/// almost to the edge of the view from a ship in its middle, as the view's own is, and any
+/// other ship's is as long, wherever in the view it is.
+fn draw_charge_lines(
+    mut gizmos: Gizmos<ScreenMarkGizmos>,
     tick: Res<SimTick>,
     config: Res<ChargeCannonConfig>,
     sight: LocalSight,
-    views: Query<&PlayerView>,
+    screens: ViewScreens,
     ships: Query<
         (Entity, &Weapons, &Turret, &Transform, Has<LocalShip>),
         (With<Ship>, Without<ShipInactive>),
     >,
 ) {
-    let Some(view) = views.iter().find(|view| view.index == VIEW) else {
-        return;
-    };
-    for (ship, weapons, turret, transform, is_local) in &ships {
-        let Weapon::ChargeCannon(ChargeCannon {
-            charge: Charge::Charging { since_tick },
-            ..
-        }) = *weapons.active()
+    for screen in screens.iter() {
+        let half_size = screen.size() / 2.0;
+        let (Some(middle), Some(corner)) =
+            (screen.to_plane(half_size), screen.to_plane(Vec2::ZERO))
         else {
             continue;
         };
-        let clarity = sight.clarity(view, ship);
-        if clarity <= 0.0 {
-            continue;
+        let seen = (corner - middle).abs();
+        for (ship, weapons, turret, transform, is_local) in &ships {
+            let Weapon::ChargeCannon(ChargeCannon {
+                charge: Charge::Charging { since_tick },
+                ..
+            }) = *weapons.active()
+            else {
+                continue;
+            };
+            let clarity = sight.clarity(screen.view, ship);
+            if clarity <= 0.0 {
+                continue;
+            }
+            let charge = config.charge(since_tick, tick.0);
+            let [weakest, strongest] = CHARGE_LINE_ALPHA;
+            let alpha = weakest.lerp(strongest, charge) * clarity;
+            let direction = turret.direction();
+            let start = transform.translation.truncate() + direction * config.muzzle_offset;
+            let reach =
+                distance_to_edge(seen, direction) * CHARGE_LINE_REACH - config.muzzle_offset;
+            let color = mark_color(is_local).with_alpha(alpha);
+            let points: Vec<_> = fading_line(start, direction * reach, color).collect();
+            for pair in points.windows(2) {
+                let [(from, from_color), (to, to_color)] = [pair[0], pair[1]];
+                screen.plane_line_gradient(&mut gizmos, [from, to], [from_color, to_color]);
+            }
         }
-        let charge = config.charge(since_tick, tick.0);
-        let color = mark_color(is_local);
-        let alpha = (CHARGE_LINE_ALPHA[0] + (CHARGE_LINE_ALPHA[1] - CHARGE_LINE_ALPHA[0]) * charge)
-            * clarity;
-        let direction = turret.direction();
-        let start = transform.translation.truncate() + direction * config.muzzle_offset;
-        let end = start + direction * CHARGE_LINE_LENGTH;
-        gizmos.line(
-            start.extend(BEAM_Z),
-            end.extend(BEAM_Z),
-            color.with_alpha(alpha),
-        );
     }
+}
+
+/// How far it is along `direction` (a unit vector) from the middle of a rectangle to its edge,
+/// `half_size` from the middle.
+fn distance_to_edge(half_size: Vec2, direction: Vec2) -> f32 {
+    (half_size / direction.abs()).min_element()
+}
+
+/// The points of a line that ends in nothing: in full `color` for the first half of `reach`
+/// from `start`, then fading out smoothly towards the end of it.
+fn fading_line(start: Vec2, reach: Vec2, color: Color) -> impl Iterator<Item = (Vec2, Color)> {
+    const STEPS: usize = 16;
+    (0..=STEPS).map(move |step| {
+        let along = step as f32 / STEPS as f32;
+        let fade = 1.0 - ((along - 0.5) / 0.5).clamp(0.0, 1.0);
+        let strength = fade * fade * (3.0 - 2.0 * fade);
+        (
+            start + reach * along,
+            color.with_alpha(color.alpha() * strength),
+        )
+    })
 }
 
 /// Evac pointer size and its distance from the view's edges (logical px). At the top and
@@ -1998,15 +2044,13 @@ enum PointerStyle {
     /// Hairlines with a gem in place of the shaft: tells the crystals' amber from the zones'
     /// orange.
     Gem,
-    /// Half again as big, each line three pixels wide: for what must catch the eye.
+    /// Half again as big, each line three logical pixels wide: for what must catch the eye.
     Bold,
 }
 
-/// Arrows at a view's edge towards what is out of it, laid out in screen space and drawn
-/// on the play plane.
+/// Arrows at a view's edge towards what is out of it.
 struct EdgePointers<'a> {
-    camera: &'a Camera,
-    camera_transform: &'a GlobalTransform,
+    screen: ViewScreen<'a>,
     /// The view's rectangle, inset, that the arrows sit on.
     min: Vec2,
     max: Vec2,
@@ -2014,59 +2058,45 @@ struct EdgePointers<'a> {
 }
 
 impl<'a> EdgePointers<'a> {
-    fn new(camera: &'a Camera, camera_transform: &'a GlobalTransform) -> Option<Self> {
-        let rect = camera.logical_viewport_rect()?;
-        Some(Self {
-            camera,
-            camera_transform,
-            min: rect.min + Vec2::new(POINTER_EDGE_INSET, crate::hud::POINTER_TOP_INSET),
-            max: rect.max - Vec2::new(POINTER_EDGE_INSET, crate::hud::POINTER_BOTTOM_INSET),
-            center: rect.center(),
-        })
-    }
-
-    /// The point on the plane under `screen`.
-    fn to_plane(&self, screen: Vec2) -> Option<Vec3> {
-        let ray = self
-            .camera
-            .viewport_to_world(self.camera_transform, screen)
-            .ok()?;
-        let distance = (BEAM_Z - ray.origin.z) / ray.direction.z;
-        Some(ray.get_point(distance))
+    fn new(screen: ViewScreen<'a>) -> Self {
+        let size = screen.size();
+        Self {
+            min: Vec2::new(POINTER_EDGE_INSET, crate::hud::POINTER_TOP_INSET),
+            max: size - Vec2::new(POINTER_EDGE_INSET, crate::hud::POINTER_BOTTOM_INSET),
+            center: size / 2.0,
+            screen,
+        }
     }
 
     /// Where on the plane the view's centre is.
     fn view_centre(&self) -> Option<Vec2> {
-        self.to_plane(self.center).map(|point| point.truncate())
+        self.screen.to_plane(self.center)
     }
 
     /// Whether `target` is in the inset view.
     fn in_view(&self, target: Vec2) -> bool {
-        self.camera
-            .world_to_viewport(self.camera_transform, target.extend(BEAM_Z))
-            .is_ok_and(|screen| screen.cmpge(self.min).all() && screen.cmple(self.max).all())
+        self.screen
+            .from_plane(target)
+            .is_some_and(|target| target.cmpge(self.min).all() && target.cmple(self.max).all())
     }
 
     /// Draws an arrow towards `target` where the line to it from the view's centre leaves
     /// the inset view, if it is out of view.
-    fn draw<const VIEW: usize>(
+    fn draw(
         &self,
-        gizmos: &mut Gizmos<PointerGizmos<VIEW>>,
+        gizmos: &mut Gizmos<ScreenMarkGizmos>,
         target: Vec2,
         color: Color,
         style: PointerStyle,
     ) {
-        let Ok(screen) = self
-            .camera
-            .world_to_viewport(self.camera_transform, target.extend(BEAM_Z))
-        else {
+        let Some(target) = self.screen.from_plane(target) else {
             return;
         };
         let (min, max, center) = (self.min, self.max, self.center);
-        if screen.cmpge(min).all() && screen.cmple(max).all() {
+        if target.cmpge(min).all() && target.cmple(max).all() {
             return;
         }
-        let offset = screen - center;
+        let offset = target - center;
         let limit = Vec2::select(offset.cmpgt(Vec2::ZERO), max - center, center - min);
         let scale = (limit / offset.abs()).min_element();
         let direction = offset.normalize();
@@ -2092,56 +2122,45 @@ impl<'a> EdgePointers<'a> {
             let across = (to - from).normalize_or_zero().perp();
             for stroke in strokes {
                 let shift = across * *stroke;
-                if let (Some(from), Some(to)) =
-                    (self.to_plane(from + shift), self.to_plane(to + shift))
-                {
-                    gizmos.line(from, to, color);
-                }
+                self.screen.line(gizmos, from + shift, to + shift, color);
             }
         }
     }
 }
 
 /// Arrow at the view's edge towards a transport (ours or someone else's) that is out of
-/// view: three hairlines, laid out in screen space and drawn on the play plane.
-fn draw_evac_pointers<const VIEW: usize>(
-    mut gizmos: Gizmos<PointerGizmos<VIEW>>,
-    views: Query<(&PlayerView, &Camera, &GlobalTransform)>,
+/// view: three hairlines.
+fn draw_evac_pointers(
+    mut gizmos: Gizmos<ScreenMarkGizmos>,
+    screens: ViewScreens,
     active_ships: Query<(), (With<Ship>, Without<ShipInactive>)>,
     transports: Query<(&Transport, &Transform)>,
 ) {
-    let Some((view, camera, camera_transform)) = views.iter().find(|(view, ..)| view.index == VIEW)
-    else {
-        return;
-    };
-    if !active_ships.contains(view.ship) {
-        return;
-    }
-    let Some(pointers) = EdgePointers::new(camera, camera_transform) else {
-        return;
-    };
-    let view_centre = pointers.view_centre();
-    for (transport, transform) in &transports {
-        let target = match transport.state {
-            // The nearest point of the lane, which matters more than the beacon at its end.
-            TransportState::WarpingIn { lane, .. } => {
-                view_centre.map_or(transport.beacon, |point| lane.closest_point(point))
-            }
-            TransportState::Aborted { .. } => continue,
-            TransportState::Waiting { .. }
-            | TransportState::Docking { .. }
-            | TransportState::Berthing { .. }
-            | TransportState::Loading { .. }
-            | TransportState::Departing { .. }
-            | TransportState::Hauling { .. }
-            | TransportState::LeavingEmpty { .. } => transform.translation.truncate(),
-        };
-        pointers.draw(
-            &mut gizmos,
-            target,
-            evac_color(transport.caller == view.ship),
-            PointerStyle::Hairline,
-        );
+    for screen in screens.iter() {
+        let ship = screen.view.ship;
+        if !active_ships.contains(ship) {
+            continue;
+        }
+        let pointers = EdgePointers::new(screen);
+        let view_centre = pointers.view_centre();
+        for (transport, transform) in &transports {
+            let target = match transport.state {
+                // The nearest point of the lane, which matters more than the beacon at its end.
+                TransportState::WarpingIn { lane, .. } => {
+                    view_centre.map_or(transport.beacon, |point| lane.closest_point(point))
+                }
+                TransportState::Aborted { .. } => continue,
+                TransportState::Waiting { .. }
+                | TransportState::Docking { .. }
+                | TransportState::Berthing { .. }
+                | TransportState::Loading { .. }
+                | TransportState::Departing { .. }
+                | TransportState::Hauling { .. }
+                | TransportState::LeavingEmpty { .. } => transform.translation.truncate(),
+            };
+            let color = evac_color(transport.caller == ship);
+            pointers.draw(&mut gizmos, target, color, PointerStyle::Hairline);
+        }
     }
 }
 
@@ -2150,148 +2169,143 @@ const TRACK_MARK_RADIUS: f32 = 2.6;
 
 /// Towards each ship the view's ship tracks (`crate::tracking`): a bold arrow at the view's
 /// edge like an evac pointer, in the track's pink, or a diamond round it in view.
-fn draw_track_pointers<const VIEW: usize>(
-    mut gizmos: Gizmos<PointerGizmos<VIEW>>,
+fn draw_track_pointers(
+    mut gizmos: Gizmos<ScreenMarkGizmos>,
     tick: Res<SimTick>,
-    views: Query<(&PlayerView, &Camera, &GlobalTransform)>,
+    screens: ViewScreens,
     active_ships: Query<(), (With<Ship>, Without<ShipInactive>)>,
     known_contacts: KnownContacts,
 ) {
-    let Some((view, camera, camera_transform)) = views.iter().find(|(view, ..)| view.index == VIEW)
-    else {
-        return;
-    };
-    if !active_ships.contains(view.ship) {
-        return;
-    }
-    let Some(pointers) = EdgePointers::new(camera, camera_transform) else {
-        return;
-    };
-    let color = crate::tracking::TRACK_COLOR;
-    for contact in known_contacts.of(view.ship) {
-        if !crate::tracking::is_tracked(&contact, tick.0) {
+    for screen in screens.iter() {
+        let ship = screen.view.ship;
+        if !active_ships.contains(ship) {
             continue;
         }
-        let target = contact.position;
-        if pointers.in_view(target) {
-            let corners = [Vec2::X, Vec2::Y, Vec2::NEG_X, Vec2::NEG_Y]
-                .map(|corner| (target + corner * TRACK_MARK_RADIUS).extend(BEAM_Z));
-            gizmos.linestrip(corners.into_iter().chain([corners[0]]), color);
-        } else {
-            pointers.draw(&mut gizmos, target, color, PointerStyle::Bold);
+        let pointers = EdgePointers::new(screen);
+        let color = crate::tracking::TRACK_COLOR;
+        for contact in known_contacts.of(ship) {
+            if !crate::tracking::is_tracked(&contact, tick.0) {
+                continue;
+            }
+            let target = contact.position;
+            if pointers.in_view(target) {
+                let corners = [Vec2::X, Vec2::Y, Vec2::NEG_X, Vec2::NEG_Y]
+                    .map(|corner| target + corner * TRACK_MARK_RADIUS);
+                for (index, from) in corners.into_iter().enumerate() {
+                    let to = corners[(index + 1) % corners.len()];
+                    pointers.screen.plane_line(&mut gizmos, from, to, color);
+                }
+            } else {
+                pointers.draw(&mut gizmos, target, color, PointerStyle::Bold);
+            }
         }
     }
 }
 
 /// Towards where a Guard squad warped in, while the notice shows: a bold arrow at the
 /// view's edge in the Guards' accent (`crate::guards`). In view, the flash says it.
-fn draw_guard_arrival_pointers<const VIEW: usize>(
-    mut gizmos: Gizmos<PointerGizmos<VIEW>>,
-    views: Query<(&PlayerView, &Camera, &GlobalTransform)>,
+fn draw_guard_arrival_pointers(
+    mut gizmos: Gizmos<ScreenMarkGizmos>,
+    screens: ViewScreens,
     active_ships: Query<(), (With<Ship>, Without<ShipInactive>)>,
     arrivals: Query<&Position, With<GuardArrival>>,
 ) {
-    let Some((view, camera, camera_transform)) = views.iter().find(|(view, ..)| view.index == VIEW)
-    else {
-        return;
-    };
-    if !active_ships.contains(view.ship) {
-        return;
-    }
-    let Some(pointers) = EdgePointers::new(camera, camera_transform) else {
-        return;
-    };
-    for position in &arrivals {
-        pointers.draw(
-            &mut gizmos,
-            position.0,
-            crate::guards::GUARD_ACCENT,
-            PointerStyle::Bold,
-        );
+    for screen in screens.iter() {
+        let ship = screen.view.ship;
+        if !active_ships.contains(ship) {
+            continue;
+        }
+        let pointers = EdgePointers::new(screen);
+        let color = crate::guards::GUARD_ACCENT;
+        for position in &arrivals {
+            pointers.draw(&mut gizmos, position.0, color, PointerStyle::Bold);
+        }
     }
 }
 
-/// Each extraction zone: a dashed hairline square just inside its cell's edges on the plane,
-/// and towards each one out of view a hairline arrow at the view's edge, in the zones'
-/// colour, brightened so it reads against space. (Its name is the HUD's,
-/// `hud::plane_labels`.)
-fn draw_zone_pointers<const VIEW: usize>(
-    mut gizmos: Gizmos<PointerGizmos<VIEW>>,
-    views: Query<(&PlayerView, &Camera, &GlobalTransform)>,
+/// Towards each extraction zone out of view: a hairline arrow at the view's edge, in the
+/// zones' colour.
+fn draw_zone_pointers(
+    mut gizmos: Gizmos<ScreenMarkGizmos>,
+    screens: ViewScreens,
     active_ships: Query<(), (With<Ship>, Without<ShipInactive>)>,
     zones: Query<&ExtractionZone>,
 ) {
-    let Some((view, camera, camera_transform)) = views.iter().find(|(view, ..)| view.index == VIEW)
-    else {
-        return;
-    };
-    if !active_ships.contains(view.ship) {
-        return;
-    }
-    let Some(pointers) = EdgePointers::new(camera, camera_transform) else {
-        return;
-    };
-    let color = Color::from(ZONE_COLOR.to_linear() * 4.0);
-    for zone in &zones {
-        pointers.draw(&mut gizmos, zone.centre(), color, PointerStyle::Hairline);
-        draw_zone_rim(&mut gizmos, zone, color);
-    }
-}
-
-/// Towards each motherlode out of view an arrow with a gem at the view's edge, in its crystals'
-/// colour: everyone knows where they are.
-fn draw_motherlode_pointers<const VIEW: usize>(
-    mut gizmos: Gizmos<PointerGizmos<VIEW>>,
-    crystal_config: Res<CrystalConfig>,
-    drill_config: Res<DrillConfig>,
-    views: Query<(&PlayerView, &Camera, &GlobalTransform)>,
-    active_ships: Query<(), (With<Ship>, Without<ShipInactive>)>,
-    rocks: Query<(&CrystalDeposit, &Position), With<Asteroid>>,
-) {
-    let Some((view, camera, camera_transform)) = views.iter().find(|(view, ..)| view.index == VIEW)
-    else {
-        return;
-    };
-    if !active_ships.contains(view.ship) {
-        return;
-    }
-    let Some(pointers) = EdgePointers::new(camera, camera_transform) else {
-        return;
-    };
-    for (deposit, position) in &rocks {
-        if crystal_config.is_motherlode(deposit, &drill_config) {
+    for screen in screens.iter() {
+        let ship = screen.view.ship;
+        if !active_ships.contains(ship) {
+            continue;
+        }
+        let pointers = EdgePointers::new(screen);
+        for zone in &zones {
             pointers.draw(
                 &mut gizmos,
-                position.0,
-                crystal_color(deposit.kind),
-                PointerStyle::Gem,
+                zone.centre(),
+                ZONE_COLOR,
+                PointerStyle::Hairline,
             );
         }
     }
 }
 
-/// A zone's dashed square, centred on each side so the corners match.
-fn draw_zone_rim<const VIEW: usize>(
-    gizmos: &mut Gizmos<PointerGizmos<VIEW>>,
-    zone: &ExtractionZone,
-    color: Color,
+/// Towards each motherlode out of view an arrow with a gem at the view's edge, in its crystals'
+/// colour: everyone knows where they are.
+fn draw_motherlode_pointers(
+    mut gizmos: Gizmos<ScreenMarkGizmos>,
+    crystal_config: Res<CrystalConfig>,
+    drill_config: Res<DrillConfig>,
+    screens: ViewScreens,
+    active_ships: Query<(), (With<Ship>, Without<ShipInactive>)>,
+    rocks: Query<(&CrystalDeposit, &Position), With<Asteroid>>,
 ) {
-    let area = zone.area().inflate(-ZONE_RIM_INSET);
-    let corners = [
-        area.min,
-        Vec2::new(area.max.x, area.min.y),
-        area.max,
-        Vec2::new(area.min.x, area.max.y),
-    ];
-    let side = area.width();
-    let dashes = (side / (ZONE_RIM_DASH * 2.0)).floor() as u32;
-    let first = (side - (dashes as f32 * 2.0 - 1.0) * ZONE_RIM_DASH) * 0.5;
-    for (index, from) in corners.into_iter().enumerate() {
-        let along = (corners[(index + 1) % corners.len()] - from) / side;
-        for dash in 0..dashes {
-            let start = from + along * (first + dash as f32 * ZONE_RIM_DASH * 2.0);
-            let end = start + along * ZONE_RIM_DASH;
-            gizmos.line(start.extend(GRID_Z), end.extend(GRID_Z), color);
+    for screen in screens.iter() {
+        let ship = screen.view.ship;
+        if !active_ships.contains(ship) {
+            continue;
+        }
+        let pointers = EdgePointers::new(screen);
+        for (deposit, position) in &rocks {
+            if crystal_config.is_motherlode(deposit, &drill_config) {
+                let color = crystal_color(deposit.kind);
+                pointers.draw(&mut gizmos, position.0, color, PointerStyle::Gem);
+            }
+        }
+    }
+}
+
+/// Each extraction zone's rim: a dashed hairline square just inside its cell's edges on the
+/// plane, centred on each side so the corners match. (Its name is the HUD's,
+/// `hud::plane_labels`.)
+fn draw_zone_rims<const VIEW: usize>(
+    mut gizmos: Gizmos<PlaneMarkGizmos<VIEW>>,
+    views: Query<&PlayerView>,
+    active_ships: Query<(), (With<Ship>, Without<ShipInactive>)>,
+    zones: Query<&ExtractionZone>,
+) {
+    let shown = views
+        .iter()
+        .any(|view| view.index == VIEW && active_ships.contains(view.ship));
+    if !shown {
+        return;
+    }
+    for zone in &zones {
+        let area = zone.area().inflate(-ZONE_RIM_INSET);
+        let corners = [
+            area.min,
+            Vec2::new(area.max.x, area.min.y),
+            area.max,
+            Vec2::new(area.min.x, area.max.y),
+        ];
+        let side = area.width();
+        let dashes = (side / (ZONE_RIM_DASH * 2.0)).floor() as u32;
+        let first = (side - (dashes as f32 * 2.0 - 1.0) * ZONE_RIM_DASH) * 0.5;
+        for (index, from) in corners.into_iter().enumerate() {
+            let along = (corners[(index + 1) % corners.len()] - from) / side;
+            for dash in 0..dashes {
+                let start = from + along * (first + dash as f32 * ZONE_RIM_DASH * 2.0);
+                let end = start + along * ZONE_RIM_DASH;
+                gizmos.line(start.extend(GRID_Z), end.extend(GRID_Z), ZONE_COLOR);
+            }
         }
     }
 }
@@ -2332,19 +2346,13 @@ fn draw_beams<const VIEW: usize>(
         let from = holder_tf.translation.truncate();
         match *beam {
             TractorBeam::Searching { direction } => {
-                // Full strength for the first half of its reach, then fading out smoothly
-                // towards the end of it.
-                let direction = direction.normalize_or_zero();
-                let holder_fade = fade;
-                const STEPS: usize = 16;
-                let points = (0..=STEPS).map(|step| {
-                    let along = step as f32 / STEPS as f32;
-                    let fade = 1.0 - ((along - 0.5) / 0.5).clamp(0.0, 1.0);
-                    let alpha = 0.12 * fade * fade * (3.0 - 2.0 * fade) * holder_fade;
-                    let point = from + direction * config.range * along;
-                    (point.extend(BEAM_Z), Color::srgba(0.4, 0.9, 1.0, alpha))
-                });
-                gizmos.linestrip_gradient(points);
+                let points = fading_line(
+                    from,
+                    direction.normalize_or_zero() * config.range,
+                    Color::srgba(0.4, 0.9, 1.0, 0.12 * fade),
+                );
+                gizmos
+                    .linestrip_gradient(points.map(|(point, color)| (point.extend(BEAM_Z), color)));
             }
             TractorBeam::Attached {
                 target,
@@ -2855,6 +2863,24 @@ pub(crate) fn extruded_polygon(outline: &[Vec2], height: f32) -> Mesh {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hairlines_are_a_logical_pixel_wide_but_never_less_than_a_real_one() {
+        assert_eq!(hairline_width(2.0), 2.0, "Retina");
+        assert_eq!(hairline_width(1.5), 1.5, "Retina at 75 %");
+        assert_eq!(hairline_width(1.0), 1.0);
+        assert_eq!(hairline_width(0.5), 1.0, "50 % on a plain display");
+    }
+
+    #[test]
+    fn a_line_from_the_middle_ends_at_the_nearest_edge_on_its_way() {
+        let wide = Vec2::new(50.0, 30.0);
+        assert_eq!(distance_to_edge(wide, Vec2::X), 50.0);
+        assert_eq!(distance_to_edge(wide, Vec2::NEG_Y), 30.0);
+        let narrow = Vec2::new(20.0, 30.0);
+        let diagonal = Vec2::new(-1.0, 1.0).normalize();
+        assert!((distance_to_edge(narrow, diagonal) - 20.0 * 2f32.sqrt()).abs() < 1e-3);
+    }
 
     /// Two local players' views, as split-screen has them, and a rival ship.
     struct SplitScreen {

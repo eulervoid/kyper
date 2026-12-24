@@ -3,10 +3,9 @@ import bevy_pbr::{
     prepass::io as prepass_io,
     render::{mesh_functions, mesh_view_bindings::view, pbr_prepass_functions},
 };
-import super::media::{drawn_over, media_grid_haze_starlight, media_grid_light};
+import super::media::{drawn_over, media_grid_light};
 import super::visibility::view_index;
 
-@group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> star_color: vec4<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(123) var media_grid: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(124) var media_grid_sampler: sampler;
 
@@ -16,7 +15,7 @@ const TESTED_HEIGHT: f32 = -2.0;
 /// How far (in pixels) round a mote's centre its motion holds: its soft dot
 /// (`speck_brightness` in `glow_material.wesl`).
 const MOTION_RADIUS: f32 = 1.5;
-/// Motes in less light than this don't show, and leave the motion of the stars alone.
+/// Motes in less lamp light than this don't show, and leave the motion of the stars alone.
 const LEAST_LIGHT: f32 = 0.01;
 
 @vertex
@@ -43,9 +42,7 @@ fn fragment(in: prepass_io::VertexOutput) -> prepass_io::FragmentOutput {
 }
     // The grid still holds the last frame's light here.
     let lit_point = drawn_over(view.world_position, in.world_position.xyz, 0.0);
-    let view_index = view_index();
-    let light = media_grid_light(media_grid, media_grid_sampler, view_index, lit_point).rgb
-        + star_color.rgb * media_grid_haze_starlight(media_grid, media_grid_sampler, view_index, lit_point.xy);
+    let light = media_grid_light(media_grid, media_grid_sampler, view_index(), lit_point).rgb;
     if max(light.r, max(light.g, light.b)) < LEAST_LIGHT {
         discard;
     }

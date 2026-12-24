@@ -17,7 +17,7 @@
 //! bits: the faint end of smooth light would band). Its texels are addressed toroidally by
 //! world texel, so readers sample it by world XY alone, between the two height layers around
 //! them (`media_grid_light` in `media.wesl`). Particles read everything from it; the glow
-//! materials (the haze, its motes, the grid's lines) read the lamps from it and the star from
+//! materials (the haze, the grid's lines) read the lamps from it and the star from
 //! the haze's average; the fog clouds read the lamps from it, but take the star from the shadow
 //! map per pixel: at the star's 7° a layer apart shifts a shadow by about 4 m, so the grid's star
 //! is only good enough for the soft particles. All of them shade with `media.wesl`.

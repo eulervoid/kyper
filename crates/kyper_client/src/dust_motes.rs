@@ -1,8 +1,7 @@
-//! Tiny dust motes over the arena, the media's specks: they show where a lamp, an
+//! Tiny dust motes over the arena, the media's specks: they show only where a lamp, an
 //! engine or a flash lights them, so headlight beams and their shadows read as volumes, and
-//! the motes stream past in them as the ship flies. The star shows them only very faintly,
-//! and not in its shadows: brighter, starlit specks in open space read as stars (PLAN §7.4,
-//! "Space look").
+//! the motes stream past in them as the ship flies. The star doesn't show them: starlit
+//! specks in open space read as stars (PLAN §7.4, "Space look").
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -13,7 +12,7 @@ use bevy_inspector_egui::prelude::*;
 use kyper_sim::arena::ArenaConfig;
 
 use crate::camera::farthest_seen;
-use crate::lighting::{GlowMaterial, MediaGrid, MoteMotionMaterial, STAR_COLOR, SceneBuffers};
+use crate::lighting::{GlowMaterial, MediaGrid, MoteMotionMaterial, SceneBuffers};
 use crate::render::{DUST_LAMP_GAIN, decoration_random, rect_corners};
 
 /// How strongly a mote catches the lamps (`DustMoteLooks::brightness` multiplies it).
@@ -47,10 +46,6 @@ pub struct DustMoteLooks {
     /// How brightly the motes catch the lamps, in multiples of `LAMP_COLOR`.
     #[inspector(min = 0.0, speed = 0.05_f32)]
     pub brightness: f32,
-    /// How brightly they catch the star outside its shadows, in multiples of `STAR_COLOR`.
-    #[inspector(min = 0.0, max = 1.0, speed = 0.005_f32)]
-    /// Above about 0.1 they read as stars.
-    pub starlight: f32,
 }
 
 impl Default for DustMoteLooks {
@@ -59,7 +54,6 @@ impl Default for DustMoteLooks {
             density: 0.25,
             layers: [-12.0, 1.0, 12.0],
             brightness: 4.0,
-            starlight: 0.05,
         }
     }
 }
@@ -67,10 +61,6 @@ impl Default for DustMoteLooks {
 impl DustMoteLooks {
     fn lamp_color(&self) -> LinearRgba {
         LAMP_COLOR * self.brightness
-    }
-
-    fn star_color(&self) -> LinearRgba {
-        LinearRgba::from_vec3(STAR_COLOR * self.starlight)
     }
 
     /// One tile of motes. A mote keeps its place when the looks change: a higher density only
@@ -126,17 +116,13 @@ fn spawn_dust_motes(
             &grid,
             &scene_buffers,
             Color::BLACK,
-            looks.star_color().into(),
+            Color::BLACK,
             looks.lamp_color().into(),
         )
         .with_lamp_gain(DUST_LAMP_GAIN)
         .into_specks(),
     );
-    let motion = motion_materials.add(MoteMotionMaterial::new(
-        &grid,
-        &scene_buffers,
-        looks.star_color(),
-    ));
+    let motion = motion_materials.add(MoteMotionMaterial::new(&grid, &scene_buffers));
     // A view sees most of the deepest layer.
     let deepest = looks.layers.into_iter().fold(0.0, f32::min);
     // Tiles on each side of the one in the centre, which covers half a tile itself.
@@ -164,7 +150,6 @@ fn spawn_dust_motes(
 fn apply_looks(
     looks: Res<DustMoteLooks>,
     motes: Query<(&Mesh3d, &MeshMaterial3d<GlowMaterial>), With<DustMotes>>,
-    mut motion_materials: ResMut<Assets<MoteMotionMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<GlowMaterial>>,
 ) -> Result {
@@ -178,10 +163,6 @@ fn apply_looks(
     meshes.insert(&mesh.0, looks.tile_mesh())?;
     if let Some(mut material) = materials.get_mut(&material.0) {
         material.set_lamp_color(looks.lamp_color());
-        material.set_star_color(looks.star_color());
-    }
-    for (_, material) in motion_materials.iter_mut() {
-        material.set_star_color(looks.star_color());
     }
     Ok(())
 }

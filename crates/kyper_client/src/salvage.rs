@@ -10,6 +10,7 @@ use bevy::prelude::*;
 use kyper_sim::prelude::*;
 use kyper_sim::salvage::HatchContents;
 
+use crate::bindings::ShipAction;
 use crate::button_labels::ButtonLabels;
 use crate::camera::{PlayerView, ViewUi};
 use crate::glimpse::BeamClarity;
@@ -366,10 +367,7 @@ fn update_prompt(
                 };
                 match device {
                     Some(device) if ready && aimed_at_derelict() == Some(true) => {
-                        format!(
-                            "{} TO SALVAGE",
-                            labels.label(device, "RMB", GamepadButton::LeftTrigger2)
-                        )
+                        format!("{} TO SALVAGE", labels.action(device, ShipAction::Beam))
                     }
                     Some(_) | None => String::new(),
                 }

@@ -26,12 +26,11 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 use kyper_sim::prelude::*;
 
 use crate::GameState;
+use crate::bindings::{ShipAction, ShipBindings};
 use crate::button_labels::ButtonLabels;
 use crate::camera::{PlayerView, ViewUi};
 use crate::icons::{Icon, IconNode, accent_color};
-use crate::input::{
-    ATTACH_BUTTON, ATTACH_KEY, ControlledShip, InventoryWorld, TAKE_BUTTON, TAKE_KEY,
-};
+use crate::input::{ControlledShip, InventoryWorld};
 use crate::inventory_overlay::{InventoryOverlay, OverlayNodes};
 use crate::render::{CRYSTAL_COLOR, LOOSE_MODULE_COLOR, LocalSight, crystal_color};
 use crate::roster::InputDevice;
@@ -250,7 +249,7 @@ struct Placed {
 /// A pickup that a press of a button takes, and the button's label.
 struct TakeOffer {
     pickup: Entity,
-    button: &'static str,
+    button: String,
 }
 
 /// What it takes to say which pickups a view's player can take, and with which button.
@@ -263,6 +262,7 @@ struct TakePrompt<'w, 's> {
         's,
         (
             &'static InputDevice,
+            &'static ShipBindings,
             &'static ControlledShip,
             &'static InventoryOverlay,
         ),
@@ -281,30 +281,36 @@ impl TakePrompt<'_, '_> {
         hold: &Hold,
         clamp: &Clamp,
     ) -> [Option<TakeOffer>; 2] {
-        let Some((&device, _, overlay)) = self
+        let Some((&device, bindings, _, overlay)) = self
             .controllers
             .iter()
-            .find(|(_, controlled, _)| controlled.0 == ship)
+            .find(|(_, _, controlled, _)| controlled.0 == ship)
         else {
             return [None, None];
         };
-        // The open overlay has the attach button to itself.
-        let by_attach = (!overlay.is_open())
+        // The open overlay has the attach button to itself, and the take button if it is one of
+        // the overlay's.
+        let works = |action| !(overlay.is_open() && bindings.overlay_takes(action));
+        let take_button = bindings.take_button();
+        let by_attach = works(ShipAction::Attach)
             .then(|| {
                 self.inventory
-                    .attach_offer(device, position, beam, hold, clamp)
+                    .attach_offer(take_button, position, beam, hold, clamp)
             })
             .flatten()
             .map(|pickup| TakeOffer {
                 pickup,
-                button: self.labels.label(device, ATTACH_KEY, ATTACH_BUTTON),
+                button: self.labels.action(device, ShipAction::Attach),
             });
-        let by_take = self
-            .inventory
-            .take_offer(device, position, beam, hold, clamp)
+        let by_take = works(ShipAction::Take)
+            .then(|| {
+                self.inventory
+                    .take_offer(take_button, position, beam, hold, clamp)
+            })
+            .flatten()
             .map(|pickup| TakeOffer {
                 pickup,
-                button: self.labels.label(device, TAKE_KEY, TAKE_BUTTON),
+                button: self.labels.action(device, ShipAction::Take),
             });
         [by_attach, by_take]
     }
@@ -381,7 +387,7 @@ fn update_callouts(
                 .iter()
                 .flatten()
                 .find(|offer| offer.pickup == entity)
-                .map(|offer| offer.button);
+                .map(|offer| offer.button.as_str());
             pickups
                 .get(entity)
                 .ok()

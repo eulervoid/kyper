@@ -32,11 +32,12 @@ use kyper_sim::prelude::*;
 use kyper_sim::salvage::{HatchContents, Loot};
 
 use crate::GameState;
+use crate::bindings::{BoundInput, ShipAction};
 use crate::button_labels::{ButtonLabels, PadButton};
 use crate::camera::{PlayerView, ViewArea, ViewUi};
 use crate::hud;
 use crate::icons::{Icon, IconNode, accent_color};
-use crate::input::{BeamLock, ControlledShip, INVENTORY_KEY, InventoryWorld};
+use crate::input::{BeamLock, ControlledShip, InventoryWorld};
 use crate::livery;
 use crate::render::crystal_color;
 use crate::roster::InputDevice;
@@ -1165,34 +1166,46 @@ fn row_look(row: &Row, listing: &Listing, open: &OpenOverlay, livery: Color) -> 
 
 /// The buttons the hints name, for the player's device.
 pub struct HintButtons {
-    pub confirm: &'static str,
-    pub throw: &'static str,
+    pub confirm: String,
+    pub throw: String,
     /// Stops making room; `None` if only moving the focus away does.
-    pub back: Option<&'static str>,
-    pub close: &'static str,
-    /// Lets go of what the locked beam holds, and closes.
-    pub let_go: &'static str,
+    pub back: Option<String>,
+    pub close: String,
+    /// Lets go of what the locked beam holds, and closes; `None` if the overlay takes the beam's
+    /// button.
+    pub let_go: Option<String>,
 }
 
 impl HintButtons {
     pub fn new(device: InputDevice, labels: &ButtonLabels) -> Self {
+        let bindings = labels.bindings.of_device(device);
+        let beam = labels.action(device, ShipAction::Beam);
+        let let_go = match bindings.input(ShipAction::Beam) {
+            _ if bindings.overlay_takes(ShipAction::Beam) => None,
+            // On the panel they are the panel's.
+            Some(BoundInput::Mouse(MouseButton::Left | MouseButton::Right)) => {
+                Some(format!("{beam} OUTSIDE"))
+            }
+            Some(BoundInput::Mouse(_) | BoundInput::Key(_) | BoundInput::Pad(_)) | None => {
+                Some(beam)
+            }
+        };
         match device {
             InputDevice::KeyboardMouse => Self {
-                confirm: "CLICK",
-                throw: "RIGHT CLICK",
+                confirm: "CLICK".into(),
+                throw: "RIGHT CLICK".into(),
                 back: None,
-                close: INVENTORY_KEY,
-                // On the panel it throws out.
-                let_go: "RIGHT CLICK OUTSIDE",
+                close: labels.action(device, ShipAction::ToggleInventory),
+                let_go,
             },
             InputDevice::Gamepad(_) => {
-                let label = |button: PadButton| labels.label(device, "", button);
+                let cancel = labels.label(device, "", PadButton::Cancel);
                 Self {
-                    confirm: label(PadButton::Confirm),
-                    throw: label(GamepadButton::West.into()),
-                    back: Some(label(PadButton::Cancel)),
-                    close: label(PadButton::Cancel),
-                    let_go: label(GamepadButton::LeftTrigger2.into()),
+                    confirm: labels.label(device, "", PadButton::Confirm).into(),
+                    throw: labels.action(device, ShipAction::InventoryThrow),
+                    back: Some(cancel.into()),
+                    close: cancel.into(),
+                    let_go,
                 }
             }
         }
@@ -1206,7 +1219,7 @@ fn hints(
     beam_lock: BeamLock,
     buttons: &HintButtons,
 ) -> String {
-    let (confirm, throw) = (buttons.confirm, buttons.throw);
+    let (confirm, throw) = (&buttons.confirm, &buttons.throw);
     let mut hints = Vec::new();
     if let Some(row) = open.focus.and_then(|key| listing.row(key)) {
         if let Some(action) = open.confirm_action(listing, row) {
@@ -1243,13 +1256,19 @@ fn hints(
         }
     }
     hints.push(
-        match buttons.back.filter(|_| open.making_room_for.is_some()) {
+        match buttons
+            .back
+            .as_ref()
+            .filter(|_| open.making_room_for.is_some())
+        {
             Some(back) => format!("[{back}] BACK"),
             None => format!("[{}] CLOSE", buttons.close),
         },
     );
-    if beam_lock.is_locked() {
-        hints.push(format!("[{}] LET GO", buttons.let_go));
+    if beam_lock.is_locked()
+        && let Some(let_go) = &buttons.let_go
+    {
+        hints.push(format!("[{let_go}] LET GO"));
     }
     hints.join("   ")
 }
@@ -2018,11 +2037,11 @@ mod tests {
             (None, "[A] SWAP   [X] THROW OUT 10 (HOLD: ALL)   [I] CLOSE"),
         ] {
             let buttons = HintButtons {
-                confirm: "A",
-                throw: "X",
-                back,
-                close: "I",
-                let_go: "LT",
+                confirm: "A".into(),
+                throw: "X".into(),
+                back: back.map(String::from),
+                close: "I".into(),
+                let_go: Some("LT".into()),
             };
             assert_eq!(hints(&listing, &open, BeamLock::Free, &buttons), expected);
         }

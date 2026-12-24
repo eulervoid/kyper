@@ -18,12 +18,13 @@ use kyper_sim::prelude::*;
 use lightyear::prelude::ConfirmedHistory;
 
 use crate::GameState;
+use crate::bindings::ShipAction;
 use crate::button_labels::ButtonLabels;
 use crate::camera::{PlayerView, ViewUi};
 use crate::confirmed::confirmed_state;
 use crate::hit::{HitAssets, spawn_docking_dust, spawn_muzzle_smoke};
 use crate::hud::{HudNotice, HudPrompts};
-use crate::input::{ATTACH_BUTTON, ATTACH_KEY, AttachPressed, ControlledShip};
+use crate::input::{AttachPressed, ControlledShip};
 use crate::lighting::LightPool;
 use crate::mining::{BEACON_LIGHT, angle_at_shoulder};
 use crate::models::{DOCKING_FOREARM_LENGTH, DOCKING_UPPER_ARM_LENGTH, Model, ModelLamp, Models};
@@ -100,12 +101,11 @@ fn update_prompts(
                 let transport = transports.iter().find(|transport| {
                     transport.caller == view.ship && transport.is_coming_for_caller()
                 })?;
-                let button = controllers
+                let device = controllers
                     .iter()
                     .find(|(_, controlled)| controlled.0 == view.ship)
-                    .map_or(ATTACH_KEY, |(device, _)| {
-                        labels.label(*device, ATTACH_KEY, ATTACH_BUTTON)
-                    });
+                    .map_or(InputDevice::KeyboardMouse, |(device, _)| *device);
+                let button = labels.action(device, ShipAction::Attach);
                 match transport.state {
                     TransportState::Waiting { .. } => {
                         if *clamp != Clamp::Open {

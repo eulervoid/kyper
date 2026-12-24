@@ -5,8 +5,11 @@
 //! Each controller listens only to its player's [`InputDevice`]: a gamepad player
 //! ignores the keyboard and mouse, a keyboard & mouse player ignores the gamepads.
 //!
-//! The bindings are also the controls page of the in-match menu: every action carries
-//! the [`ControlName`] the page lists it by, and [`ShipControls`] names its bindings.
+//! What each action is bound to comes from the player's [`ShipBindings`]. The bindings are also
+//! the controls page of the in-match menu: every action carries the [`ControlName`] the page
+//! lists it by, and [`ShipControls`] names its bindings.
+
+use std::collections::BTreeSet;
 
 use avian2d::prelude::{SpatialQuery, SpatialQueryFilter};
 use bevy::{
@@ -26,7 +29,10 @@ use kyper_sim::salvage::HatchContents;
 use lightyear::prelude::PredictionSystems;
 use lightyear::prelude::input::native::ActionState;
 
-use crate::button_labels::{ButtonLabels, ButtonLayout, ButtonLayouts, PadButton};
+use crate::bindings::{
+    BoundInput, DeviceBindings, SavedControls, ShipAction, ShipBindings, TakeButton,
+};
+use crate::button_labels::{ButtonLabels, ButtonLayout, PadButton};
 use crate::camera::ViewArea;
 use crate::device_takeover::DeviceTakeover;
 use crate::inventory_overlay::{
@@ -88,7 +94,7 @@ struct ReelOut;
 struct Brake;
 
 /// Takes the pickup the beam holds; otherwise docks or clamps on to drill, with what the beam
-/// holds, and lets go again. On the keyboard it shares its key with [`Take`].
+/// holds, and lets go again. It may share its button with [`Take`], as on the keyboard.
 #[derive(InputAction)]
 #[action_output(f32)]
 struct Attach;
@@ -114,8 +120,8 @@ struct ToggleLights;
 #[action_output(f32)]
 struct SwapWeapon;
 
-/// Takes the nearest pickup the ship can take (the one whose callout says TAKE). On the
-/// keyboard it shares its key with [`Attach`].
+/// Takes the nearest pickup the ship can take (the one whose callout says TAKE). It may share
+/// its button with [`Attach`], as on the keyboard.
 #[derive(InputAction)]
 #[action_output(f32)]
 struct Take;
@@ -136,7 +142,7 @@ struct InventoryMove;
 #[action_output(f32)]
 struct InventoryConfirm;
 
-/// The overlay's West: throws the focused hold row out of the back.
+/// The overlay's throw button: throws the focused hold row out of the back.
 #[derive(InputAction)]
 #[action_output(f32)]
 struct InventoryThrow;
@@ -145,24 +151,6 @@ struct InventoryThrow;
 #[derive(InputAction)]
 #[action_output(f32)]
 struct InventoryBack;
-
-/// The inventory button, for prompts.
-pub const INVENTORY_KEY: &str = "I";
-pub const INVENTORY_BUTTON: GamepadButton = GamepadButton::Select;
-
-/// The hold heading button, for prompts. It goes with cancel as [`ATTACH_BUTTON`] goes with
-/// confirm, so the two are never the same one.
-pub const HOLD_HEADING_KEY_LABEL: &str = "SHIFT";
-pub const HOLD_HEADING_BUTTON: PadButton = PadButton::Cancel;
-
-/// The attach button, for prompts: on the keyboard E, the key for all that a ship does with
-/// what is in front of it.
-pub const ATTACH_KEY: &str = "E";
-pub const ATTACH_BUTTON: PadButton = PadButton::Confirm;
-
-/// The take button, for prompts: E too, or the left bumper, which is free while flying.
-pub const TAKE_KEY: &str = "E";
-pub const TAKE_BUTTON: GamepadButton = GamepadButton::LeftTrigger;
 
 /// How long (s) an inventory action or an item's use stays pressed in the ship's input: a
 /// tap fires for a single frame, which may fall between two sim ticks.
@@ -284,8 +272,8 @@ impl TakePress {
     }
 }
 
-/// The presses of the two buttons that take pickups. On the keyboard both are the same key,
-/// and take the same pickup.
+/// The presses of the two buttons that take pickups. If both are the same one, they take the
+/// same pickup.
 #[derive(Component, Debug, Default, Clone, Copy)]
 struct TakePresses {
     /// The attach button attaches only if its press took nothing
@@ -310,20 +298,13 @@ enum ItemPress {
 /// Buttons that the item menu or the inventory overlay took while open (confirm, the left
 /// click, the d-pad and the other face buttons): they stay off for the ship until
 /// released, so closing either doesn't drill, fire or call the evac.
-#[derive(Component, Default, Clone, Copy)]
-struct SpentOnMenu {
-    attach: bool,
-    fire: bool,
-    beacon: bool,
-    reel: bool,
-    hold_heading: bool,
-    swap_weapon: bool,
-}
+#[derive(Component, Default, Clone)]
+struct SpentOnMenu(BTreeSet<ShipAction>);
 
-/// The fire or the beam button, and where the press that holds it down began: a mouse press
-/// on the inventory overlay's panel is the panel's until released, wherever the cursor goes,
-/// and one beside it the ship's. So the right click that catches a derelict throws nothing
-/// out when the panel opens under the cursor. A gamepad's presses are always the ship's.
+/// A mouse button, and where the press that holds it down began: one on the inventory
+/// overlay's panel is the panel's until released, wherever the cursor goes, and one beside it
+/// the ship's. So the right click that catches a derelict throws nothing out when the panel
+/// opens under the cursor.
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 enum ButtonPress {
     #[default]
@@ -343,16 +324,42 @@ impl ButtonPress {
     }
 }
 
-/// A controller's fire and beam buttons.
+/// The mouse buttons that click on the overlay, whatever the ship has them for: left
+/// confirms, right throws out.
 #[derive(Component, Default, Clone, Copy)]
-struct TriggerPresses {
-    fire: ButtonPress,
-    beam: ButtonPress,
+struct MousePresses {
+    left: ButtonPress,
+    right: ButtonPress,
 }
 
-/// What the beam of a controller's ship held last frame, to tell when it catches something.
+impl MousePresses {
+    fn step(&mut self, mouse: &ButtonInput<MouseButton>, on_overlay: bool) {
+        // A click shorter than a frame counts, as it does for the actions.
+        let down = |button| mouse.pressed(button) || mouse.just_pressed(button);
+        self.left.step(down(MouseButton::Left), on_overlay);
+        self.right.step(down(MouseButton::Right), on_overlay);
+    }
+
+    /// Whether the input is held by a click on the overlay, so it is not the ship's.
+    fn on_overlay(&self, input: Option<BoundInput>) -> bool {
+        let press = match input {
+            Some(BoundInput::Mouse(MouseButton::Left)) => self.left,
+            Some(BoundInput::Mouse(MouseButton::Right)) => self.right,
+            Some(BoundInput::Mouse(_) | BoundInput::Key(_) | BoundInput::Pad(_)) | None => {
+                ButtonPress::Up
+            }
+        };
+        press == ButtonPress::OnOverlay
+    }
+}
+
+/// A controller's beam button and what its ship's beam held last frame, to tell when it
+/// catches something.
 #[derive(Component, Default, Clone, Copy)]
-struct LastBeamTarget(Option<Entity>);
+struct LastBeam {
+    button_down: bool,
+    target: Option<Entity>,
+}
 
 /// Whether the inventory overlay holds the ship's tractor beam on. Open with the beam on
 /// something, the overlay locks it: the beam button can be let go, so the mouse is free for
@@ -657,6 +664,7 @@ pub fn plugin(app: &mut App) {
         .add_message::<AttachPressed>()
         .add_message::<ItemUsed>()
         .add_input_context::<PlayerController>()
+        .init_resource::<SavedControls>()
         .insert_resource(SteeringByDevice::from_env().unwrap_or_default())
         .add_systems(
             PreUpdate,
@@ -738,20 +746,46 @@ pub(crate) fn keep_own_device_bindings(
     }
 }
 
-/// The ship's actions, on every device: [`keep_own_device_bindings`] picks the bindings. On a
-/// gamepad they are bound for `layout`.
-fn ship_actions(layout: ButtonLayout) -> impl Scene {
-    let attach = layout.position(ATTACH_BUTTON);
-    let hold_heading = layout.position(HOLD_HEADING_BUTTON);
-    let confirm = layout.position(PadButton::Confirm);
-    let cancel = layout.position(PadButton::Cancel);
+/// Up, left, down and right as one direction.
+fn direction_bindings([up, left, down, right]: [Binding; 4]) -> impl SceneList {
+    bsn_list! {
+        Binding({up})
+        ~SwizzleAxis::YXZ
+        --
+        Binding({left})
+        ~Negate::all()
+        --
+        Binding({down})
+        ~Negate::all()
+        ~SwizzleAxis::YXZ
+        --
+        Binding({right})
+    }
+}
+
+/// The ship's actions, bound as `bindings` says. What is fixed is bound for every device:
+/// [`keep_own_device_bindings`] picks.
+///
+/// Every button action has the same threshold ([`BUTTON_ACTUATION`]), as any may be on a trigger.
+fn ship_actions(bindings: ShipBindings) -> impl Scene {
+    let bound = move |action| bindings.binding(action);
+    let thrust = [
+        ShipAction::ThrustUp,
+        ShipAction::ThrustLeft,
+        ShipAction::ThrustDown,
+        ShipAction::ThrustRight,
+    ]
+    .map(bound);
+    let inventory_move = INVENTORY_MOVES.map(bound);
+    let confirm = bindings.layout().position(PadButton::Confirm);
+    let cancel = bindings.layout().position(PadButton::Cancel);
     bsn! {
             Actions<PlayerController> [
                 Action::<Thrust>::new()
                 ControlName(ControlGroup::Fly, "THRUST / TURN")
                 DeadZone
                 Bindings [
-                    {preset::cardinal::wasd_keys()}
+                    {direction_bindings(thrust)}
                     --
                     {preset::axial::left_stick()}
                 ]
@@ -765,139 +799,85 @@ fn ship_actions(layout: ButtonLayout) -> impl Scene {
                 ControlName(ControlGroup::Fly, "STRAFE LEFT")
                 OnlyInSchemes(STRAFE_BUTTON_SCHEMES)
                 ~Down::new(BUTTON_ACTUATION)
-                Bindings [ Binding(KeyCode::KeyZ) ]
+                Bindings [ Binding({bound(ShipAction::StrafeLeft)}) ]
                 --
                 Action::<StrafeRight>::new()
                 ControlName(ControlGroup::Fly, "STRAFE RIGHT")
                 OnlyInSchemes(STRAFE_BUTTON_SCHEMES)
                 ~Down::new(BUTTON_ACTUATION)
-                Bindings [ Binding(KeyCode::KeyC) ]
+                Bindings [ Binding({bound(ShipAction::StrafeRight)}) ]
                 --
                 Action::<HoldHeading>::new()
                 ControlName(ControlGroup::Fly, "HOLD HEADING TO STRAFE")
                 OnlyInSchemes(HOLD_HEADING_SCHEMES)
                 ~Down::new(BUTTON_ACTUATION)
-                Bindings [
-                    Binding(KeyCode::ShiftLeft)
-                    --
-                    Binding({hold_heading})
-                ]
+                Bindings [ Binding({bound(ShipAction::HoldHeading)}) ]
                 --
                 Action::<Fire>::new()
                 ControlName(ControlGroup::Fight, "FIRE")
                 ~Down::new(BUTTON_ACTUATION)
-                Bindings [
-                    Binding(MouseButton::Left)
-                    --
-                    Binding(GamepadButton::RightTrigger2)
-                ]
+                Bindings [ Binding({bound(ShipAction::Fire)}) ]
                 --
                 Action::<Beam>::new()
                 ControlName(ControlGroup::Collect, "TRACTOR BEAM / SALVAGE")
                 ~Down::new(BUTTON_ACTUATION)
-                Bindings [
-                    Binding(MouseButton::Right)
-                    --
-                    Binding(GamepadButton::LeftTrigger2)
-                ]
+                Bindings [ Binding({bound(ShipAction::Beam)}) ]
                 --
                 Action::<ReelIn>::new()
                 ControlName(ControlGroup::Collect, "REEL IN")
                 ~Down::new(BUTTON_ACTUATION)
-                Bindings [
-                    Binding(KeyCode::KeyQ)
-                    --
-                    Binding(GamepadButton::DPadUp)
-                ]
+                Bindings [ Binding({bound(ShipAction::ReelIn)}) ]
                 --
                 Action::<ReelOut>::new()
                 ControlName(ControlGroup::Collect, "REEL OUT")
                 ~Down::new(BUTTON_ACTUATION)
-                Bindings [
-                    Binding(KeyCode::KeyF)
-                    --
-                    Binding(GamepadButton::DPadDown)
-                ]
+                Bindings [ Binding({bound(ShipAction::ReelOut)}) ]
                 --
                 Action::<Brake>::new()
                 ControlName(ControlGroup::Fly, "BRAKE")
                 ~Down::new(BUTTON_ACTUATION)
-                Bindings [
-                    Binding(KeyCode::Space)
-                    --
-                    Binding(GamepadButton::LeftThumb)
-                ]
+                Bindings [ Binding({bound(ShipAction::Brake)}) ]
                 --
                 Action::<Attach>::new()
                 ControlName(ControlGroup::Collect, "DOCK / DRILL / LET GO")
                 ~Down::new(BUTTON_ACTUATION)
-                Bindings [
-                    Binding(KeyCode::KeyE)
-                    --
-                    Binding({attach})
-                ]
+                Bindings [ Binding({bound(ShipAction::Attach)}) ]
                 --
                 Action::<Beacon>::new()
                 ControlName(ControlGroup::Leave, "CALL EVAC (HOLD)")
                 ~Down::new(BUTTON_ACTUATION)
-                Bindings [
-                    Binding(KeyCode::KeyX)
-                    --
-                    Binding(GamepadButton::West)
-                ]
+                Bindings [ Binding({bound(ShipAction::Beacon)}) ]
                 --
                 Action::<ItemButton>::new()
                 ControlName(ControlGroup::Fight, "USE ITEM (TAP) / ITEM MENU (HOLD)")
                 ~Down::new(BUTTON_ACTUATION)
-                Bindings [
-                    Binding(KeyCode::KeyR)
-                    --
-                    Binding(GamepadButton::RightTrigger)
-                ]
+                Bindings [ Binding({bound(ShipAction::ItemButton)}) ]
                 --
                 Action::<SwapWeapon>::new()
                 ControlName(ControlGroup::Fight, "SWAP WEAPON")
                 ~Down::new(BUTTON_ACTUATION)
-                Bindings [
-                    Binding(KeyCode::Tab)
-                    --
-                    Binding(GamepadButton::North)
-                ]
+                Bindings [ Binding({bound(ShipAction::SwapWeapon)}) ]
                 --
                 Action::<Take>::new()
                 ControlName(ControlGroup::Collect, "TAKE")
                 ~Down::new(BUTTON_ACTUATION)
-                Bindings [
-                    Binding(KeyCode::KeyE)
-                    --
-                    Binding(TAKE_BUTTON)
-                ]
+                Bindings [ Binding({bound(ShipAction::Take)}) ]
                 --
                 Action::<ToggleLights>::new()
                 ControlName(ControlGroup::Fly, "LIGHTS")
                 ~Press::new(BUTTON_ACTUATION)
-                Bindings [
-                    Binding(KeyCode::KeyL)
-                    --
-                    Binding(GamepadButton::RightThumb)
-                ]
+                Bindings [ Binding({bound(ShipAction::ToggleLights)}) ]
                 --
                 Action::<ToggleInventory>::new()
                 ControlName(ControlGroup::Inventory, "OPEN / CLOSE")
                 ~Press::new(BUTTON_ACTUATION)
-                Bindings [
-                    Binding(KeyCode::KeyI)
-                    --
-                    Binding(INVENTORY_BUTTON)
-                ]
+                Bindings [ Binding({bound(ShipAction::ToggleInventory)}) ]
                 --
                 Action::<InventoryMove>::new()
                 ControlName(ControlGroup::Inventory, "MOVE")
                 ~Press::new(BUTTON_ACTUATION)
                 Bindings [
-                    {preset::cardinal::arrows()}
-                    --
-                    {preset::cardinal::dpad()}
+                    {direction_bindings(inventory_move)}
                 ]
                 --
                 Action::<InventoryConfirm>::new()
@@ -912,11 +892,7 @@ fn ship_actions(layout: ButtonLayout) -> impl Scene {
                 Action::<InventoryThrow>::new()
                 ControlName(ControlGroup::Inventory, "THROW OUT")
                 ~Down::new(BUTTON_ACTUATION)
-                Bindings [
-                    Binding(KeyCode::Backspace)
-                    --
-                    Binding(GamepadButton::West)
-                ]
+                Bindings [ Binding({bound(ShipAction::InventoryThrow)}) ]
                 --
                 Action::<InventoryBack>::new()
                 ControlName(ControlGroup::Inventory, "BACK / CLOSE")
@@ -926,37 +902,50 @@ fn ship_actions(layout: ButtonLayout) -> impl Scene {
     }
 }
 
+const INVENTORY_MOVES: [ShipAction; 4] = [
+    ShipAction::InventoryUp,
+    ShipAction::InventoryLeft,
+    ShipAction::InventoryDown,
+    ShipAction::InventoryRight,
+];
+
 /// The ship's actions on `device`, driving nothing yet.
 fn spawn_ship_actions<'a>(
     commands: &'a mut Commands,
     device: InputDevice,
-    layout: ButtonLayout,
+    bindings: ShipBindings,
 ) -> EntityCommands<'a> {
-    let mut controller = commands.spawn_scene(ship_actions(layout));
-    controller.insert((PlayerController, device, layout, gamepad_filter(device)));
+    let mut controller = commands.spawn_scene(ship_actions(bindings));
+    controller.insert((
+        PlayerController,
+        device,
+        bindings,
+        bindings.layout(),
+        gamepad_filter(device),
+    ));
     controller
 }
 
 /// The ship of a player who is alone goes on with the device they took over with, and every
-/// ship with the buttons of its gamepad's layout when that changes. Whatever was held is let
+/// ship with the inputs its player changed, or its gamepad's layout did. Whatever was held is let
 /// go, and the buttons stay off until released, so the press that took over, or one that means
 /// something else now, does nothing. The lights, an open inventory overlay and a beam it
 /// locked stay as they are.
 fn follow_device(
     mut commands: Commands,
     roster: Res<Roster>,
-    layouts: ButtonLayouts,
+    device_bindings: DeviceBindings,
     mut controllers: Query<
         (
             Entity,
             &InputDevice,
-            &ButtonLayout,
+            &ShipBindings,
             &mut ShipInputGate,
             &mut ItemMenu,
             &mut BeamLock,
             &mut TakePresses,
             &mut SpentOnMenu,
-            &mut TriggerPresses,
+            &mut MousePresses,
         ),
         With<PlayerController>,
     >,
@@ -964,7 +953,7 @@ fn follow_device(
     for (
         controller,
         &old_device,
-        &old_layout,
+        &old_bindings,
         mut gate,
         mut menu,
         mut beam_lock,
@@ -977,15 +966,15 @@ fn follow_device(
             LocalPlayers::One(device) => device,
             LocalPlayers::AddingSecond { .. } | LocalPlayers::Two { .. } => old_device,
         };
-        let layout = layouts.of_device(device);
-        if (device, layout) == (old_device, old_layout) {
+        let bindings = device_bindings.of_device(device);
+        if (device, bindings) == (old_device, old_bindings) {
             continue;
         }
         commands
             .entity(controller)
             .despawn_related::<Actions<PlayerController>>()
-            .insert((device, layout, gamepad_filter(device)))
-            .apply_scene(ship_actions(layout));
+            .insert((device, bindings, bindings.layout(), gamepad_filter(device)))
+            .apply_scene(ship_actions(bindings));
         match *gate {
             ShipInputGate::Passing => *gate = ShipInputGate::AwaitingRelease,
             ShipInputGate::Blocked | ShipInputGate::AwaitingRelease => {}
@@ -997,7 +986,7 @@ fn follow_device(
         }
         *take_presses = TakePresses::default();
         *spent = SpentOnMenu::default();
-        *presses = TriggerPresses::default();
+        *presses = MousePresses::default();
     }
 }
 
@@ -1006,9 +995,9 @@ fn follow_device(
 pub fn spawn_listed_controls<'a>(
     commands: &'a mut Commands,
     device: InputDevice,
-    layout: ButtonLayout,
+    bindings: ShipBindings,
 ) -> EntityCommands<'a> {
-    let mut controller = spawn_ship_actions(commands, device, layout);
+    let mut controller = spawn_ship_actions(commands, device, bindings);
     controller.insert(ContextActivity::<PlayerController>::INACTIVE);
     controller
 }
@@ -1016,11 +1005,11 @@ pub fn spawn_listed_controls<'a>(
 pub fn spawn_local_controller(
     commands: &mut Commands,
     device: InputDevice,
-    layout: ButtonLayout,
+    bindings: ShipBindings,
     ship: Entity,
     camera: Entity,
 ) -> Entity {
-    spawn_ship_actions(commands, device, layout)
+    spawn_ship_actions(commands, device, bindings)
         .insert((
             ControlledShip(ship),
             ControllerCamera(camera),
@@ -1033,8 +1022,8 @@ pub fn spawn_local_controller(
             ReadyItem::default(),
             SpentOnMenu::default(),
             BeamLock::default(),
-            TriggerPresses::default(),
-            LastBeamTarget::default(),
+            MousePresses::default(),
+            LastBeam::default(),
             ShipInputGate::AwaitingRelease,
         ))
         .id()
@@ -1086,23 +1075,49 @@ impl ActionQueries<'_, '_> {
         }
     }
 
-    /// Whether any button action is held (thrust and aim are sticks).
+    /// Whether the button of `action` is held. Steering is no button: it is read as directions.
+    fn is_pressed(&self, actions: &Actions<PlayerController>, action: ShipAction) -> bool {
+        match action {
+            ShipAction::ThrustUp
+            | ShipAction::ThrustLeft
+            | ShipAction::ThrustDown
+            | ShipAction::ThrustRight => false,
+            ShipAction::StrafeLeft => pressed(actions, &self.strafe_left),
+            ShipAction::StrafeRight => pressed(actions, &self.strafe_right),
+            ShipAction::HoldHeading => pressed(actions, &self.hold_heading),
+            ShipAction::Fire => pressed(actions, &self.fire),
+            ShipAction::Beam => pressed(actions, &self.beam),
+            ShipAction::ReelIn => pressed(actions, &self.reel_in),
+            ShipAction::ReelOut => pressed(actions, &self.reel_out),
+            ShipAction::Brake => pressed(actions, &self.brake),
+            ShipAction::Attach => pressed(actions, &self.attach),
+            ShipAction::Beacon => pressed(actions, &self.beacon),
+            ShipAction::ItemButton => pressed(actions, &self.item_button),
+            ShipAction::SwapWeapon => pressed(actions, &self.swap_weapon),
+            ShipAction::Take => pressed(actions, &self.take),
+            ShipAction::ToggleLights => pressed(actions, &self.toggle_lights),
+            ShipAction::ToggleInventory => pressed(actions, &self.toggle_inventory),
+            ShipAction::InventoryUp
+            | ShipAction::InventoryLeft
+            | ShipAction::InventoryDown
+            | ShipAction::InventoryRight => pressed(actions, &self.inventory_move_state),
+            ShipAction::InventoryThrow => pressed(actions, &self.inventory_throw),
+        }
+    }
+
+    /// Whether any button is held that would do something but steer.
     fn any_button_pressed(&self, actions: &Actions<PlayerController>) -> bool {
-        pressed(actions, &self.fire)
-            || pressed(actions, &self.beam)
-            || pressed(actions, &self.reel_in)
-            || pressed(actions, &self.reel_out)
-            || pressed(actions, &self.brake)
-            || pressed(actions, &self.attach)
-            || pressed(actions, &self.beacon)
-            || pressed(actions, &self.item_button)
-            || pressed(actions, &self.toggle_lights)
-            || pressed(actions, &self.swap_weapon)
-            || pressed(actions, &self.take)
-            || pressed(actions, &self.toggle_inventory)
-            || pressed(actions, &self.inventory_move_state)
+        ShipAction::ALL
+            .into_iter()
+            .filter(|action| {
+                // They steer straight away, like the sticks.
+                !matches!(
+                    action,
+                    ShipAction::StrafeLeft | ShipAction::StrafeRight | ShipAction::HoldHeading
+                )
+            })
+            .any(|action| self.is_pressed(actions, action))
             || pressed(actions, &self.inventory_confirm)
-            || pressed(actions, &self.inventory_throw)
             || pressed(actions, &self.inventory_back)
     }
 }
@@ -1184,6 +1199,7 @@ fn write_ship_input(
             &ControlledShip,
             &ControllerCamera,
             &InputDevice,
+            &ShipBindings,
         ),
         (
             &mut LightSwitch,
@@ -1195,14 +1211,15 @@ fn write_ship_input(
             &mut ReadyItem,
             &mut SpentOnMenu,
             &mut BeamLock,
-            &mut TriggerPresses,
-            &mut LastBeamTarget,
+            &mut MousePresses,
+            &mut LastBeam,
             &mut ShipInputGate,
         ),
         Option<&HeldInput>,
     )>,
     time: Res<Time>,
     actions: ActionQueries,
+    mouse: Res<ButtonInput<MouseButton>>,
     steering_schemes: Res<SteeringByDevice>,
     window: Option<Single<&Window, With<PrimaryWindow>>>,
     cameras: Query<(&Camera, &GlobalTransform, &ViewArea)>,
@@ -1224,7 +1241,7 @@ fn write_ship_input(
     mut item_uses: MessageWriter<ItemUsed>,
 ) {
     for (
-        (ctrl_actions, ship, camera, device),
+        (ctrl_actions, ship, camera, device, bindings),
         (
             mut lights,
             mut inventory_press,
@@ -1236,7 +1253,7 @@ fn write_ship_input(
             mut spent,
             mut beam_lock,
             mut presses,
-            mut last_beam_target,
+            mut last_beam,
             mut gate,
         ),
         held_input,
@@ -1248,15 +1265,16 @@ fn write_ship_input(
             continue;
         };
         let beam_target = beam.target();
-        let newly_held = beam_target.filter(|_| beam_target != last_beam_target.0);
-        last_beam_target.0 = beam_target;
+        let newly_held = beam_target.filter(|_| beam_target != last_beam.target);
+        last_beam.target = beam_target;
         let buttons = match *gate {
             ShipInputGate::Passing => true,
             ShipInputGate::Blocked => {
                 *menu = ItemMenu::Closed;
                 *overlay = InventoryOverlay::Closed;
                 *beam_lock = BeamLock::Free;
-                *presses = TriggerPresses::default();
+                *presses = MousePresses::default();
+                last_beam.button_down = false;
                 let blocked = ShipInput {
                     lights: lights.on,
                     ..default()
@@ -1301,21 +1319,36 @@ fn write_ship_input(
                 .map(|p| p - ship_position),
         };
 
-        // While the menu is open, confirm and a right stick click (a left click on the
-        // keyboard) use the highlighted item instead of drilling, toggling lights or firing.
+        // A click on the overlay is the overlay's, whatever its button is bound to.
+        match *device {
+            InputDevice::KeyboardMouse if held_input.is_none() => presses.step(&mouse, on_overlay),
+            InputDevice::KeyboardMouse | InputDevice::Gamepad(_) => {}
+        }
+        let is_pressed = |action| {
+            actions.is_pressed(ctrl_actions, action) && !presses.on_overlay(bindings.input(action))
+        };
+        // The open overlay takes the inputs it has a use for from the ship.
+        let overlay_was_open = overlay.is_open();
+        let reaches_ship = |action| {
+            is_pressed(action)
+                && !spent.0.contains(&action)
+                && !(overlay_was_open && bindings.overlay_takes(action))
+        };
+
+        // While the menu is open, the attach button and the lights' (on the keyboard also the
+        // fire button) use the highlighted item instead of drilling, toggling lights or firing.
         let menu_was_open = menu.is_open();
-        let attach_pressed = pressed(ctrl_actions, &actions.attach);
-        let fire_pressed = pressed(ctrl_actions, &actions.fire);
-        let beam_pressed = pressed(ctrl_actions, &actions.beam);
-        let lights_pressed = pressed(ctrl_actions, &actions.toggle_lights);
-        let cursor_fire = *device == InputDevice::KeyboardMouse && fire_pressed;
-        let beam_was_down = presses.beam == ButtonPress::OnShip;
-        presses.fire.step(fire_pressed, on_overlay);
-        presses.beam.step(beam_pressed, on_overlay);
-        let beam_down = presses.beam == ButtonPress::OnShip;
-        let menu_used = if buttons {
+        let attach_pressed = is_pressed(ShipAction::Attach);
+        let lights_pressed = is_pressed(ShipAction::ToggleLights);
+        let cursor_fire = *device == InputDevice::KeyboardMouse && is_pressed(ShipAction::Fire);
+        let beam_was_down = last_beam.button_down;
+        let beam_down = reaches_ship(ShipAction::Beam);
+        last_beam.button_down = beam_down;
+        let item_button_taken =
+            is_pressed(ShipAction::ItemButton) && !reaches_ship(ShipAction::ItemButton);
+        let menu_used = if buttons && !item_button_taken {
             let controls = MenuControls {
-                item_button: pressed(ctrl_actions, &actions.item_button),
+                item_button: is_pressed(ShipAction::ItemButton),
                 pointer: match *device {
                     InputDevice::Gamepad(_) => pointer,
                     InputDevice::KeyboardMouse => {
@@ -1331,9 +1364,8 @@ fn write_ship_input(
         };
         let menu_open = menu_was_open || menu.is_open();
 
-        // The inventory overlay takes the d-pad and the face buttons while open (confirm only
-        // while the item menu isn't), and the clicks on it.
-        let overlay_was_open = overlay.is_open();
+        // The inventory overlay takes its buttons while open (the item menu goes first, as a
+        // button that uses its item may be one of them), and the clicks on it.
         if beam_target.is_none() {
             // Snapped, or out of sight: only the lock ends. The overlay stays, so that a press
             // meant for it doesn't drill or call the evac instead.
@@ -1354,20 +1386,23 @@ fn write_ship_input(
             *overlay = InventoryOverlay::open_on_derelict(&listing);
             OverlayCommand::None
         } else {
-            let moved = pressed(ctrl_actions, &actions.inventory_move_state);
+            // The buttons of the overlay, and the press that opens it, are not for both.
+            let listens = !menu_open;
+            let moved = listens && INVENTORY_MOVES.into_iter().all(is_pressed);
             let movement = read(ctrl_actions, &actions.inventory_move);
             let controls = OverlayControls {
-                toggle: pressed(ctrl_actions, &actions.toggle_inventory),
-                back: pressed(ctrl_actions, &actions.inventory_back),
-                up: moved && movement.y > BUTTON_ACTUATION,
-                down: moved && movement.y < -BUTTON_ACTUATION,
-                left: moved && movement.x < -BUTTON_ACTUATION,
-                right: moved && movement.x > BUTTON_ACTUATION,
-                confirm: !menu_open
+                toggle: reaches_ship(ShipAction::ToggleInventory),
+                back: listens && pressed(ctrl_actions, &actions.inventory_back),
+                up: moved && movement.y >= BUTTON_ACTUATION,
+                down: moved && movement.y <= -BUTTON_ACTUATION,
+                left: moved && movement.x <= -BUTTON_ACTUATION,
+                right: moved && movement.x >= BUTTON_ACTUATION,
+                confirm: listens
                     && (pressed(ctrl_actions, &actions.inventory_confirm)
-                        || (on_overlay && presses.fire == ButtonPress::OnOverlay)),
-                throw: pressed(ctrl_actions, &actions.inventory_throw)
-                    || (on_overlay && presses.beam == ButtonPress::OnOverlay),
+                        || (on_overlay && presses.left == ButtonPress::OnOverlay)),
+                throw: listens
+                    && (is_pressed(ShipAction::InventoryThrow)
+                        || (on_overlay && presses.right == ButtonPress::OnOverlay)),
                 pointed: match cursor_over {
                     CursorOver::Overlay(row) => row,
                     CursorOver::View => None,
@@ -1383,20 +1418,18 @@ fn write_ship_input(
             *beam_lock = BeamLock::locked(beam_down);
         }
 
-        let reel_pressed =
-            pressed(ctrl_actions, &actions.reel_in) || pressed(ctrl_actions, &actions.reel_out);
-        let beacon_pressed = pressed(ctrl_actions, &actions.beacon);
-        let hold_heading_pressed = pressed(ctrl_actions, &actions.hold_heading);
-        let swap_pressed = pressed(ctrl_actions, &actions.swap_weapon);
-        spent.attach = attach_pressed && (spent.attach || menu_open || overlay_open);
-        spent.fire = cursor_fire && (spent.fire || menu_open);
-        spent.beacon = beacon_pressed && (spent.beacon || overlay_open);
-        spent.reel = reel_pressed && (spent.reel || overlay_open);
-        // The overlay takes the cancel button, but not Shift.
-        let overlay_takes_hold_heading = overlay_open && matches!(device, InputDevice::Gamepad(_));
-        spent.hold_heading =
-            hold_heading_pressed && (spent.hold_heading || overlay_takes_hold_heading);
-        spent.swap_weapon = swap_pressed && (spent.swap_weapon || overlay_open);
+        // What is held as the menu or the overlay takes it stays off until released.
+        let spends = |action| {
+            let menu_takes =
+                action == ShipAction::Attach || (action == ShipAction::Fire && cursor_fire);
+            (menu_open && menu_takes) || (overlay_open && bindings.overlay_takes(action))
+        };
+        let now_spent = ShipAction::ALL
+            .into_iter()
+            .filter(|&action| is_pressed(action) && (spent.0.contains(&action) || spends(action)))
+            .collect();
+        spent.0 = now_spent;
+        let reaches_ship = |action| is_pressed(action) && !spent.0.contains(&action);
 
         let overlay_used = match overlay_command {
             OverlayCommand::UseItem(kind) => Some(kind),
@@ -1417,19 +1450,22 @@ fn write_ship_input(
             ItemPress::Pressing { .. } | ItemPress::Idle => None,
         };
 
-        if buttons && lights_pressed && !menu_open {
+        if buttons && reaches_ship(ShipAction::ToggleLights) && !menu_open {
             lights.on = !lights.on;
         }
-        let take_pressed = pressed(ctrl_actions, &actions.take);
+        let take_pressed = is_pressed(ShipAction::Take);
+        let take_button = bindings.take_button();
         if !take_pressed {
             take_presses.take = TakePress::Up;
-        } else if menu_open && *device == InputDevice::KeyboardMouse {
-            // E uses the highlighted item.
+        } else if spent.0.contains(&ShipAction::Take)
+            || (menu_open && take_button == TakeButton::SharedWithAttach)
+        {
+            // Such a press uses the highlighted item.
             take_presses.take = TakePress::FoundNothing;
         }
         if !attach_pressed {
             take_presses.attach = TakePress::Up;
-        } else if spent.attach {
+        } else if spent.0.contains(&ShipAction::Attach) {
             take_presses.attach = TakePress::FoundNothing;
         }
         // Taking the pickup the callout offers, equipping the next spare weapon, or what
@@ -1440,14 +1476,14 @@ fn write_ship_input(
             OverlayCommand::PressInTurn(action, then) => Some((action, Some(then))),
             OverlayCommand::None | OverlayCommand::Hold(_) | OverlayCommand::UseItem(_) => {
                 let attach_took = take_presses.attach.settle(attach_pressed, || {
-                    world.attach_offer(*device, ship_position, beam, hold, clamp)
+                    world.attach_offer(take_button, ship_position, beam, hold, clamp)
                 });
                 let take_took = take_presses.take.settle(take_pressed, || {
-                    world.take_offer(*device, ship_position, beam, hold, clamp)
+                    world.take_offer(take_button, ship_position, beam, hold, clamp)
                 });
                 if let Some(pickup) = attach_took.or(take_took) {
                     Some((InventoryAction::Take(pickup), None))
-                } else if swap_pressed && !spent.swap_weapon {
+                } else if reaches_ship(ShipAction::SwapWeapon) {
                     hold.weapons()
                         .first()
                         .filter(|&&spare| spare != weapons.fitted())
@@ -1479,25 +1515,27 @@ fn write_ship_input(
             pointer.unwrap_or(Vec2::ZERO)
         };
 
-        let strafe = pressed(ctrl_actions, &actions.strafe_right) as i32 as f32
-            - pressed(ctrl_actions, &actions.strafe_left) as i32 as f32;
-        let heading = if hold_heading_pressed && !spent.hold_heading {
+        let strafe = is_pressed(ShipAction::StrafeRight) as i32 as f32
+            - is_pressed(ShipAction::StrafeLeft) as i32 as f32;
+        let heading = if reaches_ship(ShipAction::HoldHeading) {
             PointHeading::Hold
         } else {
             PointHeading::FollowThrust
         };
-        let steering = steering_schemes.scheme(*device).steering(
-            read(ctrl_actions, &actions.thrust),
-            strafe,
-            heading,
-        );
+        let clicks_overlay = |action| presses.on_overlay(bindings.input(action));
+        let mut thrust = read(ctrl_actions, &actions.thrust);
+        if clicks_overlay(ShipAction::ThrustUp) || clicks_overlay(ShipAction::ThrustDown) {
+            thrust.y = 0.0;
+        }
+        if clicks_overlay(ShipAction::ThrustLeft) || clicks_overlay(ShipAction::ThrustRight) {
+            thrust.x = 0.0;
+        }
+        let steering = steering_schemes
+            .scheme(*device)
+            .steering(thrust, strafe, heading);
 
-        let reel = if spent.reel {
-            0.0
-        } else {
-            pressed(ctrl_actions, &actions.reel_in) as i32 as f32
-                - pressed(ctrl_actions, &actions.reel_out) as i32 as f32
-        };
+        let reel = reaches_ship(ShipAction::ReelIn) as i32 as f32
+            - reaches_ship(ShipAction::ReelOut) as i32 as f32;
 
         // A press goes first; moving crystals to or from a canister goes on while held.
         let held_action = match overlay_command {
@@ -1513,13 +1551,13 @@ fn write_ship_input(
             ShipInput {
                 steering,
                 aim,
-                fire: presses.fire == ButtonPress::OnShip && !spent.fire,
+                fire: reaches_ship(ShipAction::Fire),
                 beam: beam_lock.is_locked() || beam_down,
                 reel,
-                brake: pressed(ctrl_actions, &actions.brake),
-                attach: attach_pressed && !spent.attach && take_presses.attach != TakePress::Took,
+                brake: reaches_ship(ShipAction::Brake),
+                attach: reaches_ship(ShipAction::Attach) && take_presses.attach != TakePress::Took,
                 lights: lights.on,
-                beacon: beacon_pressed && !spent.beacon,
+                beacon: reaches_ship(ShipAction::Beacon),
                 use_item,
                 inventory,
             }
@@ -1634,8 +1672,8 @@ impl InventoryWorld<'_, '_> {
         })
     }
 
-    /// Whether a press of the take button on `device` can take pickups. On the keyboard the
-    /// same key docks, drills and lets go, and does the first of these that applies:
+    /// Whether a press of the take button can take pickups. If the same one docks, drills and
+    /// lets go, as on the keyboard, it does the first of these that applies:
     /// 1. takes what the beam holds, if it can be taken;
     /// 2. lets go of the rock or the transport the ship is on, or on its way to;
     /// 3. clamps onto the rock or docks with the transport the beam holds;
@@ -1643,15 +1681,15 @@ impl InventoryWorld<'_, '_> {
     /// 5. says what it takes to drill or dock.
     pub fn take_button_takes(
         &self,
-        device: InputDevice,
+        take_button: TakeButton,
         ship_position: Vec2,
         beam: &TractorBeam,
         hold: &Hold,
         clamp: &Clamp,
     ) -> bool {
-        match device {
-            InputDevice::Gamepad(_) => true,
-            InputDevice::KeyboardMouse => {
+        match take_button {
+            TakeButton::Own => true,
+            TakeButton::SharedWithAttach => {
                 self.beam_offer(ship_position, beam, hold).is_some()
                     || (*clamp == Clamp::Open
                         && !beam
@@ -1673,17 +1711,17 @@ impl InventoryWorld<'_, '_> {
             })
     }
 
-    /// The pickup the next press of the take button on `device` takes, if any: the nearest
+    /// The pickup the next press of the take button takes, if any: the nearest
     /// of the [`takeable`](Self::takeable) ones.
     pub fn take_offer(
         &self,
-        device: InputDevice,
+        take_button: TakeButton,
         ship_position: Vec2,
         beam: &TractorBeam,
         hold: &Hold,
         clamp: &Clamp,
     ) -> Option<Entity> {
-        if !self.take_button_takes(device, ship_position, beam, hold, clamp) {
+        if !self.take_button_takes(take_button, ship_position, beam, hold, clamp) {
             return None;
         }
         nearest_takeable(
@@ -1696,20 +1734,21 @@ impl InventoryWorld<'_, '_> {
         )
     }
 
-    /// The pickup the next press of the attach button on `device` takes, if any, instead of
-    /// attaching or letting go: on a gamepad the one on the beam, on the keyboard whatever the
-    /// take button takes, as it is the same key.
+    /// The pickup the next press of the attach button takes, if any, instead of attaching or
+    /// letting go: the one on the beam, or whatever the take button takes if it is the same.
     pub fn attach_offer(
         &self,
-        device: InputDevice,
+        take_button: TakeButton,
         ship_position: Vec2,
         beam: &TractorBeam,
         hold: &Hold,
         clamp: &Clamp,
     ) -> Option<Entity> {
-        match device {
-            InputDevice::Gamepad(_) => self.beam_offer(ship_position, beam, hold),
-            InputDevice::KeyboardMouse => self.take_offer(device, ship_position, beam, hold, clamp),
+        match take_button {
+            TakeButton::Own => self.beam_offer(ship_position, beam, hold),
+            TakeButton::SharedWithAttach => {
+                self.take_offer(take_button, ship_position, beam, hold, clamp)
+            }
         }
     }
 
@@ -1819,7 +1858,7 @@ impl ShipControls<'_, '_> {
         };
         let layout = match device {
             InputDevice::KeyboardMouse => None,
-            InputDevice::Gamepad(gamepad) => Some(self.labels.layouts.of_gamepad(gamepad)),
+            InputDevice::Gamepad(gamepad) => Some(self.labels.bindings.layouts.of_gamepad(gamepad)),
         };
         let scheme = self.steering.scheme(device);
         self.actions
@@ -1862,14 +1901,7 @@ impl ShipControls<'_, '_> {
 pub fn binding_label(binding: Binding, layout: Option<ButtonLayout>) -> Option<String> {
     let label = match (binding, layout) {
         (Binding::Keyboard { key, .. }, None) => key_label(key),
-        (Binding::MouseButton { button, .. }, None) => match button {
-            MouseButton::Left => "LEFT CLICK".into(),
-            MouseButton::Right => "RIGHT CLICK".into(),
-            MouseButton::Middle => "MIDDLE CLICK".into(),
-            MouseButton::Back => "MOUSE BACK".into(),
-            MouseButton::Forward => "MOUSE FORWARD".into(),
-            MouseButton::Other(index) => format!("MOUSE {index}"),
-        },
+        (Binding::MouseButton { button, .. }, None) => mouse_label(button),
         (Binding::MouseMotion { .. }, None) => "MOUSE".into(),
         (Binding::MouseWheel { .. }, None) => "WHEEL".into(),
         (Binding::GamepadButton(button), Some(layout)) => layout.label(button).into(),
@@ -1893,21 +1925,52 @@ pub fn binding_label(binding: Binding, layout: Option<ButtonLayout>) -> Option<S
     Some(label)
 }
 
+pub fn mouse_label(button: MouseButton) -> String {
+    match button {
+        MouseButton::Left => "LEFT CLICK".into(),
+        MouseButton::Right => "RIGHT CLICK".into(),
+        MouseButton::Middle => "MIDDLE CLICK".into(),
+        MouseButton::Back => "MOUSE BACK".into(),
+        MouseButton::Forward => "MOUSE FORWARD".into(),
+        MouseButton::Other(index) => format!("MOUSE {index}"),
+    }
+}
+
 /// A key as printed on the keyboard: `E`, `1`, `SPACE`.
 pub fn key_label(key: KeyCode) -> String {
-    match key {
-        KeyCode::Escape => "ESC".into(),
-        KeyCode::Enter => "ENTER".into(),
-        KeyCode::ShiftLeft => "SHIFT".into(),
+    let printed = match key {
+        KeyCode::Escape => "ESC",
+        KeyCode::ShiftLeft => "SHIFT",
+        KeyCode::ShiftRight => "RIGHT SHIFT",
+        KeyCode::ControlLeft => "CTRL",
+        KeyCode::ControlRight => "RIGHT CTRL",
+        KeyCode::AltLeft => "ALT",
+        KeyCode::AltRight => "RIGHT ALT",
+        KeyCode::ArrowUp => "UP ARROW",
+        KeyCode::ArrowLeft => "LEFT ARROW",
+        KeyCode::ArrowDown => "DOWN ARROW",
+        KeyCode::ArrowRight => "RIGHT ARROW",
+        KeyCode::Backquote => "`",
+        KeyCode::Minus => "-",
+        KeyCode::Equal => "=",
+        KeyCode::BracketLeft => "[",
+        KeyCode::BracketRight => "]",
+        KeyCode::Backslash => "\\",
+        KeyCode::Semicolon => ";",
+        KeyCode::Quote => "'",
+        KeyCode::Comma => ",",
+        KeyCode::Period => ".",
+        KeyCode::Slash => "/",
         _ => {
             let name = format!("{key:?}");
             let name = name
                 .strip_prefix("Key")
                 .or_else(|| name.strip_prefix("Digit"))
                 .unwrap_or(&name);
-            name.to_uppercase()
+            return name.to_uppercase();
         }
-    }
+    };
+    printed.into()
 }
 
 /// Alternatives split by `/`, except the keys of the four directions, which read as one.
@@ -1915,7 +1978,7 @@ fn join_labels(mut labels: Vec<String>) -> String {
     for (keys, name) in [
         (["W", "A", "S", "D"], "WASD"),
         (
-            ["ARROWUP", "ARROWLEFT", "ARROWDOWN", "ARROWRIGHT"],
+            ["UP ARROW", "LEFT ARROW", "DOWN ARROW", "RIGHT ARROW"],
             "ARROWS",
         ),
         (["UP", "LEFT", "DOWN", "RIGHT"], "D-PAD"),
@@ -1963,6 +2026,7 @@ mod tests {
     use kyper_sim::salvage::{Loot, SalvageSpot};
 
     use super::*;
+    use crate::bindings::BindingSet;
     use crate::button_labels::LayoutChoice;
     use crate::device_takeover;
     use crate::inventory_overlay::{NearbyRow, RowKey};
@@ -2009,8 +2073,11 @@ mod tests {
             ))
             .id();
         let camera = world.spawn_empty().id();
+        let bindings = world
+            .run_system_once(move |bindings: DeviceBindings| bindings.of_device(device))
+            .unwrap();
         let mut commands = world.commands();
-        spawn_local_controller(&mut commands, device, ButtonLayout::Xbox, ship, camera);
+        spawn_local_controller(&mut commands, device, bindings, ship, camera);
         world.flush();
         app.update();
         ship
@@ -2113,7 +2180,7 @@ mod tests {
             .spawn((Pickup::Item(ItemKind::Smoke), at(3.0)));
         app.world_mut()
             .spawn((Pickup::Weapon(WeaponKind::MiningLaser), at(30.0)));
-        set_trigger(&mut app, gamepad, TAKE_BUTTON, 1.0);
+        set_trigger(&mut app, gamepad, GamepadButton::LeftTrigger, 1.0);
         assert_eq!(
             input(&app, ship).inventory,
             Some(InventoryAction::Take(near))
@@ -2407,11 +2474,11 @@ mod tests {
         let towed = spawn_pickup(&mut app, ItemKind::Smoke, 10.0);
         attach_beam(&mut app, ship, towed);
         let take = |pickup| Some(InventoryAction::Take(pickup));
-        set_trigger(&mut app, gamepad, TAKE_BUTTON, 1.0);
+        set_trigger(&mut app, gamepad, GamepadButton::LeftTrigger, 1.0);
         assert_eq!(input(&app, ship).inventory, take(towed));
-        set_trigger(&mut app, gamepad, TAKE_BUTTON, 0.0);
+        set_trigger(&mut app, gamepad, GamepadButton::LeftTrigger, 0.0);
         let near = spawn_pickup(&mut app, ItemKind::Flare, 2.0);
-        set_trigger(&mut app, gamepad, TAKE_BUTTON, 1.0);
+        set_trigger(&mut app, gamepad, GamepadButton::LeftTrigger, 1.0);
         assert_eq!(input(&app, ship).inventory, take(near));
     }
 
@@ -2424,7 +2491,7 @@ mod tests {
         let rock = app.world_mut().spawn_empty().id();
         let near = spawn_pickup(&mut app, ItemKind::Flare, 2.0);
         attach_beam(&mut app, ship, rock);
-        set_trigger(&mut app, gamepad, TAKE_BUTTON, 1.0);
+        set_trigger(&mut app, gamepad, GamepadButton::LeftTrigger, 1.0);
         assert_eq!(
             input(&app, ship).inventory,
             Some(InventoryAction::Take(near))
@@ -2449,8 +2516,8 @@ mod tests {
             .world_mut()
             .spawn((Pickup::Item(ItemKind::Smoke), at(2.0)))
             .id();
-        set_trigger(&mut app, gamepad, INVENTORY_BUTTON, 1.0);
-        set_trigger(&mut app, gamepad, INVENTORY_BUTTON, 0.0);
+        set_trigger(&mut app, gamepad, GamepadButton::Select, 1.0);
+        set_trigger(&mut app, gamepad, GamepadButton::Select, 0.0);
         set_trigger(&mut app, gamepad, GamepadButton::DPadDown, 1.0);
         assert_eq!(input(&app, ship).reel, 0.0, "the d-pad moves the focus");
         set_trigger(&mut app, gamepad, GamepadButton::DPadDown, 0.0);
@@ -2465,7 +2532,7 @@ mod tests {
             input(&app, ship).inventory,
             Some(InventoryAction::Take(near))
         );
-        set_trigger(&mut app, gamepad, INVENTORY_BUTTON, 1.0);
+        set_trigger(&mut app, gamepad, GamepadButton::Select, 1.0);
         assert!(
             !input(&app, ship).attach,
             "South still held from the overlay"
@@ -2489,14 +2556,14 @@ mod tests {
             pull: BeamPull::Rope { length: 5.0 },
             tension: 0.0,
         };
-        set_trigger(&mut app, gamepad, INVENTORY_BUTTON, 1.0);
-        set_trigger(&mut app, gamepad, INVENTORY_BUTTON, 0.0);
+        set_trigger(&mut app, gamepad, GamepadButton::Select, 1.0);
+        set_trigger(&mut app, gamepad, GamepadButton::Select, 0.0);
         set_trigger(&mut app, gamepad, GamepadButton::LeftTrigger2, 0.0);
         assert!(input(&app, ship).beam, "locked while the overlay is open");
-        set_trigger(&mut app, gamepad, INVENTORY_BUTTON, 1.0);
+        set_trigger(&mut app, gamepad, GamepadButton::Select, 1.0);
         assert!(!input(&app, ship).beam, "closed, the beam lets go");
-        set_trigger(&mut app, gamepad, INVENTORY_BUTTON, 0.0);
-        set_trigger(&mut app, gamepad, INVENTORY_BUTTON, 1.0);
+        set_trigger(&mut app, gamepad, GamepadButton::Select, 0.0);
+        set_trigger(&mut app, gamepad, GamepadButton::Select, 1.0);
         assert!(input(&app, ship).beam, "locked again");
         set_trigger(&mut app, gamepad, GamepadButton::LeftTrigger2, 1.0);
         assert!(input(&app, ship).beam);
@@ -2777,7 +2844,7 @@ mod tests {
             .unwrap();
         assert!(input_of(&rows, "THRUST / TURN") == Some("WASD"));
         assert!(input_of(&rows, "AIM") == Some("MOUSE"));
-        assert!(input_of(&rows, "TAKE") == Some(TAKE_KEY));
+        assert!(input_of(&rows, "TAKE") == Some("E"));
         let (mut app, _) = app_with_player(|_| InputDevice::Gamepad(Entity::PLACEHOLDER));
         let pad = InputDevice::Gamepad(Entity::PLACEHOLDER);
         let rows = app
@@ -2791,7 +2858,7 @@ mod tests {
     #[test]
     fn hold_heading_is_listed_only_where_it_does_something() {
         for (device, button) in [
-            (InputDevice::KeyboardMouse, HOLD_HEADING_KEY_LABEL),
+            (InputDevice::KeyboardMouse, "SHIFT"),
             (InputDevice::Gamepad(Entity::PLACEHOLDER), "B"),
         ] {
             let (mut app, _) = app_with_player(|_| device);
@@ -3067,7 +3134,7 @@ mod tests {
     fn taking_over_keeps_the_overlay_and_its_beam() {
         for button in [
             GamepadButton::LeftTrigger2,
-            INVENTORY_BUTTON,
+            GamepadButton::Select,
             GamepadButton::East,
         ] {
             let (mut app, ship, gamepad) = app_with_takeover();
@@ -3100,11 +3167,160 @@ mod tests {
             ButtonLayout::Xbox,
         );
         world.flush();
+        let controls = SavedControls::default();
         for binding in world.query::<&Binding>().iter(world) {
             if let Binding::Keyboard { key, .. } = *binding {
-                assert!(device_takeover::TAKEOVER_KEYS.contains(&key), "{key:?}");
+                assert!(device_takeover::takes_over(&controls, key), "{key:?}");
             }
         }
+    }
+
+    fn assign(app: &mut App, set: BindingSet, action: ShipAction, input: BoundInput) {
+        app.world_mut()
+            .resource_mut::<SavedControls>()
+            .assign(set, action, input)
+            .unwrap();
+        app.update();
+    }
+
+    /// The key held while its action changes doesn't fire until it is pressed again.
+    #[test]
+    fn a_changed_binding_works_at_once_but_not_for_what_is_held() {
+        let (mut app, ship, _) = app_with_takeover();
+        set_key(&mut app, KeyCode::Space, ButtonState::Pressed);
+        assert!(input(&app, ship).brake);
+        let space = BoundInput::Key(KeyCode::Space);
+        assign(&mut app, BindingSet::KeyboardMouse, ShipAction::Fire, space);
+        app.update();
+        assert!(!input(&app, ship).fire && !input(&app, ship).brake);
+        set_key(&mut app, KeyCode::Space, ButtonState::Released);
+        set_key(&mut app, KeyCode::Space, ButtonState::Pressed);
+        assert!(input(&app, ship).fire && !input(&app, ship).brake);
+        set_key(&mut app, KeyCode::Space, ButtonState::Released);
+        set_left_mouse(&mut app, ButtonState::Pressed);
+        assert!(input(&app, ship).brake && !input(&app, ship).fire);
+    }
+
+    #[test]
+    fn a_thrust_key_can_change() {
+        let (mut app, ship, _) = app_with_takeover();
+        let up = BoundInput::Key(KeyCode::KeyT);
+        assign(
+            &mut app,
+            BindingSet::KeyboardMouse,
+            ShipAction::ThrustUp,
+            up,
+        );
+        set_key(&mut app, KeyCode::KeyW, ButtonState::Pressed);
+        assert_eq!(relative(&app, ship).0, Vec2::ZERO);
+        set_key(&mut app, KeyCode::KeyT, ButtonState::Pressed);
+        assert!(relative(&app, ship).0.y > 0.5);
+        let rows = app
+            .world_mut()
+            .run_system_once(|controls: ShipControls| controls.rows(InputDevice::KeyboardMouse))
+            .unwrap();
+        assert_eq!(input_of(&rows, "THRUST / TURN"), Some("T / A / S / D"));
+    }
+
+    const XBOX: BindingSet = BindingSet::Gamepad(ButtonLayout::Xbox);
+
+    /// A trigger that rests above zero does nothing, whatever it is for.
+    #[test]
+    fn a_trigger_keeps_its_threshold_with_another_action() {
+        let (mut app, ship, gamepad) = app_with_layout(ButtonLayout::Xbox);
+        let trigger = GamepadButton::RightTrigger2;
+        assign(&mut app, XBOX, ShipAction::Brake, BoundInput::Pad(trigger));
+        for (value, brakes) in [(0.04, false), (0.4, false), (0.6, true), (0.04, false)] {
+            set_trigger(&mut app, gamepad, trigger, value);
+            assert_eq!(input(&app, ship).brake, brakes, "{value}");
+        }
+    }
+
+    /// Firing with confirm: while the overlay is open, it is the overlay's, and what is held as
+    /// it closes doesn't fire.
+    #[test]
+    fn the_overlay_takes_confirm_from_the_ship() {
+        let (mut app, ship, gamepad) = app_with_layout(ButtonLayout::Xbox);
+        let south = GamepadButton::South;
+        assign(&mut app, XBOX, ShipAction::Fire, BoundInput::Pad(south));
+        set_trigger(&mut app, gamepad, south, 1.0);
+        assert!(input(&app, ship).fire);
+        set_trigger(&mut app, gamepad, south, 0.0);
+        for value in [1.0, 0.0] {
+            set_trigger(&mut app, gamepad, GamepadButton::Select, value);
+        }
+        set_trigger(&mut app, gamepad, south, 1.0);
+        assert!(!input(&app, ship).fire);
+        for value in [1.0, 0.0] {
+            set_trigger(&mut app, gamepad, GamepadButton::East, value);
+        }
+        assert!(!overlay(&mut app).is_open());
+        assert!(!input(&app, ship).fire, "still held");
+        set_trigger(&mut app, gamepad, south, 0.0);
+        set_trigger(&mut app, gamepad, south, 1.0);
+        assert!(input(&app, ship).fire);
+    }
+
+    /// With a key of its own, taking is no longer what E does.
+    #[test]
+    fn take_and_attach_part_on_the_keyboard() {
+        let (mut app, ship) = app_with_keyboard_player();
+        let take = BoundInput::Key(KeyCode::KeyT);
+        // No roster, so the ship is spawned with the change.
+        app.world_mut()
+            .resource_mut::<SavedControls>()
+            .assign(BindingSet::KeyboardMouse, ShipAction::Take, take)
+            .unwrap();
+        app.world_mut().despawn(ship);
+        let ship = spawn_player(&mut app, InputDevice::KeyboardMouse);
+        let flare = spawn_pickup(&mut app, ItemKind::Flare, 1.0);
+        set_key(&mut app, KeyCode::KeyE, ButtonState::Pressed);
+        assert!(input(&app, ship).attach);
+        assert_eq!(input(&app, ship).inventory, None);
+        set_key(&mut app, KeyCode::KeyE, ButtonState::Released);
+        set_key(&mut app, KeyCode::KeyT, ButtonState::Pressed);
+        assert!(!input(&app, ship).attach);
+        let taken = Some(InventoryAction::Take(flare));
+        assert_eq!(input(&app, ship).inventory, taken);
+    }
+
+    /// `KYPER_HOLD` holds actions, not keys.
+    #[test]
+    fn held_input_does_not_depend_on_the_bindings() {
+        let (mut app, ship, _) = app_with_takeover();
+        let brake = BoundInput::Key(KeyCode::KeyB);
+        assign(
+            &mut app,
+            BindingSet::KeyboardMouse,
+            ShipAction::Brake,
+            brake,
+        );
+        let controller = app
+            .world_mut()
+            .query_filtered::<Entity, With<PlayerController>>()
+            .single(app.world())
+            .unwrap();
+        app.world_mut().entity_mut(controller).insert(HeldInput {
+            presses: vec!["brake".parse().unwrap()],
+            ..default()
+        });
+        app.update();
+        app.update();
+        assert!(input(&app, ship).brake);
+    }
+
+    /// A click that began on the overlay is not the ship's, whatever the button is bound to.
+    #[test]
+    fn clicks_on_the_overlay_are_told_from_the_ships() {
+        let mut mouse = ButtonInput::default();
+        mouse.press(MouseButton::Left);
+        let mut presses = MousePresses::default();
+        presses.step(&mouse, true);
+        presses.step(&mouse, false);
+        let on_overlay = |input| presses.on_overlay(Some(input));
+        assert!(on_overlay(BoundInput::Mouse(MouseButton::Left)));
+        assert!(!on_overlay(BoundInput::Mouse(MouseButton::Right)));
+        assert!(!on_overlay(BoundInput::Key(KeyCode::Space)));
     }
 
     const LAYOUTS: [ButtonLayout; 3] = [
@@ -3164,8 +3380,8 @@ mod tests {
                 .world_mut()
                 .spawn((Pickup::Item(ItemKind::Flare), GlobalTransform::default()))
                 .id();
-            set_trigger(&mut app, gamepad, INVENTORY_BUTTON, 1.0);
-            set_trigger(&mut app, gamepad, INVENTORY_BUTTON, 0.0);
+            set_trigger(&mut app, gamepad, GamepadButton::Select, 1.0);
+            set_trigger(&mut app, gamepad, GamepadButton::Select, 0.0);
             let confirm = layout.position(PadButton::Confirm);
             set_trigger(&mut app, gamepad, confirm, 1.0);
             let take = Some(InventoryAction::Take(flare));

@@ -16,10 +16,10 @@ use bevy::prelude::*;
 use kyper_sim::prelude::*;
 
 use crate::GameState;
+use crate::bindings::ShipBindings;
 use crate::camera::PlayerView;
 use crate::input::{ControlledShip, InventoryWorld};
 use crate::render::{BEAM_Z, PointerGizmos};
-use crate::roster::InputDevice;
 use crate::ui::colors;
 
 /// The reach shows fully while a thing is this close (m) past it, and fades out with the
@@ -89,25 +89,25 @@ fn draw_take_marks<const VIEW: usize>(
     time: Res<Time>,
     inventory: InventoryWorld,
     views: Query<&PlayerView>,
-    controllers: Query<(&InputDevice, &ControlledShip)>,
+    controllers: Query<(&ShipBindings, &ControlledShip)>,
     ships: Query<(&GlobalTransform, &Hold, &TractorBeam, &Clamp), Without<ShipInactive>>,
 ) {
     let player = views
         .iter()
         .find(|view| view.index == VIEW)
         .and_then(|view| {
-            let (device, _) = controllers
+            let (bindings, _) = controllers
                 .iter()
                 .find(|(_, controlled)| controlled.0 == view.ship)?;
-            Some((*device, ships.get(view.ship).ok()?))
+            Some((bindings.take_button(), ships.get(view.ship).ok()?))
         });
-    let Some((device, (ship_transform, hold, beam, clamp))) = player else {
+    let Some((take_button, (ship_transform, hold, beam, clamp))) = player else {
         *marks = TakeMarks::default();
         return;
     };
     let ship = ship_transform.translation().truncate();
     let radius = inventory.take_radius();
-    let button_takes = inventory.take_button_takes(device, ship, beam, hold, clamp);
+    let button_takes = inventory.take_button_takes(take_button, ship, beam, hold, clamp);
 
     let reach_wanted = if button_takes {
         inventory
@@ -133,7 +133,7 @@ fn draw_take_marks<const VIEW: usize>(
         }
     }
 
-    let offer = inventory.take_offer(device, ship, beam, hold, clamp);
+    let offer = inventory.take_offer(take_button, ship, beam, hold, clamp);
     let now = time.elapsed_secs();
     marks.offered = offer.map(|pickup| match marks.offered {
         Some(offered) if offered.pickup == pickup => offered,

@@ -48,7 +48,8 @@ use kyper_profile::{gear_price, price, repair_cost, sell_price};
 use kyper_sim::prelude::*;
 use lightyear::prelude::{LocalId, MessageSender};
 
-use crate::button_labels::{ButtonLabels, ButtonLayout, ButtonLayouts};
+use crate::bindings::{DeviceBindings, ShipAction, ShipBindings};
+use crate::button_labels::ButtonLabels;
 use crate::child_server::ChildServer;
 use crate::graphics::{GraphicsMode, RenderScale};
 use crate::headline::{HeadlineKind, HeadlineSize, headline};
@@ -558,7 +559,7 @@ fn open_page(
     session: Res<net::Session>,
     child: Option<Res<ChildServer>>,
     font: Res<UiFont>,
-    layouts: ButtonLayouts,
+    bindings: DeviceBindings,
     page: Single<(Entity, &mut Page)>,
     listed_controls: Query<Entity, With<ListedControls>>,
     parents: Query<&ChildOf>,
@@ -609,7 +610,7 @@ fn open_page(
     }
     let device = shown_device(&roster, content.player);
     if content.tab == Tab::Settings {
-        spawn_listed_controls(&mut commands, device, layouts.of_device(device))
+        spawn_listed_controls(&mut commands, device, bindings.of_device(device))
             .insert((ListedControls, DespawnOnExit(GameState::BaseStation)));
     }
     commands
@@ -642,22 +643,24 @@ fn shown_device(roster: &Roster, player: usize) -> InputDevice {
     device.unwrap_or(roster.first_device())
 }
 
-/// Another device took over, or its gamepad's layout changed: the settings are about it, and
+/// Another device took over, or its bindings or its gamepad's layout changed: the settings are about it, and
 /// list its controls.
 fn list_controls_of_device(
     mut commands: Commands,
     roster: Res<Roster>,
-    layouts: ButtonLayouts,
+    bindings: DeviceBindings,
     player: Res<ShownPlayer>,
     mut lists: Query<(Entity, &mut ControlList)>,
     mut preferences: Query<&mut Preference>,
-    listed_controls: Query<(Entity, &ButtonLayout), With<ListedControls>>,
+    listed_controls: Query<(Entity, &ShipBindings), With<ListedControls>>,
 ) {
     let device = shown_device(&roster, player.0);
-    let layout = layouts.of_device(device);
+    let bindings = bindings.of_device(device);
     for (entity, mut list) in &mut lists {
-        let bound_for_layout = listed_controls.iter().all(|(_, bound)| *bound == layout);
-        if list.0 == device && bound_for_layout {
+        let up_to_date = listed_controls
+            .iter()
+            .all(|(_, listed)| *listed == bindings);
+        if list.0 == device && up_to_date {
             continue;
         }
         for mut preference in &mut preferences {
@@ -669,7 +672,7 @@ fn list_controls_of_device(
         for (controls, _) in &listed_controls {
             commands.entity(controls).despawn();
         }
-        spawn_listed_controls(&mut commands, device, layout)
+        spawn_listed_controls(&mut commands, device, bindings)
             .insert((ListedControls, DespawnOnExit(GameState::BaseStation)));
     }
 }
@@ -1138,11 +1141,11 @@ fn show_details(
             .or_else(|| description.map(|description| description.text.into()))
     });
     let device = shown_device(&roster, player.0);
-    let label = |key, button| labels.label(device, key, button);
+    let label = |action| labels.action(device, action);
     let buttons = catalog::UseButtons {
-        item: label("R", GamepadButton::RightTrigger),
-        fire: label("LEFT CLICK", GamepadButton::RightTrigger2),
-        swap_weapon: label("TAB", GamepadButton::North),
+        item: label(ShipAction::ItemButton),
+        fire: label(ShipAction::Fire),
+        swap_weapon: label(ShipAction::SwapWeapon),
     };
     let credits = profiles
         .get(player.0)

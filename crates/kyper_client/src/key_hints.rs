@@ -61,6 +61,7 @@ mod tests {
     #[test]
     fn the_line_names_the_players_own_buttons() {
         let mut world = World::new();
+        world.init_resource::<crate::bindings::SavedControls>();
         let pad = Name::new("8BitDo Pro 2 (XInput mode)");
         let pad = world.spawn((pad, Gamepad::default())).id();
         let mut line = |device, hints: &'static [KeyHint]| {

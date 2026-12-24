@@ -36,10 +36,11 @@ use kyper_net::contacts::{KnownContacts, ServerContact};
 use kyper_sim::{TICK_HZ, arena::ArenaConfig, extraction_zone::zone_at, prelude::*};
 
 use crate::GameState;
-use crate::button_labels::{ButtonCap, ButtonLabels, PadButton};
+use crate::bindings::{ShipAction, ShipBindings};
+use crate::button_labels::{ButtonCap, ButtonLabels};
 use crate::camera::{PlayerView, ViewUi};
 use crate::icons::{EvacIcon, Icon, IconNode, SignalIcon};
-use crate::input::{ATTACH_BUTTON, ATTACH_KEY, ControlledShip, InventoryWorld};
+use crate::input::{ControlledShip, InventoryWorld};
 use crate::item_menu::{ReadyItem, ready_item};
 use crate::render::{
     CHARGE_CANNON_COLOR, DECOY_COLOR, DROPPED_MINE_COLOR, EMP_COLOR, FLARE_COLOR,
@@ -184,12 +185,11 @@ enum Keycap {
 }
 
 impl Keycap {
-    /// The key and the gamepad button the action is bound to.
-    fn binding(self) -> (&'static str, PadButton) {
+    fn action(self) -> ShipAction {
         match self {
-            Keycap::UseItem => ("R", GamepadButton::RightTrigger.into()),
-            Keycap::Attach => (ATTACH_KEY, ATTACH_BUTTON),
-            Keycap::Beacon => ("X", GamepadButton::West.into()),
+            Keycap::UseItem => ShipAction::ItemButton,
+            Keycap::Attach => ShipAction::Attach,
+            Keycap::Beacon => ShipAction::Beacon,
         }
     }
 }
@@ -1189,18 +1189,16 @@ fn update_keycaps(
         let Some(ship) = viewed_ship(&views, camera) else {
             continue;
         };
-        let (key, button) = keycap.binding();
         // A ship without a controller (the quickstart's AI-flown one) shows the keys.
-        let cap = controllers
+        let device = controllers
             .iter()
             .find(|(_, controlled)| controlled.0 == ship)
-            .map_or(ButtonCap::Letters(key), |(device, _)| {
-                labels.cap(*device, key, button)
-            });
+            .map_or(InputDevice::KeyboardMouse, |(device, _)| *device);
+        let cap = labels.action_cap(device, keycap.action());
         for &child in children {
             if let Ok((mut text, mut node)) = letters.get_mut(child) {
-                let (content, display) = match cap {
-                    ButtonCap::Letters(letters) => (letters, Display::Flex),
+                let (content, display) = match &cap {
+                    ButtonCap::Letters(letters) => (letters.as_str(), Display::Flex),
                     ButtonCap::Shape(_) => ("", Display::None),
                 };
                 if text.0 != content {
@@ -1304,7 +1302,7 @@ fn update_hud(
     )>,
     observers: Query<&Sight, Without<ShipInactive>>,
     transports: Query<(Entity, &Transport, Option<&Shield>)>,
-    (inventory, controllers): (InventoryWorld, Query<(&InputDevice, &ControlledShip)>),
+    (inventory, controllers): (InventoryWorld, Query<(&ShipBindings, &ControlledShip)>),
     zones: Query<&ExtractionZone>,
     mut fields: Query<(&HudField, &mut Text, &mut TextColor, &ViewUi)>,
     mut state_icons: Query<(
@@ -1514,9 +1512,9 @@ fn update_hud(
         let attach_takes = controllers
             .iter()
             .find(|(_, controlled)| controlled.0 == local)
-            .is_some_and(|(device, _)| {
+            .is_some_and(|(bindings, _)| {
                 inventory
-                    .attach_offer(*device, position.0, beam, hold, clamp)
+                    .attach_offer(bindings.take_button(), position.0, beam, hold, clamp)
                     .is_some()
             });
         let crystals = hold.crystals().units();

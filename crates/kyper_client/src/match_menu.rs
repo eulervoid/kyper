@@ -30,7 +30,7 @@ use crate::ui::{self, DefaultFocus, GAP, Stepper, TEXT_SIZE, UiFont, colors};
 use crate::{GameState, net};
 
 /// Opens and closes the menu.
-const MENU_KEY: KeyCode = KeyCode::Escape;
+pub const MENU_KEY: KeyCode = KeyCode::Escape;
 pub const MENU_KEY_LABEL: &str = "ESC";
 pub const MENU_BUTTON: GamepadButton = GamepadButton::Start;
 /// Closes the menu too; the keyboard has no such key.

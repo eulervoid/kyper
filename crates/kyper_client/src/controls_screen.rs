@@ -195,7 +195,7 @@ struct PageDevice<'w, 's> {
 
 impl PageDevice<'_, '_> {
     fn controller(&self) -> Option<Entity> {
-        controller_of(self.screen.opened()?.viewer, &self.gamepads)
+        controller_of(self.screen.opened()?.viewer, self.gamepads)
     }
 
     fn set(&self) -> Option<BindingSet> {
@@ -788,7 +788,7 @@ fn step_controller_type(
     mut types: ControllerTypes,
 ) {
     let viewer = screen.opened().map(|open| open.viewer);
-    if let Some(gamepad) = viewer.and_then(|viewer| controller_of(viewer, &gamepads)) {
+    if let Some(gamepad) = viewer.and_then(|viewer| controller_of(viewer, gamepads)) {
         types.choose(gamepad, layouts.choice(gamepad).stepped(step.by));
     }
 }
@@ -831,7 +831,7 @@ fn change_on_activate(
     };
     let is_connected = match open.page {
         ControlsPage::KeyboardMouse => true,
-        ControlsPage::Controller => controller_of(open.viewer, &gamepads).is_some(),
+        ControlsPage::Controller => controller_of(open.viewer, gamepads).is_some(),
     };
     if is_connected {
         open.wait_for_input(action);
@@ -867,7 +867,7 @@ fn reset_on_quick_move(
     };
     let set = open
         .page
-        .bindings(controller_of(open.viewer, &gamepads), &layouts);
+        .bindings(controller_of(open.viewer, gamepads), &layouts);
     if !controls.bindings(set).is_changed(action) {
         return;
     }
@@ -902,7 +902,7 @@ fn reset_all(
     };
     let set = open
         .page
-        .bindings(controller_of(open.viewer, &gamepads), &layouts);
+        .bindings(controller_of(open.viewer, gamepads), &layouts);
     open.news = if controls.bindings(set).has_changes() {
         controls.reset_all(set);
         prompt!["EVERYTHING ON THIS PAGE IS BACK ON ITS DEFAULT."]

@@ -25,7 +25,7 @@ use crate::camera::PlayerView;
 use crate::icons::accent_color;
 use crate::lighting::{ModelTexture, PreviewMaterial, preview_material};
 use crate::livery;
-use crate::ship_model::{ShipModelAssets, ShipModelLayout, insert_ship_model};
+use crate::ship_model::{ShipFinish, ShipModelAssets, ShipModelLayout, insert_ship_model};
 use crate::ui::{self, TEXT_SIZE, UiFont, colors};
 
 /// The sheet's size on the screen (logical px).
@@ -329,7 +329,7 @@ pub(super) fn draw_ship(
         &drawing.model,
         modules,
         &materials.model,
-        Some(&materials.liveries[&color]),
+        ShipFinish::Livery(&materials.liveries[&color]),
         &mut meshes,
     );
     shown.0 = Some(content);

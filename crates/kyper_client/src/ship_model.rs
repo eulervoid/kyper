@@ -35,6 +35,8 @@ pub struct ShipModelAssets<M: Material = SceneMaterial> {
     cargo_fill: Handle<M>,
     /// White, for the models' vertex colours; their vertices bring their finishes too.
     model_body: Handle<M>,
+    /// What glows on a ship, gone dark.
+    unlit_glow: Handle<M>,
     /// All of a broken part: burnt nearly black, its glow out.
     pub scorched: Handle<M>,
     /// In [`Module::ALL`]'s order; `None` where a model failed to load: a plain prism of
@@ -117,6 +119,7 @@ impl<M: Material> ShipModelAssets<M> {
             engine_glow,
             core_glow,
             cargo_fill,
+            unlit_glow: material(&mut materials, UNLIT_GLOW_COLOR, LinearRgba::BLACK),
             model_body: material(&mut materials, Color::WHITE, LinearRgba::BLACK),
             scorched: material(&mut materials, SCORCHED_COLOR, LinearRgba::BLACK),
             models,
@@ -132,6 +135,7 @@ impl<M: Material> ShipModelAssets<M> {
         self.models[index].as_ref()
     }
 
+    /// What the glowing pieces of `module` are made of on a ship that is flown.
     fn glow(&self, module: Module) -> &Handle<M> {
         match module {
             Module::Core(_) => &self.core_glow,
@@ -144,18 +148,26 @@ impl<M: Material> ShipModelAssets<M> {
         }
     }
 
-    /// Puts `module`'s model on `entity` as children at `transform`, its team paint in
-    /// `livery` if there is one, to be scorched when `part` of the ship breaks. Not its cargo fill: only a ship has a hold to show.
+    fn paint<'a>(&'a self, finish: ShipFinish<'a, M>) -> &'a Handle<M> {
+        match finish {
+            ShipFinish::Livery(livery) => livery,
+            ShipFinish::Derelict => &self.paint,
+        }
+    }
+
+    /// Puts `module`'s model on `entity` as children at `transform`, to be
+    /// scorched when `part` of the ship breaks. Not its cargo fill: only a ship has a hold to
+    /// show.
     fn insert_module(
         &self,
         entity: &mut EntityCommands,
         module: Module,
-        livery: Option<&Handle<M>>,
+        finish: ShipFinish<M>,
         transform: Transform,
         part: Option<usize>,
     ) {
         if let Some(model) = self.model(module) {
-            self.insert_model(entity, model, self.glow(module), livery, transform, part);
+            self.insert_model(entity, model, self.glow(module), finish, transform, part);
         }
     }
 
@@ -164,7 +176,7 @@ impl<M: Material> ShipModelAssets<M> {
         entity: &mut EntityCommands,
         model: &ModuleModel,
         glow_material: &Handle<M>,
-        livery: Option<&Handle<M>>,
+        finish: ShipFinish<M>,
         transform: Transform,
         part: Option<usize>,
     ) {
@@ -185,9 +197,13 @@ impl<M: Material> ShipModelAssets<M> {
             };
             spawn_part(&model.body, &self.model_body);
             if let Some(team_paint) = &model.team_paint {
-                spawn_part(team_paint, livery.unwrap_or(&self.paint));
+                spawn_part(team_paint, self.paint(finish));
             }
             if let Some(glow) = &model.glow {
+                let glow_material = match finish {
+                    ShipFinish::Livery(_) => glow_material,
+                    ShipFinish::Derelict => &self.unlit_glow,
+                };
                 spawn_part(glow, glow_material);
             }
         });
@@ -228,6 +244,23 @@ impl FromWorld for ShipModelAssets {
     }
 }
 
+/// How the modules of a ship are finished.
+#[derive(Debug)]
+pub enum ShipFinish<'a, M: Material = SceneMaterial> {
+    /// Team paint in the livery, and engines, jets and reactor glowing.
+    Livery(&'a Handle<M>),
+    /// Bare paint, and everything dark: nobody flies it any more.
+    Derelict,
+}
+
+impl<M: Material> Clone for ShipFinish<'_, M> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<M: Material> Copy for ShipFinish<'_, M> {}
+
 /// A child of a ship (or derelict ship) that is part of its model, so it can be rebuilt
 /// when the ship's modules change.
 #[derive(Component)]
@@ -247,6 +280,7 @@ const ENGINE_GLOW_COLOR: Color = Color::srgb(1.0, 0.55, 0.25);
 /// The glow of a ship's reactor, on its icon too.
 pub(crate) const CORE_GLOW_COLOR: Color = Color::srgb(0.4, 1.0, 0.8);
 
+const UNLIT_GLOW_COLOR: Color = Color::srgb(0.03, 0.03, 0.035);
 /// Over the models' vertex colours.
 const SCORCHED_COLOR: Color = Color::srgb(0.16, 0.14, 0.13);
 
@@ -284,14 +318,13 @@ impl From<&ShipStats> for ShipModelLayout {
     }
 }
 
-/// Puts the modules' models on `entity` as children, their team paint in `livery` (the
-/// player's colour) if there is one.
+/// Puts the modules' models on `entity` as children, in this `finish`.
 pub fn insert_ship_model<M: Material>(
     entity: &mut EntityCommands,
     layout: &ShipModelLayout,
     modules: &ModuleConfig,
     assets: &ShipModelAssets<M>,
-    livery: Option<&Handle<M>>,
+    finish: ShipFinish<M>,
     meshes: &mut Assets<Mesh>,
 ) {
     entity.insert_if_new(Visibility::default());
@@ -311,13 +344,13 @@ pub fn insert_ship_model<M: Material>(
             entity.with_child((
                 ShipModelPart,
                 Mesh3d(meshes.add(prism(&placed.outline(modules), PLACEHOLDER_HEIGHT))),
-                MeshMaterial3d(livery.unwrap_or(&assets.paint).clone()),
+                MeshMaterial3d(assets.paint(finish).clone()),
                 Transform::default(),
             ));
             continue;
         };
         let part = layout.breakable_part_at(placed.module, placed.centre);
-        assets.insert_module(entity, placed.module, livery, transform, part);
+        assets.insert_module(entity, placed.module, finish, transform, part);
         if let Some(fill) = &model.cargo_fill {
             // In ship space: it grows from its left end.
             let strip = fill.clone().transformed_by(transform);
@@ -351,7 +384,7 @@ pub fn insert_ship_model<M: Material>(
                 .iter()
                 .find(|placed| placed.centre == wing.tip)
                 .and_then(|engine| layout.breakable_part_at(engine.module, engine.centre));
-            assets.insert_model(entity, model, &assets.engine_glow, livery, transform, part);
+            assets.insert_model(entity, model, &assets.engine_glow, finish, transform, part);
         }
     }
     for mount in &layout.jet_mounts {
@@ -359,7 +392,7 @@ pub fn insert_ship_model<M: Material>(
             entity,
             assets,
             mount.jets,
-            livery,
+            finish,
             mount.centre,
             mount.width,
             layout.breakable_part_at(Module::Jets(mount.jets), mount.centre),
@@ -373,7 +406,7 @@ fn insert_jet_pair<M: Material>(
     entity: &mut EntityCommands,
     assets: &ShipModelAssets<M>,
     jets: Jets,
-    livery: Option<&Handle<M>>,
+    finish: ShipFinish<M>,
     centre: Vec2,
     width: f32,
     part: Option<usize>,
@@ -382,7 +415,7 @@ fn insert_jet_pair<M: Material>(
         let flank = centre + Vec2::X * side * width / 2.0;
         let transform = Transform::from_translation(flank.extend(0.0))
             .with_rotation(Quat::from_rotation_z(turn));
-        assets.insert_module(entity, Module::Jets(jets), livery, transform, part);
+        assets.insert_module(entity, Module::Jets(jets), finish, transform, part);
     }
 }
 
@@ -409,7 +442,7 @@ pub fn insert_module_pickup(
                     &mut model,
                     assets,
                     jets,
-                    Some(livery),
+                    ShipFinish::Livery(livery),
                     Vec2::ZERO,
                     0.0,
                     None,
@@ -421,7 +454,13 @@ pub fn insert_module_pickup(
             | Module::CargoPod
             | Module::Stern
             | Module::Engine(_) => {
-                assets.insert_module(&mut model, module, Some(livery), Transform::default(), None);
+                assets.insert_module(
+                    &mut model,
+                    module,
+                    ShipFinish::Livery(livery),
+                    Transform::default(),
+                    None,
+                );
             }
         }
     });

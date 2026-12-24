@@ -174,8 +174,9 @@ pub(crate) fn plugin(app: &mut App) {
                 (release_knocked_canisters, drop_canisters_of_destroyed_ships)
                     .chain()
                     .in_set(SimSet::Destruction)
-                    .after(crate::pickup::drop_loot_of_destroyed_ships)
-                    .before(crate::ship::destroy_ships)
+                    .after(crate::transport::shoot_down_transports)
+                    // Which stops the ship.
+                    .before(crate::ship_end::destroy_ships)
                     .run_if(is_authoritative),
                 // After the beams reeled; before canisters are filled, emptied or banked.
                 mount_reeled_canisters
@@ -326,7 +327,8 @@ pub(crate) fn release_knocked_canisters(
     }
 }
 
-/// A destroyed ship's canisters come off loose where they hung, flung outwards.
+/// A destroyed ship's canisters come off loose where they hung, flung outwards, however it
+/// ends ([`crate::ship_end::ShipEnd`]).
 pub(crate) fn drop_canisters_of_destroyed_ships(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,

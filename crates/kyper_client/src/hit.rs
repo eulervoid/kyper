@@ -600,8 +600,8 @@ pub(crate) fn spawn_docking_dust(
     }
 }
 
-/// Smoke where a grenade launcher fires: dust like a chip's, blown out of the barrel along
-/// `direction` (a unit vector).
+/// Smoke where a grenade launcher fires, or gas venting from a dead ship: dust like a chip's,
+/// blown out along `direction` (a unit vector).
 pub(crate) fn spawn_muzzle_smoke(
     commands: &mut Commands,
     assets: &HitAssets,

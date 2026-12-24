@@ -1,30 +1,22 @@
 //! Loose things floating in space. Ships collect crystals into their [`Hold`] by flying
 //! close (or reeling them in with the tractor beam; they also draw them in from a few metres
 //! away), as far as its capacity by weight takes them. Items, weapons and modules they take
-//! deliberately ([`crate::inventory`]). A destroyed ship drops its gear and its fitted
-//! weapon as pickups, and its crystals in canisters.
-
-use std::f32::consts::TAU;
+//! deliberately ([`crate::inventory`]).
 
 use avian2d::prelude::*;
 use bevy::prelude::*;
-use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
 use crate::beam::TractorBeam;
-use crate::canister::{CanisterConfig, canister_loads, spawn_thrown_canister};
 use crate::crystal::{CrystalKind, Crystals};
 use crate::fitting::Module;
-use crate::health::Destroyed;
 use crate::hold::{Hold, HoldConfig, Thing};
 use crate::item::ItemKind;
-use crate::loadout::Loadout;
 use crate::match_loop::MatchState;
-use crate::part_damage::{DamagedPart, PartConditions};
-use crate::rng::SimRng;
+use crate::part_damage::DamagedPart;
 use crate::ship::{Ship, ShipInactive};
 use crate::valuable::Valuable;
-use crate::weapon::{WeaponKind, Weapons};
+use crate::weapon::WeaponKind;
 use crate::{SimSet, is_authoritative};
 
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -140,16 +132,9 @@ pub(crate) fn plugin(app: &mut App) {
         .init_resource::<PickupConfig>()
         .add_systems(
             FixedUpdate,
-            (
-                drop_loot_of_destroyed_ships
-                    .in_set(SimSet::Destruction)
-                    .after(crate::transport::shoot_down_transports)
-                    // Its own modules drop while the loadout still lists them.
-                    .before(crate::loadout::lose_loadouts_of_destroyed_ships),
-                collect_pickups
-                    .in_set(SimSet::Gameplay)
-                    .after(crate::canister::transfer_canisters),
-            )
+            collect_pickups
+                .in_set(SimSet::Gameplay)
+                .after(crate::canister::transfer_canisters)
                 .run_if(is_authoritative),
         )
         // On every instance, like any other force: pickups and cargo are predicted.
@@ -200,64 +185,6 @@ pub(crate) fn spawn_pickup(
         Transform::from_translation(position.extend(0.0)),
         LinearVelocity(velocity),
     ));
-}
-
-/// A destroyed ship spills its hold, its fitted weapon and its own modules, but neither the
-/// free ship's modules nor its cannon ([`Loadout::strip`]). The modules are in the condition the
-/// fight left them in, and broken ones are gone: whole ones would be worth more than what was
-/// destroyed, and a friend picking them up would repair a ship for nothing. Its crystals come out in
-/// canisters, as many as they fill, not as a cloud of single crystals.
-pub(crate) fn drop_loot_of_destroyed_ships(
-    mut commands: Commands,
-    mut rng: ResMut<SimRng>,
-    config: Res<PickupConfig>,
-    canister_config: Res<CanisterConfig>,
-    mut destroyed: MessageReader<Destroyed>,
-    mut ships: Query<
-        (
-            &mut Hold,
-            &mut Weapons,
-            &Loadout,
-            &PartConditions,
-            &Position,
-            &LinearVelocity,
-        ),
-        With<Ship>,
-    >,
-) {
-    for event in destroyed.read() {
-        let Ok((mut hold, mut weapons, loadout, conditions, position, velocity)) =
-            ships.get_mut(event.entity)
-        else {
-            continue;
-        };
-        let mut gear = loadout.strip(&mut hold, &mut weapons, conditions);
-        // Each flies off its own way, a little out from the wreck.
-        let fly_off = |rng: &mut SimRng, reach: f32| {
-            let heading = Vec2::from_angle(rng.random_range(0.0..TAU));
-            let speed = config.drop_speed * rng.random_range(0.5..1.0);
-            (
-                position.0 + heading * reach * rng.random_range(0.5..1.0),
-                velocity.0 + heading * speed,
-            )
-        };
-        for load in canister_loads(std::mem::take(&mut gear.crystals), &canister_config) {
-            let (spot, motion) = fly_off(&mut rng, canister_config.half_size.length());
-            let rotation = Rot2::radians(rng.random_range(0.0..TAU));
-            spawn_thrown_canister(
-                &mut commands,
-                &canister_config,
-                load,
-                spot,
-                rotation,
-                motion,
-            );
-        }
-        for (thing, _) in gear.entries() {
-            let (spot, motion) = fly_off(&mut rng, 0.4);
-            spawn_pickup(&mut commands, &config, Pickup::from(thing), spot, motion);
-        }
-    }
 }
 
 /// Crystal pickups near a ship whose hold has room are drawn towards it, faster the

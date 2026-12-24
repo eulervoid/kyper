@@ -394,6 +394,7 @@ impl Plugin for ProtocolPlugin {
         // (`DerelictLoot`) stays on the server. What open spots hold is public, and only the
         // server takes it out (clients predict the holds it goes into).
         app.component::<Derelict>().replicate().predict();
+        app.component::<BroughtDown>().replicate();
         app.component::<HatchContents>().replicate();
         app.component::<Salvage>().replicate().predict();
         // Spawned and applied by the server only; clients just show it.

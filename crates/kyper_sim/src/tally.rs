@@ -41,7 +41,7 @@ pub(crate) fn plugin(app: &mut App) {
             // While the destroyed transports and their callers are still what they were.
             .before(crate::transport::breach_containers)
             .before(crate::transport::shoot_down_transports)
-            .before(crate::ship::destroy_ships)
+            .before(crate::ship_end::destroy_ships)
             .run_if(is_authoritative),
     );
 }

@@ -189,15 +189,38 @@ pub fn insert_guard_model(
     let Some(ship) = &assets.ship else {
         return;
     };
+    let materials = [&assets.hull, &accent, &assets.running_light];
+    insert_guard_parts(entity, stats, ship, materials);
+}
+
+/// The same hull for a GuardShip's derelict, all its lights out.
+pub fn insert_derelict_guard_model(
+    entity: &mut EntityCommands,
+    stats: &ShipStats,
+    assets: &GuardModelAssets,
+) {
+    entity.insert_if_new(Visibility::default());
+    if let Some(ship) = &assets.ship {
+        insert_guard_parts(entity, stats, ship, [&assets.hull; 3]);
+    }
+}
+
+/// `ship`'s body, accent strips and running lights, in `materials`.
+fn insert_guard_parts(
+    entity: &mut EntityCommands,
+    stats: &ShipStats,
+    ship: &GuardShipModel,
+    materials: [&Handle<SceneMaterial>; 3],
+) {
     let footprint = stats.bounds();
     let transform = Transform::from_translation(footprint.center().extend(0.0))
         .with_scale((footprint.size() / GUARD_SHIP_SIZE).extend(1.0));
-    let parts = [
-        (Some(&ship.body), &assets.hull),
-        (ship.accent.as_ref(), &accent),
-        (ship.running_lights.as_ref(), &assets.running_light),
+    let meshes = [
+        Some(&ship.body),
+        ship.accent.as_ref(),
+        ship.running_lights.as_ref(),
     ];
-    for (mesh, material) in parts {
+    for (mesh, material) in meshes.into_iter().zip(materials) {
         if let Some(mesh) = mesh {
             entity.with_child((
                 ShipModelPart,

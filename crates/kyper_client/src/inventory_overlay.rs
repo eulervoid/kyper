@@ -396,6 +396,7 @@ fn derelict_name_of(kind: &DerelictKind) -> &'static str {
         DerelictKind::Wreck => "WRECK",
         DerelictKind::Satellite => "SATELLITE",
         DerelictKind::Ship(_) => "DERELICT SHIP",
+        DerelictKind::GuardShip(_) => "DERELICT GUARD SHIP",
     }
 }
 

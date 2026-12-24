@@ -1,12 +1,12 @@
-//! Derelicts: old shipwrecks and satellites drifting through the arena, and the ships of
-//! players who left mid-match, looted with the tractor beam: while a ship's beam holds one,
+//! Derelicts: old shipwrecks and satellites drifting through the arena, destroyed ships that
+//! didn't blow up ([`crate::ship_end`]) and the ships of players who left mid-match, looted with the tractor beam: while a ship's beam holds one,
 //! its hatches ([`SalvageSpot`]) open one by one, and what they hold ([`HatchContents`])
 //! is there for the taking ([`crate::inventory`]).
 //!
 //! - A wreck is large and very heavy (a ship can only just tow it) and has 3–4 hatches; a
 //!   satellite is small, easy to tow (into a shadow, say) and has one.
-//! - A derelict ship ([`AbandonShip`]) keeps its hull and mass, and has a hatch for its cargo
-//!   and one for each item and found weapon it carried.
+//! - A derelict ship ([`ShipLeftAdrift`]) keeps its hull, mass and momentum, and has a hatch for
+//!   each kind of crystal it carried and one for each other thing, its own parts included.
 //! - All are made of solid prisms ([`DerelictPart`]) that block light and sight and cast star
 //!   shadows ([`CrossSection`], [`ShadowCaster`]), can't be destroyed, and are always visible
 //!   like rocks.
@@ -33,7 +33,7 @@ use crate::fitting::{Core, Engine, Fitting, Jets, Module};
 use crate::hold::{Hold, Thing};
 use crate::item::ItemKind;
 use crate::light::{Exposure, LightConfig};
-use crate::loadout::Loadout;
+use crate::loadout::{Gear, Loadout};
 use crate::match_loop::MatchState;
 use crate::megastructure::MegastructureFootprint;
 use crate::mine::{Harm, Mine, hazard_spots};
@@ -159,15 +159,17 @@ impl SalvageConfig {
         match kind {
             DerelictKind::Wreck => self.wreck_ticks,
             DerelictKind::Satellite => self.satellite_ticks,
-            DerelictKind::Ship(_) => self.ship_ticks,
+            DerelictKind::Ship(_) | DerelictKind::GuardShip(_) => self.ship_ticks,
         }
     }
 
-    /// What a sealed hatch of a `kind` may hold, as far as anyone can tell from outside. An
-    /// abandoned ship's cargo isn't rolled; a wreck's is the best guess.
+    /// What a sealed hatch of a `kind` may hold, as far as anyone can tell from outside. A
+    /// derelict ship's cargo isn't rolled; a wreck's is the best guess.
     pub fn loot_table(&self, kind: &DerelictKind) -> &LootTable {
         match kind {
-            DerelictKind::Wreck | DerelictKind::Ship(_) => &self.wreck_loot,
+            DerelictKind::Wreck | DerelictKind::Ship(_) | DerelictKind::GuardShip(_) => {
+                &self.wreck_loot
+            }
             DerelictKind::Satellite => &self.satellite_loot,
         }
     }
@@ -347,8 +349,11 @@ impl Loot {
 pub enum DerelictKind {
     Wreck,
     Satellite,
-    /// The ship of a player who left mid-match ([`AbandonShip`]), as it was fitted.
+    /// A player's or an AI ship as it was fitted, destroyed or left mid-match
+    /// ([`AbandonShip`]).
     Ship(Fitting),
+    /// One of the Guards' ships, which have a hull of their own over the same modules.
+    GuardShip(Fitting),
 }
 
 /// Hull of a wreck: an old freighter with a broken back, nose towards `+Y`.
@@ -436,21 +441,23 @@ impl DerelictKind {
                 part(&SATELLITE_RIGHT_WING, SATELLITE_WING_HEIGHT),
                 part(&SATELLITE_SNAPPED_WING, SATELLITE_SNAPPED_WING_HEIGHT),
             ],
-            DerelictKind::Ship(fitting) => ShipStats::new(fitting, modules)
-                .part_outlines(modules)
-                .map(|outline| part(&outline, self.height()))
-                .collect(),
+            DerelictKind::Ship(fitting) | DerelictKind::GuardShip(fitting) => {
+                ShipStats::new(fitting, modules)
+                    .part_outlines(modules)
+                    .map(|outline| part(&outline, self.height()))
+                    .collect()
+            }
         }
     }
 
     /// Where the hatches can be, in local space. A derelict ship's are taken in order, as
     /// many as there are things in it: one in the middle of each spine module, then one on
-    /// either side of each.
+    /// either side of each, and round again from the first if it carried more.
     pub fn hatches(&self, modules: &ModuleConfig) -> Vec<Vec2> {
         match self {
             DerelictKind::Wreck => WRECK_HATCHES.to_vec(),
             DerelictKind::Satellite => SATELLITE_HATCHES.to_vec(),
-            DerelictKind::Ship(fitting) => {
+            DerelictKind::Ship(fitting) | DerelictKind::GuardShip(fitting) => {
                 let stats = ShipStats::new(fitting, modules);
                 let spine: Vec<_> = stats
                     .modules
@@ -472,7 +479,7 @@ impl DerelictKind {
         match self {
             DerelictKind::Wreck => 4.0,
             DerelictKind::Satellite => 1.2,
-            DerelictKind::Ship(_) => 0.6,
+            DerelictKind::Ship(_) | DerelictKind::GuardShip(_) => 0.6,
         }
     }
 
@@ -648,7 +655,7 @@ pub fn derelict_physics(
         DerelictKind::Wreck => config.wreck_density,
         DerelictKind::Satellite => config.satellite_density,
         // As heavy as the ship was with an empty hold.
-        DerelictKind::Ship(fitting) => {
+        DerelictKind::Ship(fitting) | DerelictKind::GuardShip(fitting) => {
             ShipStats::new(fitting, modules).mass / section.area().max(1e-6)
         }
     };
@@ -686,7 +693,7 @@ fn derelict_bundle_with_loot(
     let name = match kind {
         DerelictKind::Wreck => "Wreck",
         DerelictKind::Satellite => "Satellite",
-        DerelictKind::Ship(_) => "DerelictShip",
+        DerelictKind::Ship(_) | DerelictKind::GuardShip(_) => "DerelictShip",
     };
     let physics = derelict_physics(&kind, config, modules);
     let contents = HatchContents(vec![None; loot.len()]);
@@ -704,7 +711,7 @@ fn derelict_bundle_with_loot(
 }
 
 /// A derelict with freshly rolled loot behind each hatch. Wrecks get 3 or 4 of their
-/// hatches. A derelict ship only holds what it carried ([`AbandonShip`]), so it gets none.
+/// hatches. A derelict ship only holds what it carried ([`ShipLeftAdrift`]), so it gets none.
 pub fn derelict_bundle(
     rng: &mut SimRng,
     config: &SalvageConfig,
@@ -722,7 +729,7 @@ pub fn derelict_bundle(
             Some(&config.wreck_loot)
         }
         DerelictKind::Satellite => Some(&config.satellite_loot),
-        DerelictKind::Ship(_) => None,
+        DerelictKind::Ship(_) | DerelictKind::GuardShip(_) => None,
     };
     let loot = match table {
         Some(table) => hatches.iter().map(|_| table.roll(rng)).collect(),
@@ -747,15 +754,15 @@ fn abandon_ship(
     trigger: On<AbandonShip>,
     config: Res<SalvageConfig>,
     modules: Res<ModuleConfig>,
-    ships: Query<
+    mut ships: Query<
         (
             &Fitting,
             &Position,
             &Rotation,
             &LinearVelocity,
             &AngularVelocity,
-            &Hold,
-            &Weapons,
+            &mut Hold,
+            &mut Weapons,
             (&Loadout, &PartConditions),
             Has<ShipInactive>,
         ),
@@ -770,11 +777,11 @@ fn abandon_ship(
         rotation,
         velocity,
         spin,
-        hold,
-        weapons,
+        mut hold,
+        mut weapons,
         (loadout, conditions),
         inactive,
-    )) = ships.get(ship)
+    )) = ships.get_mut(ship)
     else {
         return;
     };
@@ -784,11 +791,42 @@ fn abandon_ship(
     }
     // Its hold, its fitted weapon and its own modules stay aboard, for whoever salvages it,
     // but not the free ship's cannon.
-    let mut gear = hold.gear();
-    gear.weapons.insert(0, weapons.fitted());
-    gear.append(loadout.fitting.gear_left(conditions));
-    loadout.leave_out_free_cannon(&mut gear);
-    let loot: Vec<Loot> = gear
+    let gear = loadout.strip(&mut hold, &mut weapons, conditions);
+    let ship = ShipLeftAdrift {
+        kind: DerelictKind::Ship(fitting.clone()),
+        gear,
+        conditions: conditions.clone(),
+        position: *position,
+        rotation: *rotation,
+        velocity: *velocity,
+        spin: *spin,
+    };
+    spawn_derelict_ship(&mut commands, &config, &modules, ship);
+}
+
+/// A ship nobody flies any more, to go on as a derelict.
+pub(crate) struct ShipLeftAdrift {
+    /// [`DerelictKind::Ship`] or [`DerelictKind::GuardShip`].
+    pub kind: DerelictKind,
+    /// What is aboard.
+    pub gear: Gear,
+    pub conditions: PartConditions,
+    pub position: Position,
+    pub rotation: Rotation,
+    pub velocity: LinearVelocity,
+    pub spin: AngularVelocity,
+}
+
+/// The derelict that drifts on where `ship` was, all its gear behind its hatches. Its parts
+/// show the condition they are in.
+pub(crate) fn spawn_derelict_ship<'a>(
+    commands: &'a mut Commands,
+    config: &SalvageConfig,
+    modules: &ModuleConfig,
+    ship: ShipLeftAdrift,
+) -> EntityCommands<'a> {
+    let loot: Vec<Loot> = ship
+        .gear
         .entries()
         .map(|(thing, count)| match thing {
             Thing::Item(kind) => Loot::Item(kind),
@@ -799,19 +837,19 @@ fn abandon_ship(
             Thing::Crystal(kind) => Loot::Crystals { kind, units: count },
         })
         .collect();
-    let kind = DerelictKind::Ship(fitting.clone());
-    let mut hatches = kind.hatches(&modules);
-    hatches.truncate(loot.len());
+    // A hold full of small things has more of them than the ship has places for hatches.
+    let places = ship.kind.hatches(modules);
+    let hatches = places.into_iter().cycle().take(loot.len()).collect();
     let derelict = derelict_bundle_with_loot(
-        &config,
-        &modules,
-        kind,
+        config,
+        modules,
+        ship.kind,
         hatches,
         loot,
-        position.0,
-        rotation.as_radians(),
+        ship.position.0,
+        ship.rotation.as_radians(),
     );
-    commands.spawn((derelict, *velocity, *spin));
+    commands.spawn((derelict, ship.conditions, ship.velocity, ship.spin))
 }
 
 /// Wrecks, then satellites, at random spots in the arena (a few so lie in the open ring, a

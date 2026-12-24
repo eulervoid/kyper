@@ -14,6 +14,7 @@ use crate::bindings::ShipAction;
 use crate::button_labels::ButtonCaps;
 use crate::camera::{PlayerView, ViewUi};
 use crate::glimpse::BeamClarity;
+use crate::guards::{GuardModelAssets, insert_derelict_guard_model};
 use crate::hud::HudPrompts;
 use crate::input::ControlledShip;
 use crate::lighting::{
@@ -28,7 +29,7 @@ use crate::render::{
     SHIELD_CHARGE_COLOR, SMOKE_COLOR, glow_disc,
 };
 use crate::roster::InputDevice;
-use crate::ship_model::{ShipModelAssets, insert_ship_model};
+use crate::ship_model::{ShipFinish, ShipModelAssets, insert_ship_model};
 use crate::ui::{self, UiFont, colors};
 use crate::{GameState, LocalShip};
 
@@ -166,7 +167,7 @@ fn add_derelict_visuals(
     derelicts: Query<&Derelict>,
     assets: Res<SalvageAssets>,
     models: Res<Models>,
-    ship_models: Res<ShipModelAssets>,
+    (ship_models, guard_models): (Res<ShipModelAssets>, Res<GuardModelAssets>),
     modules: Res<ModuleConfig>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut commands: Commands,
@@ -178,7 +179,6 @@ fn add_derelict_visuals(
     let mut entity = commands.entity(add.entity);
     match (Model::of_derelict(kind), kind) {
         (Some(model), _) => models.insert_visuals(model, &mut entity, None),
-        // Without livery: nobody flies it any more.
         (None, DerelictKind::Ship(fitting)) => {
             let stats = ShipStats::new(fitting, &modules);
             insert_ship_model(
@@ -186,9 +186,13 @@ fn add_derelict_visuals(
                 &(&stats).into(),
                 &modules,
                 &ship_models,
-                None,
+                ShipFinish::Derelict,
                 &mut meshes,
             );
+        }
+        (None, DerelictKind::GuardShip(fitting)) => {
+            let stats = ShipStats::new(fitting, &modules);
+            insert_derelict_guard_model(&mut entity, &stats, &guard_models);
         }
         (None, DerelictKind::Wreck | DerelictKind::Satellite) => {}
     }

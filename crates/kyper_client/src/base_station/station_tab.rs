@@ -11,6 +11,7 @@
 //! A blueprint the player doesn't have shows as its class and a silhouette, never by name.
 
 use bevy::{
+    ecs::system::SystemParam,
     input_focus::{FocusCause, InputFocus, directional_navigation::DirectionalNavigationMap},
     math::CompassOctant,
     prelude::*,
@@ -381,16 +382,20 @@ pub(super) fn spawn_station_tab(page: &mut ChildSpawnerCommands, font: &UiFont) 
         // They always fit; the marker leads the focus through them.
         left.spawn((LeftRows, ScrollList, list()))
             .with_children(|rows| {
+                let gap = |height| Node {
+                    height: px(height),
+                    flex_shrink: 0.0,
+                    ..default()
+                };
                 spawn_list_header(rows, font, "Fabricators", (), &[("", ACTION_WIDTH)]);
+                rows.spawn(gap(GAP / 2.0));
                 for kind in FabricatorKind::ALL {
                     spawn_fabricator(rows, font, kind);
                 }
-                rows.spawn(Node {
-                    height: px(GAP),
-                    ..default()
-                });
+                rows.spawn(gap(GAP));
                 let cells = [("COUNT", CELL_WIDTH), ("", ACTION_WIDTH)];
                 spawn_list_header(rows, font, "Data cores", (), &cells);
+                rows.spawn(gap(GAP / 2.0));
                 for class in DATA_CORE_CLASSES {
                     spawn_data_core(rows, font, class);
                 }
@@ -434,7 +439,13 @@ pub(super) fn spawn_station_tab(page: &mut ChildSpawnerCommands, font: &UiFont) 
                 },
             ))
             .with_children(|stats| {
-                stats.spawn(font.label("Your ship with it"));
+                stats.spawn((
+                    font.label("Your ship with it"),
+                    Node {
+                        margin: UiRect::bottom(px(2)),
+                        ..default()
+                    },
+                ));
                 spawn_fitting_stats(stats, font);
             });
         spawn_sheet(right, SheetKind::Outlook);
@@ -537,10 +548,13 @@ fn spawn_unknown(cells: &mut ChildSpawnerCommands, font: &UiFont, thing: Thing) 
         icon_node(),
         ui::thing_frame(class),
     ));
-    cells.spawn((
-        row_name(font, unknown_blueprint_name(class)),
-        ui::RestingColor(silhouette_color(class)),
-    ));
+    let color = silhouette_color(class);
+    cells
+        .spawn((
+            row_name(font, unknown_blueprint_name(class)),
+            ui::RestingColor(color),
+        ))
+        .insert(TextColor(color));
     cells.spawn((
         font.text("UNKNOWN", TEXT_SIZE, colors::SECONDARY_TEXT),
         ui::RestingColor(colors::SECONDARY_TEXT),
@@ -898,9 +912,23 @@ fn enable_buttons(
     }
 }
 
-/// The row the sheets, the stats and the drawing are about: the focused one.
-fn focused_row(focus: &InputFocus, rows: &Query<&StationRow>) -> Option<StationRow> {
-    rows.get(focus.get()?).ok().copied()
+/// The row the sheets, the stats and the drawing are about: the focused one, or the fabricator
+/// whose things are listed while the focus is on Launch.
+#[derive(SystemParam)]
+struct RowInView<'w, 's> {
+    focus: Res<'w, InputFocus>,
+    rows: Query<'w, 's, &'static StationRow>,
+    lists: Query<'w, 's, &'static RecipeList>,
+}
+
+impl RowInView<'_, '_> {
+    /// `None` while the tab isn't open.
+    fn get(&self) -> Option<StationRow> {
+        let list = self.lists.single().ok()?;
+        let focused = self.focus.get();
+        let focused = focused.and_then(|focused| self.rows.get(focused).ok().copied());
+        Some(focused.unwrap_or(StationRow::Fabricator(list.fabricator)))
+    }
 }
 
 fn cost_lines(row: StationRow, profile: &Profile, draft: &LoadoutDraft) -> Vec<SheetLine> {
@@ -981,24 +1009,22 @@ fn fill_sheets(
     player: Res<ShownPlayer>,
     profiles: Profiles,
     drafts: Res<LoadoutDrafts>,
-    focus: Res<InputFocus>,
-    rows: Query<&StationRow>,
+    row_in_view: RowInView,
     mut sheets: Query<(Entity, &mut Sheet)>,
 ) {
-    if sheets.is_empty() {
+    let Some(row) = row_in_view.get() else {
         return;
-    }
+    };
     let (Some(profile), Some(draft)) = (profiles.get(player.0), drafts.get(player.0, &profiles))
     else {
         return;
     };
-    let row = focused_row(&focus, &rows);
     let livery = profiles.livery(player.0);
     for (entity, mut sheet) in &mut sheets {
-        let lines = row.map_or(Vec::new(), |row| match sheet.kind {
+        let lines = match sheet.kind {
             SheetKind::Cost => cost_lines(row, profile, &draft),
             SheetKind::Outlook => outlook_lines(row, profile),
-        });
+        };
         if sheet.lines == lines {
             continue;
         }
@@ -1033,7 +1059,7 @@ fn spawn_sheet_line(
                 font.label(caption),
                 Node {
                     padding: UiRect::horizontal(px(GAP / 2.0)),
-                    margin: UiRect::bottom(px(3)),
+                    margin: UiRect::bottom(px(GAP / 2.0)),
                     ..default()
                 },
             ));
@@ -1116,11 +1142,11 @@ fn spawn_sheet_thing(cells: &mut ChildSpawnerCommands, font: &UiFont, thing: Thi
 fn show_stats(
     player: Res<ShownPlayer>,
     profiles: Profiles,
-    focus: Res<InputFocus>,
-    rows: Query<&StationRow>,
+    row_in_view: RowInView,
     mut columns: Query<&mut Node, With<StatsColumn>>,
 ) {
-    let known = focused_row(&focus, &rows)
+    let known = row_in_view
+        .get()
         .zip(profiles.get(player.0))
         .and_then(|(row, profile)| row.known_recipe(profile));
     let display = match known {
@@ -1201,30 +1227,30 @@ fn drawing_caption(
 fn show_drawing(
     player: Res<ShownPlayer>,
     profiles: Profiles,
-    focus: Res<InputFocus>,
-    rows: Query<&StationRow>,
+    row_in_view: RowInView,
     mut boards: Query<&mut DrawingBoard>,
     mut layers: Query<(&DrawingLayer, &mut IconNode, &mut ImageNode)>,
     mut texts: Query<(&DrawingText, &mut Text, &mut TextColor)>,
 ) {
-    let (Ok(mut board), Some(profile)) = (boards.single_mut(), profiles.get(player.0)) else {
+    let (Ok(mut board), Some(profile), Some(row)) = (
+        boards.single_mut(),
+        profiles.get(player.0),
+        row_in_view.get(),
+    ) else {
         return;
     };
-    let is_past = |news: &PrintedNews| news.focus != focus.get();
+    let is_past = |news: &PrintedNews| news.focus != row_in_view.focus.get();
     if board.news.as_ref().is_some_and(is_past) {
         board.news = None;
     }
     let news = board.news.as_ref().map(|printed| printed.news);
-    let focused = focused_row(&focus, &rows).map(|row| match row {
+    let in_view = match row {
         StationRow::Fabricator(kind) => Drawing::Fabricator(kind),
         StationRow::Recipe(thing) if profile.station.knows(thing) => Drawing::Thing(thing),
         StationRow::Recipe(thing) => Drawing::Unknown(thing),
         StationRow::DataCore(class) => Drawing::Thing(data_core(class)),
-    });
-    // With the focus on Launch, the last drawing stays.
-    let Some(drawing) = news.map(StationNews::drawing).or(focused) else {
-        return;
     };
+    let drawing = news.map_or(in_view, StationNews::drawing);
     let livery = profiles.livery(player.0);
     for (layer, mut icon, mut image) in &mut layers {
         let (shown, color) = match (drawing, layer) {
@@ -1300,5 +1326,263 @@ fn print_drawing(
                 (head.bottom, head.display) = (bottom, display);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+    use bevy::ui_widgets::ButtonPlugin;
+    use kyper_sim::fitting::{Bow, Core, Engine, Jets};
+
+    use super::super::click::click;
+    use super::super::profiles::{LocalProfiles, ServerProfile};
+    use super::*;
+
+    const KIT: Thing = Thing::Item(ItemKind::RepairKit);
+    const VECTORED_ENGINE: Thing = Thing::Module(Module::Engine(Engine::Vectored));
+    const RAM_BOW: Thing = Thing::Module(Module::Bow(Bow::Ram));
+
+    /// Rich in everything, with nothing built and nothing learnt.
+    fn rich_profile() -> Profile {
+        let mut profile = Profile::default();
+        let mut gear = Gear::default();
+        for kind in MaterialKind::BY_WORTH {
+            gear.add(Thing::Material(kind), 500);
+        }
+        for kind in CrystalKind::BY_WORTH {
+            gear.add(Thing::Crystal(kind), 10_000);
+        }
+        profile.stash.put(&gear);
+        profile.sell(Thing::Crystal(CrystalKind::Common), 9_000);
+        profile
+    }
+
+    /// Does what `row` does; returns whether there was something to do.
+    fn act_on(row: StationRow, profile: &mut Profile) -> bool {
+        act_with(&LoadoutDraft::of(&profile.loadout), row, profile)
+    }
+
+    fn act_with(draft: &LoadoutDraft, row: StationRow, profile: &mut Profile) -> bool {
+        let requests = row.requests(profile, draft);
+        let possible = !requests.is_empty();
+        for request in requests {
+            request.apply(profile, &HoldConfig::default(), &ModuleConfig::default());
+        }
+        possible
+    }
+
+    /// Each row does its one thing, only while it can, and what it did is the news.
+    #[test]
+    fn rows_do_what_they_say_and_the_profile_tells() {
+        let mut profile = rich_profile();
+        let equipment = StationRow::Fabricator(FabricatorKind::Equipment);
+        let make_kit = StationRow::Recipe(KIT);
+        let decode = StationRow::DataCore(Rarity::Legendary);
+        assert!(!act_on(make_kit, &mut profile), "no fabricator");
+        assert!(!act_on(decode, &mut profile), "no data core");
+        profile.stash.put(&{
+            let mut gear = Gear::default();
+            gear.add(data_core(Rarity::Legendary), 2);
+            gear
+        });
+
+        let fusion_core = Thing::Module(Module::Core(Core::Fusion));
+        for (row, news) in [
+            (
+                equipment,
+                StationNews::FabricatorRaised(FabricatorKind::Equipment, FabricatorLevel::One),
+            ),
+            (make_kit, StationNews::Made(KIT)),
+            (
+                equipment,
+                StationNews::FabricatorRaised(FabricatorKind::Equipment, FabricatorLevel::Two),
+            ),
+            (decode, StationNews::Decoded(fusion_core)),
+        ] {
+            let before = profile.clone();
+            assert_eq!(StationNews::between(&before, &profile), None);
+            assert!(act_on(row, &mut profile), "{row:?}");
+            assert_eq!(StationNews::between(&before, &profile), Some(news));
+        }
+        assert!(!act_on(decode, &mut profile), "nothing left to learn");
+        assert!(act_on(equipment, &mut profile));
+        assert!(!act_on(equipment, &mut profile), "the highest level");
+    }
+
+    #[test]
+    fn hints_name_what_the_focused_row_does() {
+        let mut profile = rich_profile();
+        let weapons = StationRow::Fabricator(FabricatorKind::Weapons);
+        let hints = |row: StationRow, profile: &Profile| {
+            row.hints(profile, &LoadoutDraft::of(&profile.loadout))
+        };
+        let cannon = StationRow::Recipe(Thing::Weapon(WeaponKind::Cannon));
+        assert_eq!(hints(weapons, &profile), [KeyHint::Confirm("BUILD")]);
+        assert_eq!(hints(cannon, &profile), []);
+        assert!(act_on(weapons, &mut profile));
+        assert_eq!(hints(weapons, &profile), [KeyHint::Confirm("RAISE")]);
+        assert_eq!(hints(cannon, &profile), [KeyHint::Confirm("MAKE")]);
+        assert_eq!(hints(StationRow::DataCore(Rarity::Rare), &profile), []);
+    }
+
+    /// The sheet says what is short, and which fabricator is missing.
+    #[test]
+    fn the_cost_says_what_is_missing() {
+        let mut profile = Profile::default();
+        let lines = |profile: &Profile, thing| {
+            let draft = LoadoutDraft::of(&profile.loadout);
+            cost_lines(StationRow::Recipe(thing), profile, &draft)
+        };
+        let short = |lines: &[SheetLine]| -> u64 {
+            let missing = lines.iter().map(|line| match line {
+                SheetLine::Cost(part) => part.missing(),
+                _ => 0,
+            });
+            missing.sum()
+        };
+        let refused = |lines: &[SheetLine]| {
+            let mut lines = lines.iter();
+            lines.any(|line| matches!(line, SheetLine::Refusal(_)))
+        };
+        let kit = lines(&profile, KIT);
+        let cost = recipe(KIT).unwrap().cost;
+        let units: u32 = cost.gear().entries().map(|(_, count)| count).sum();
+        assert_eq!(short(&kit), cost.credits + u64::from(units));
+        assert!(refused(&kit));
+
+        profile = rich_profile();
+        assert!(act_on(
+            StationRow::Fabricator(FabricatorKind::Equipment),
+            &mut profile
+        ));
+        let kit = lines(&profile, KIT);
+        assert_eq!(short(&kit), 0);
+        assert!(!refused(&kit));
+        assert_eq!(lines(&profile, VECTORED_ENGINE), [], "gives nothing away");
+    }
+
+    /// Every blueprint has a place in one of the lists, and in the outlook of one level.
+    #[test]
+    fn everything_with_a_recipe_is_listed_once() {
+        let listed = FabricatorKind::ALL.map(things_made_by).concat();
+        assert_eq!(listed.len(), things_with_recipe().count());
+        for thing in things_with_recipe() {
+            assert_eq!(listed.iter().filter(|&&made| made == thing).count(), 1);
+        }
+    }
+
+    /// Crystals the player just put into the hold of a ship that can't fly yet stay there, and
+    /// those only the last ship that could fly has are free to use.
+    #[test]
+    fn what_the_draft_takes_is_not_used_up() {
+        let common = Thing::Crystal(CrystalKind::Common);
+        let mut profile = rich_profile();
+        assert!(act_on(
+            StationRow::Fabricator(FabricatorKind::Equipment),
+            &mut profile
+        ));
+        let owned = profile.stash.count(common);
+        let mut takes_all = LoadoutDraft::of(&profile.loadout);
+        takes_all.carried.add(common, owned);
+        let make_kit = StationRow::Recipe(KIT);
+        assert!(!act_with(&takes_all, make_kit, &mut profile));
+
+        let empty = LoadoutDraft::of(&profile.loadout);
+        profile.loadout.carried.add(common, owned);
+        assert!(act_with(&empty, make_kit, &mut profile));
+        assert_eq!(profile.stash.count(KIT), 1);
+        assert!(profile.loadout.carried.is_empty());
+    }
+
+    /// An unknown thing's row tells its class only, and the details have nothing to show it by.
+    #[test]
+    fn unknown_blueprints_are_not_named() {
+        let mut world = World::new();
+        let font = UiFont::unloaded();
+        world
+            .run_system_once(move |mut commands: Commands| {
+                commands.spawn_empty().with_children(|rows| {
+                    spawn_recipe(rows, &font, RAM_BOW, false);
+                });
+            })
+            .unwrap();
+        let mut texts = world.query::<&Text>();
+        let texts: Vec<&str> = texts.iter(&world).map(|text| text.0.as_str()).collect();
+        assert_eq!(texts, ["RARE BLUEPRINT", "UNKNOWN"]);
+        assert_eq!(world.query::<&RowThing>().iter(&world).count(), 0);
+    }
+
+    /// Once joined, the profile is the server's and changes a moment after the press. A new page
+    /// starts over: the profile it opens with is no news.
+    #[test]
+    fn a_joined_game_hears_of_what_the_server_did() {
+        let mut app = App::new();
+        app.add_message::<StationNews>()
+            .insert_resource(LocalProfiles::unsaved(Profile::default()))
+            .init_resource::<HoldConfig>()
+            .init_resource::<ModuleConfig>()
+            .init_resource::<ShownPlayer>()
+            .init_resource::<InputFocus>()
+            .add_systems(Update, notice_news);
+        let mut profile = rich_profile();
+        let world = app.world_mut();
+        let client = world.spawn_empty().id();
+        world.insert_resource(crate::net::Session::Join { client });
+        world.spawn(DrawingBoard::default());
+        let news = |app: &mut App, profile: &Profile| {
+            app.world_mut()
+                .entity_mut(client)
+                .insert(ServerProfile(profile.clone()));
+            app.update();
+            let mut messages = app.world_mut().resource_mut::<Messages<StationNews>>();
+            messages.drain().collect::<Vec<_>>()
+        };
+        app.update();
+        assert_eq!(news(&mut app, &profile), []);
+        let kind = FabricatorKind::Weapons;
+        assert!(act_on(StationRow::Fabricator(kind), &mut profile));
+        let built = StationNews::FabricatorRaised(kind, FabricatorLevel::One);
+        assert_eq!(news(&mut app, &profile), [built]);
+        assert_eq!(news(&mut app, &profile), []);
+    }
+
+    #[test]
+    fn a_click_on_a_row_does_nothing_and_its_button_and_keys_do() {
+        let mut profile = rich_profile();
+        assert!(act_on(
+            StationRow::Fabricator(FabricatorKind::ShipParts),
+            &mut profile
+        ));
+        let jets = Thing::Module(Module::Jets(Jets::Basic));
+        let mut app = App::new();
+        app.add_plugins(ButtonPlugin)
+            .insert_resource(LocalProfiles::unsaved(profile))
+            .init_resource::<crate::net::Session>()
+            .init_resource::<HoldConfig>()
+            .init_resource::<ModuleConfig>()
+            .init_resource::<LoadoutDrafts>()
+            .init_resource::<ShownPlayer>()
+            .add_observer(act);
+        let world = app.world_mut();
+        let row = world
+            .spawn((StationRow::Recipe(jets), ui::MenuItem))
+            .observe(act_on_confirm)
+            .id();
+        let button = world
+            .spawn((RowButton, ChildOf(row)))
+            .observe(act_on_click)
+            .id();
+        let made = |app: &App| {
+            let profiles = app.world().resource::<LocalProfiles>();
+            profiles.0[0].profile.stash.count(jets)
+        };
+        click(&mut app, row);
+        assert_eq!(made(&app), 0);
+        app.world_mut().trigger(Activate { entity: row });
+        app.world_mut().flush();
+        assert_eq!(made(&app), 1);
+        click(&mut app, button);
+        assert_eq!(made(&app), 2);
     }
 }

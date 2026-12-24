@@ -14,7 +14,7 @@ use kyper_sim::prelude::*;
 
 use crate::GameState;
 use crate::hud::HudNotice;
-use crate::input::ItemUsed;
+use crate::input::{ItemUsed, WriteShipInput};
 use crate::lighting::LightPool;
 use crate::models::{Model, ModelLamp, Models};
 use crate::render::{COLLECTOR_LENS_LIGHT, TugLens};
@@ -22,14 +22,15 @@ use crate::ui::colors;
 use crate::units;
 
 pub fn plugin(app: &mut App) {
-    app.add_observer(add_depot_visuals).add_systems(
-        Update,
-        (
-            explain_refused_depots.run_if(in_state(GameState::Match)),
-            run_depot_lamps,
-            run_collector_lights,
-        ),
-    );
+    app.add_observer(add_depot_visuals)
+        .add_systems(
+            PreUpdate,
+            // Before the fixed update takes it out of the hold.
+            explain_refused_depots
+                .after(WriteShipInput)
+                .run_if(in_state(GameState::Match)),
+        )
+        .add_systems(Update, (run_depot_lamps, run_collector_lights));
 }
 
 fn add_depot_visuals(

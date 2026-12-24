@@ -26,7 +26,7 @@ use crate::GameState;
 use crate::docking::refusal_text;
 use crate::hit::{HitAssets, spawn_drill_dust};
 use crate::hud::HudNotice;
-use crate::input::{AttachPressed, ItemUsed};
+use crate::input::{AttachPressed, ItemUsed, WriteShipInput};
 use crate::lighting::{LightPool, SceneBuffers, SceneMaterial, SightFog, scene_material};
 use crate::machine::no_room_text;
 use crate::models::{
@@ -44,10 +44,16 @@ pub fn plugin(app: &mut App) {
         .add_observer(add_rig_visuals)
         .add_observer(add_ship_drill_visuals)
         .add_systems(
+            PreUpdate,
+            // Before the fixed update takes it out of the hold.
+            explain_refused_rigs
+                .after(WriteShipInput)
+                .run_if(in_state(GameState::Match)),
+        )
+        .add_systems(
             Update,
             (
-                (explain_refused_attaching, explain_refused_rigs)
-                    .run_if(in_state(GameState::Match)),
+                explain_refused_attaching.run_if(in_state(GameState::Match)),
                 (
                     run_ship_drills,
                     run_rig_bits,

@@ -379,8 +379,8 @@ mod tests {
             "THRUST / TURN\nCLICK: BRAKE"
         );
         assert_eq!(use_of(GamepadButton::DPadLeft, absolute), "");
-        assert_eq!(use_of(GamepadButton::East, absolute), "");
+        assert_eq!(use_of(GamepadButton::East, absolute), "BACK");
         let relative = SteeringScheme::Relative;
-        assert_eq!(use_of(GamepadButton::East, relative), "HOLD HEADING");
+        assert_eq!(use_of(GamepadButton::East, relative), "HOLD HEADING / BACK");
     }
 }

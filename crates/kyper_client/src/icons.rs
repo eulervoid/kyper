@@ -642,6 +642,16 @@ fn item(sketch: &mut Sketch, kind: ItemKind) {
             sketch.ink = 0.6;
             sketch.line((1.0, 13.0), (13.0, 13.0));
         }
+        // Two half rings that don't meet round a core, as its model.
+        ItemKind::WarpBeacon => {
+            let center = (7.0, 7.0);
+            sketch.arc(center, 5.8, 0.1 * PI, 0.9 * PI);
+            sketch.arc(center, 5.8, 1.1 * PI, 1.9 * PI);
+            sketch.fill_circle(center, 1.6);
+            sketch.ink = 0.6;
+            sketch.line((7.0, 0.5), (7.0, 3.6));
+            sketch.line((7.0, 10.4), (7.0, 13.5));
+        }
     }
 }
 

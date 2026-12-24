@@ -1,6 +1,6 @@
 //! Consumables ships carry in their [`Hold`] and use on a button: shield charges and
 //! repair kits, which take a moment to use ([`ItemUse`]), during which the ship is
-//! exposed, and the rest, which are launched or dropped at once ([`crate::probe`],
+//! exposed, warp beacons, which take longer ([`crate::warp_beacon`]), and the rest, which are launched or dropped at once ([`crate::probe`],
 //! [`crate::rocket`], [`crate::flare`], [`crate::decoy`], [`crate::smoke`],
 //! [`crate::mine`]).
 
@@ -48,10 +48,13 @@ pub enum ItemKind {
     /// Set on the rock with crystals the turret points at: drills on its own and pushes out full
     /// canisters ([`crate::rig`]).
     MiningRig,
+    /// Gathers space round the ship for a few seconds, then takes it out of the arena on the
+    /// spot with all it carries ([`crate::warp_beacon`]). Found only.
+    WarpBeacon,
 }
 
 impl ItemKind {
-    pub const ALL: [ItemKind; 12] = [
+    pub const ALL: [ItemKind; 13] = [
         ItemKind::ShieldCharge,
         ItemKind::RepairKit,
         ItemKind::BasicProbe,
@@ -64,6 +67,7 @@ impl ItemKind {
         ItemKind::Smoke,
         ItemKind::Decoy,
         ItemKind::MiningRig,
+        ItemKind::WarpBeacon,
     ];
 
     /// Whether using this item (not a launched one: those don't take a use) would change
@@ -72,6 +76,7 @@ impl ItemKind {
         match self {
             ItemKind::ShieldCharge => shield.charge < shield.max,
             ItemKind::RepairKit => main.damage() > 0.0 || parts.mendable().next().is_some(),
+            ItemKind::WarpBeacon => true,
             ItemKind::BasicProbe
             | ItemKind::DroneProbe
             | ItemKind::Rocket
@@ -101,8 +106,31 @@ pub struct ItemConfig {
     pub shield_charge_amount: f32,
     /// Damage a repair kit takes off the ship, shared among what is damaged.
     pub repair_kit_amount: f32,
-    /// How long (ticks) using an item takes.
+    /// How long (ticks) using a shield charge or a repair kit takes.
     pub use_ticks: u32,
+    /// How long (ticks) space gathers round a ship that uses a warp beacon: time for others to
+    /// come and shoot it down.
+    pub warp_beacon_ticks: u32,
+}
+
+impl ItemConfig {
+    /// How long (ticks) using a `kind` takes. Launched and dropped items take none.
+    pub fn ticks_to_use(&self, kind: ItemKind) -> u32 {
+        match kind {
+            ItemKind::ShieldCharge | ItemKind::RepairKit => self.use_ticks,
+            ItemKind::WarpBeacon => self.warp_beacon_ticks,
+            ItemKind::BasicProbe
+            | ItemKind::DroneProbe
+            | ItemKind::Rocket
+            | ItemKind::EmpRocket
+            | ItemKind::EmpMine
+            | ItemKind::Mine
+            | ItemKind::Flare
+            | ItemKind::Smoke
+            | ItemKind::Decoy
+            | ItemKind::MiningRig => 0,
+        }
+    }
 }
 
 impl Default for ItemConfig {
@@ -111,6 +139,7 @@ impl Default for ItemConfig {
             shield_charge_amount: 50.0,
             repair_kit_amount: 40.0,
             use_ticks: 64,
+            warp_beacon_ticks: 64 * 5,
         }
     }
 }
@@ -121,8 +150,22 @@ impl Default for ItemConfig {
 pub enum ItemUse {
     #[default]
     Idle,
-    /// The item takes effect at `done_tick`; damage doesn't interrupt it.
+    /// The item takes effect at `done_tick`; damage doesn't interrupt it. A warp beacon's use
+    /// goes on until the authority takes the ship out.
     Using { kind: ItemKind, done_tick: u64 },
+}
+
+impl ItemUse {
+    /// Whether space gathers round the ship: it uses a warp beacon.
+    pub fn gathers_space(&self) -> bool {
+        matches!(
+            self,
+            ItemUse::Using {
+                kind: ItemKind::WarpBeacon,
+                ..
+            }
+        )
+    }
 }
 
 pub(crate) fn plugin(app: &mut App) {
@@ -185,11 +228,13 @@ pub(crate) fn use_items(
                 }
                 *item_use = ItemUse::Using {
                     kind,
-                    done_tick: tick.0 + config.use_ticks as u64,
+                    done_tick: tick.0 + config.ticks_to_use(kind) as u64,
                 };
             }
             ItemUse::Using { kind, done_tick } => {
-                if tick.0 >= done_tick {
+                // The ship stays exposed until `warp_beacon::leave_with_warp_beacons` has it out.
+                let leaves = kind == ItemKind::WarpBeacon && hold.count(kind) > 0;
+                if tick.0 >= done_tick && !leaves {
                     *item_use = ItemUse::Idle;
                     if hold.remove_item(kind) {
                         match kind {
@@ -200,6 +245,8 @@ pub(crate) fn use_items(
                             ItemKind::RepairKit => {
                                 mend_parts(config.repair_kit_amount, &mut health, &mut parts);
                             }
+                            // `leaves` keeps it out.
+                            ItemKind::WarpBeacon => {}
                             // Never used: `helps` keeps them out.
                             ItemKind::BasicProbe
                             | ItemKind::DroneProbe

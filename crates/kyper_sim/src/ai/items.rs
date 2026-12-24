@@ -10,7 +10,7 @@ use bevy::prelude::*;
 use super::goals::rigs::ticks_to_first_visit;
 use super::goals::tops_up;
 use super::hiding::{HidingPlaces, Suspicion};
-use super::{AiConfig, AiGoal, AiPilot, OwnRig};
+use super::{AiConfig, AiGoal, AiPilot, FleeReason, OwnRig};
 use crate::concealment::{Optics, Surroundings};
 use crate::decoy::{Decoy, DecoyConfig};
 use crate::drill::DrillConfig;
@@ -115,7 +115,7 @@ impl ItemWorld<'_, '_> {
     }
 }
 
-/// A press of the item button: one launched along `aim`, or dropped where the ship is.
+/// A press of the item button: one launched along `aim`, or dropped or used where the ship is.
 struct Launch {
     kind: ItemKind,
     aim: Option<Vec2>,
@@ -158,6 +158,7 @@ struct Carrier<'a> {
     forward: Vec2,
     turret: &'a Turret,
     hold: &'a Hold,
+    item_use: &'a ItemUse,
     shield: &'a Shield,
     health: &'a Health,
     parts: &'a PartConditions,
@@ -204,6 +205,7 @@ pub(crate) fn use_items(
             forward: *rotation * Vec2::Y,
             turret,
             hold,
+            item_use,
             shield,
             health,
             parts,
@@ -313,8 +315,13 @@ impl Carrier<'_> {
                 .stop_escaping(world, enemy)
                 .or_else(|| self.rocket(world, ItemKind::Rocket, enemy)),
             AiGoal::Flee {
-                threat, hide_at, ..
-            } => self.get_away(world, threat, hide_at),
+                threat,
+                reason,
+                hide_at,
+                ..
+            } => self
+                .warp_out(threat, reason)
+                .or_else(|| self.get_away(world, threat, hide_at)),
             AiGoal::Search { point, .. } => self
                 .probe_for_lost_enemy(world, point)
                 .or_else(|| self.flare(world, point)),
@@ -417,6 +424,17 @@ impl Carrier<'_> {
             && distance <= config.rocket_range
             && world.clear_distance(self.here, aim, distance, Some(target)) >= distance)
             .then(|| Launch::along(kind, aim))
+    }
+
+    /// A warp beacon, against a `threat` in sight that would win the fight. It takes a few
+    /// seconds, so not only once the shield is gone; meanwhile the pilot goes on fleeing.
+    fn warp_out(&self, threat: Entity, reason: FleeReason) -> Option<Launch> {
+        let in_trouble = match reason {
+            FleeReason::Outmatched => self.sight.visible.contains(&threat),
+            FleeReason::Stalemate => false,
+        };
+        (in_trouble && *self.item_use == ItemUse::Idle && self.has(ItemKind::WarpBeacon))
+            .then(|| Launch::dropped(ItemKind::WarpBeacon))
     }
 
     /// Fleeing from `threat`: stop it with a rocket if it gives chase, mine its way, vanish in

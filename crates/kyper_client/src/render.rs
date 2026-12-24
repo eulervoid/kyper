@@ -31,6 +31,9 @@ use kyper_sim::{
 pub const CRYSTAL_COLOR: Color = crate::ui::colors::COMMON;
 pub const MINING_RIG_COLOR: Color = CRYSTAL_COLOR;
 
+/// The violet blue of torn space (`crate::warp`).
+pub const WARP_BEACON_COLOR: Color = Color::srgb(0.5, 0.52, 1.0);
+
 /// The colour a kind of crystal glows in, in rocks, pickups and canisters: its class's.
 pub fn crystal_color(kind: CrystalKind) -> Color {
     crate::ui::colors::rarity(Thing::Crystal(kind).rarity())
@@ -1032,6 +1035,7 @@ fn item_model(kind: ItemKind) -> (Model, f32) {
         ItemKind::Smoke => (Model::Smoke, 0.5),
         ItemKind::Decoy => (Model::Decoy, 0.7),
         ItemKind::MiningRig => (Model::RigBase, 2.4),
+        ItemKind::WarpBeacon => (Model::WarpBeacon, 0.58),
     }
 }
 

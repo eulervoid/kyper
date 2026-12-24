@@ -84,7 +84,7 @@ impl Default for SalvageConfig {
             // salvages a wreck or two per raid finds one every two or three raids; a large
             // core, strong jets or a double engine one hatch in a hundred, a vectored engine, vectored jets
             // or a fusion core one in 200. Probes, flares and decoys are mostly in
-            // satellites. One hatch in 18 holds a relic or a data core: one every three or
+            // satellites. One hatch in 280 holds a warp beacon. One hatch in 18 holds a relic or a data core: one every three or
             // four such raids.
             wreck_loot: LootTable {
                 shield_charge: 0.21,
@@ -98,6 +98,7 @@ impl Default for SalvageConfig {
                 flare: 0.03,
                 smoke: 0.03,
                 decoy: 0.01,
+                warp_beacon: 0.005,
                 crystals: 0.16,
                 mining_laser: 0.20,
                 charge_cannon: 0.14,
@@ -130,6 +131,7 @@ impl Default for SalvageConfig {
                 flare: 0.14,
                 smoke: 0.06,
                 decoy: 0.08,
+                warp_beacon: 0.0,
                 crystals: 0.0,
                 mining_laser: 0.0,
                 charge_cannon: 0.0,
@@ -188,6 +190,7 @@ pub struct LootTable {
     pub flare: f32,
     pub smoke: f32,
     pub decoy: f32,
+    pub warp_beacon: f32,
     pub repair_kit: f32,
     pub crystals: f32,
     pub mining_laser: f32,
@@ -236,6 +239,7 @@ impl LootTable {
             (self.flare, Loot::Item(ItemKind::Flare)),
             (self.smoke, Loot::Item(ItemKind::Smoke)),
             (self.decoy, Loot::Item(ItemKind::Decoy)),
+            (self.warp_beacon, Loot::Item(ItemKind::WarpBeacon)),
             (self.repair_kit, Loot::Item(ItemKind::RepairKit)),
             (
                 self.crystals,

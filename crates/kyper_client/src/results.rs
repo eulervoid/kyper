@@ -673,7 +673,7 @@ fn fate_lines(fate: &ShipFate) -> (&'static str, String, Color) {
     match fate {
         ShipFate::Extracted => (
             "EXTRACTED",
-            "LEFT ON A TRANSPORT WITH THE HAUL".into(),
+            "LEFT THE ARENA WITH THE HAUL".into(),
             colors::SUCCESS,
         ),
         ShipFate::Destroyed { by } => (

@@ -43,6 +43,7 @@ pub fn price(thing: Thing) -> u64 {
         Thing::Item(ItemKind::Smoke) => 50,
         Thing::Item(ItemKind::Decoy) => 60,
         Thing::Item(ItemKind::MiningRig) => 300,
+        Thing::Item(ItemKind::WarpBeacon) => 1200,
         Thing::Weapon(WeaponKind::MiningLaser) => 150,
         Thing::Weapon(WeaponKind::Cannon) => 100,
         Thing::Weapon(WeaponKind::GrenadeLauncher) => 225,
@@ -69,10 +70,11 @@ fn valuable_price(kind: Valuable) -> u64 {
     }
 }
 
-/// Whether the trader has it: whole parts only, and no valuables, which have to be found.
+/// Whether the trader has it: whole parts only, and no valuables or warp beacons, which
+/// have to be found.
 pub fn is_for_sale(thing: Thing) -> bool {
     match thing {
-        Thing::DamagedPart(_) | Thing::Valuable(_) => false,
+        Thing::DamagedPart(_) | Thing::Valuable(_) | Thing::Item(ItemKind::WarpBeacon) => false,
         Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_) | Thing::Crystal(_) => true,
     }
 }
@@ -1009,6 +1011,15 @@ mod tests {
             assert_eq!(profile.sell(thing, 1), 1);
             assert_eq!(profile.stash.credits(), 100_000 + sell_price(thing));
         }
+    }
+
+    #[test]
+    fn a_warp_beacon_is_never_bought() {
+        let beacon = Thing::Item(ItemKind::WarpBeacon);
+        let mut profile = Profile::default();
+        profile.stash.credits = 100_000;
+        assert!(!profile.stash.buy(beacon));
+        assert_eq!(profile.stash.credits(), 100_000);
     }
 
     /// What they banked for while they were sold as they came out.

@@ -143,6 +143,7 @@ struct Noise {
     seeker: Option<&'static Seeker>,
     sentry: Option<&'static Sentry>,
     clamp: Option<&'static Clamp>,
+    item_use: Option<&'static ItemUse>,
     rig: Option<&'static MiningRig>,
     scout: Option<&'static GuardScout>,
     explosion: Has<Explosion>,
@@ -188,6 +189,10 @@ impl NoiseItem<'_, '_> {
             .scout
             .and_then(GuardScout::signalling)
             .map(|_| NoiseKind::GuardSignal.hearing_range());
+        let gathering_space = self
+            .item_use
+            .is_some_and(ItemUse::gathers_space)
+            .then_some(NoiseKind::GatheringSpace.hearing_range());
         let explosion = self
             .explosion
             .then_some(NoiseKind::Explosion.hearing_range());
@@ -200,6 +205,7 @@ impl NoiseItem<'_, '_> {
             sentry_shots,
             drilling,
             signal,
+            gathering_space,
             explosion,
             breakup,
         ]
@@ -436,6 +442,24 @@ fn rebroadcast_inputs_to_viewers(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ship_that_gathers_space_is_heard_from_afar() {
+        let mut world = World::new();
+        let ship = world.spawn((Position(Vec2::ZERO), ItemUse::default())).id();
+        let mut noises = world.query::<Noise>();
+        let mut hearing_range = |world: &mut World, item_use| {
+            world.entity_mut(ship).insert(item_use);
+            noises.get(world, ship).unwrap().hearing_range()
+        };
+        let using = |kind| ItemUse::Using { kind, done_tick: 1 };
+        assert_eq!(hearing_range(&mut world, ItemUse::Idle), None);
+        assert_eq!(hearing_range(&mut world, using(ItemKind::RepairKit)), None);
+        assert_eq!(
+            hearing_range(&mut world, using(ItemKind::WarpBeacon)),
+            Some(NoiseKind::GatheringSpace.hearing_range())
+        );
+    }
 
     #[test]
     fn glimpsed_ships_are_sent_and_deeper_ones_not() {

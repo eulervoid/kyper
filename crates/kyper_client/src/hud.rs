@@ -46,7 +46,7 @@ use crate::prompt::{PromptText, prompt};
 use crate::render::{
     CHARGE_CANNON_COLOR, DECOY_COLOR, DROPPED_MINE_COLOR, EMP_COLOR, FLARE_COLOR,
     GRENADE_LAUNCHER_COLOR, MINING_LASER_COLOR, MINING_RIG_COLOR, PROBE_COLOR, REPAIR_KIT_COLOR,
-    ROCKET_COLOR, SHIELD_CHARGE_COLOR, SMOKE_COLOR, crystal_color, evac_color,
+    ROCKET_COLOR, SHIELD_CHARGE_COLOR, SMOKE_COLOR, WARP_BEACON_COLOR, crystal_color, evac_color,
 };
 use crate::roster::InputDevice;
 use crate::shield::ShieldImpact;
@@ -267,6 +267,7 @@ pub(crate) fn item_name(kind: ItemKind) -> &'static str {
         ItemKind::Smoke => "SMK",
         ItemKind::Decoy => "DCY",
         ItemKind::MiningRig => "RIG",
+        ItemKind::WarpBeacon => "WRP",
     }
 }
 
@@ -282,6 +283,7 @@ pub(crate) fn item_color(kind: ItemKind) -> Color {
         ItemKind::Smoke => SMOKE_COLOR,
         ItemKind::Decoy => DECOY_COLOR,
         ItemKind::MiningRig => MINING_RIG_COLOR,
+        ItemKind::WarpBeacon => WARP_BEACON_COLOR,
     }
 }
 
@@ -1120,7 +1122,8 @@ fn update_items(
             ItemUse::Idle => 0.0,
             ItemUse::Using { kind, done_tick } => {
                 color.set_if_neq(BackgroundColor(item_color(kind)));
-                let left = done_tick.saturating_sub(tick.0) as f32 / config.use_ticks.max(1) as f32;
+                let left = done_tick.saturating_sub(tick.0) as f32
+                    / config.ticks_to_use(kind).max(1) as f32;
                 (1.0 - left).clamp(0.0, 1.0)
             }
         };

@@ -65,7 +65,8 @@
 //! something beside the ship (e.g. `KYPER_DROP`'s canister, at `-1,0.2`).
 //! `KYPER_ITEMS=probe,probe,rocket` fills a quickstart's local holds with those items
 //! (`shield_charge`, `repair_kit`, `probe`, `drone_probe`, `rocket`, `mine`, `emp_rocket`,
-//! `emp_mine`, `flare`, `smoke`, `decoy`, `mining_rig`), and `KYPER_WEAPON=cannon` fits that
+//! `emp_mine`, `flare`, `smoke`, `decoy`, `mining_rig`, `warp_beacon`), the first of them ready to use
+//! (`KYPER_HOLD=item@1-1.05`), and `KYPER_WEAPON=cannon` fits that
 //! weapon (`mining_laser`, `cannon`, `charge_cannon`, `grenade_launcher`).
 //!
 //! `KYPER_LOOT=relic|rare|exotic|legendary` puts a relic or a data core of that class into every
@@ -203,6 +204,7 @@ use crate::camera::{CompositeCamera, FollowCamera, PlayerView};
 use crate::device_takeover::DeviceTakeover;
 use crate::hud::{HudNotice, HudPrompts};
 use crate::input::{ControlledShip, HeldInput, HeldPress, PlayerController};
+use crate::item_menu::ReadyItem;
 use crate::livery;
 use crate::match_menu::MENU_BUTTON;
 use crate::prompt::prompt;
@@ -349,6 +351,7 @@ pub fn plugin(app: &mut App) {
         Update,
         (
             fill_hatches.run_if(|| std::env::var_os("KYPER_LOOT").is_some()),
+            ready_first_item.run_if(|| std::env::var_os("KYPER_ITEMS").is_some()),
             set_rig_once.run_if(|| std::env::var_os("KYPER_RIG").is_some()),
             drop_guard_probe_once.run_if(|| std::env::var_os("KYPER_GUARD_PROBE_AT").is_some()),
             line_up_breakups.run_if(|| std::env::var_os("KYPER_BREAKUPS").is_some()),
@@ -993,6 +996,7 @@ fn item_named(name: &str) -> Option<ItemKind> {
         "smoke" => Some(ItemKind::Smoke),
         "decoy" => Some(ItemKind::Decoy),
         "mining_rig" => Some(ItemKind::MiningRig),
+        "warp_beacon" => Some(ItemKind::WarpBeacon),
         _ => None,
     }
 }
@@ -1187,6 +1191,13 @@ fn log_big_rocks(
             shape.area(),
             deposit.richness
         );
+    }
+}
+
+/// The first of `KYPER_ITEMS` is the one the item button uses.
+fn ready_first_item(mut ready_items: Query<&mut ReadyItem, Added<ReadyItem>>) {
+    for mut ready in &mut ready_items {
+        ready.0 = items_from_env().first().copied();
     }
 }
 
@@ -1794,6 +1805,7 @@ fn drop_items(
         (Pickup::Item(ItemKind::Flare), Vec2::new(-0.75, 10.5)),
         (Pickup::Item(ItemKind::Smoke), Vec2::new(0.75, 10.5)),
         (Pickup::Item(ItemKind::Decoy), Vec2::new(2.25, 10.5)),
+        (Pickup::Item(ItemKind::WarpBeacon), Vec2::new(0.0, 12.0)),
     ];
     // A row of one module of each kind.
     let modules = Module::ALL.into_iter().enumerate().map(|(index, module)| {

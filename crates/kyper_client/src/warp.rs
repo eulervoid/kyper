@@ -1,8 +1,9 @@
 //! The warp, the one way in and out of the arena: a transport coming to its beacon or leaving
-//! over the edge, and a Guard squad coming in. Presentation only.
+//! over the edge, a ship leaving with a warp beacon, and a Guard squad coming in. Presentation
+//! only.
 //!
 //! A ragged rift opens where the hull comes through ([`OpeningRift`], which follows the
-//! transport's state), the hull goes through it, and it closes again ([`PassedRift`], shown once
+//! state of the transport or ship), the hull goes through it, and it closes again ([`PassedRift`], shown once
 //! per warp). It mostly bends what is behind it; its light comes second. A transport leaving
 //! has a jet of glowing particles shoot out of the rift behind it. All rifts are one material
 //! ([`WarpMaterial`]) with a different size and light. The lane's marks are
@@ -32,7 +33,7 @@ use crate::{
 const WARP_Z: f32 = 0.35;
 /// How long (s) after the hull went through a rift is gone, by `warp_material.wesl`.
 const CLOSING_SECS: f32 = 2.4;
-/// A rift that opened for a call that was blocked closes the way it opened, this much faster.
+/// A rift that nothing goes through after all closes the way it opened, this much faster.
 const BLOCKED_CLOSING_SPEED: f32 = 4.0;
 /// How long (s) a hull takes to go through a rift.
 const PASSAGE_SECS: f32 = 0.45;
@@ -48,7 +49,10 @@ const GUARD_HULL: Vec2 = Vec2::new(0.9, 1.5);
 const GUARD_RIFT: Vec2 = Vec2::new(2.0, 1.7);
 const GUARD_REACH: f32 = 7.0;
 const GUARD_OPENING_SECS: f32 = 0.15;
-/// A transport's warp is violet blue, apart from the Guards' icy white.
+/// A ship's rift opens around it: half its size (m), and how far it bends space.
+const SHIP_RIFT: Vec2 = Vec2::new(2.6, 3.6);
+const SHIP_REACH: f32 = 10.0;
+/// A transport's warp, and a warp beacon's, is violet blue, apart from the Guards' icy white.
 const TRANSPORT_LIGHT: LinearRgba = LinearRgba::rgb(0.38, 0.5, 1.7);
 
 /// How long (s) before a transport goes through its rift starts to open.
@@ -62,6 +66,7 @@ const FLASH_REACH: f32 = 1.4;
 const DUST_SPACING: f32 = 14.0;
 /// The radius (m) of the blasts that throw it.
 const TRANSPORT_DUST_BLAST: f32 = 3.4;
+const SHIP_DUST_BLAST: f32 = 1.8;
 const GUARD_DUST_BLAST: f32 = 1.2;
 
 /// The jet starts this long (s) after the hull went in, as its stern is gone.
@@ -107,10 +112,11 @@ pub fn plugin(app: &mut App) {
 }
 
 /// A rift starts to open for a transport that goes through `secs_left` from now, at most
-/// [`OPENING_SECS`]. Once per warp.
+/// [`OPENING_SECS`], or for a ship that started its warp beacon. Once per warp.
 #[derive(Message, Debug, Clone, Copy)]
 pub struct RiftOpens {
-    pub at: Vec2,
+    /// The rift that opens: gone once something went through, or once it closed again.
+    pub rift: Entity,
     pub secs_left: f32,
 }
 
@@ -126,13 +132,14 @@ pub struct RiftPassed {
 pub enum WarpTraveller {
     ArrivingTransport,
     LeavingTransport,
+    LeavingShip,
     Guard,
 }
 
 impl WarpTraveller {
     fn light(self) -> LinearRgba {
         match self {
-            Self::ArrivingTransport | Self::LeavingTransport => TRANSPORT_LIGHT,
+            Self::ArrivingTransport | Self::LeavingTransport | Self::LeavingShip => TRANSPORT_LIGHT,
             Self::Guard => GUARD_LIGHT.to_linear(),
         }
     }
@@ -141,15 +148,8 @@ impl WarpTraveller {
     fn reach(self) -> f32 {
         match self {
             Self::ArrivingTransport | Self::LeavingTransport => TRANSPORT_REACH,
+            Self::LeavingShip => SHIP_REACH,
             Self::Guard => GUARD_REACH,
-        }
-    }
-
-    /// How long (s) before the hull the rift starts to open.
-    fn opening_secs(self) -> f32 {
-        match self {
-            Self::ArrivingTransport | Self::LeavingTransport => OPENING_SECS,
-            Self::Guard => GUARD_OPENING_SECS,
         }
     }
 
@@ -159,6 +159,7 @@ impl WarpTraveller {
         match self {
             Self::ArrivingTransport => 0.45,
             Self::LeavingTransport => 1.5,
+            Self::LeavingShip => 0.7,
             Self::Guard => 0.35,
         }
     }
@@ -178,6 +179,8 @@ struct Rift {
     ahead: f32,
     /// How far (m) behind `at` the hull's wake starts, if it leaves one.
     wake: Option<f32>,
+    /// How long (s) before the hull it starts to open.
+    opening_secs: f32,
     /// Makes it ragged in its own way, the same for all players.
     seed: u32,
 }
@@ -201,6 +204,7 @@ impl Rift {
                     .distance_to_exit(beacon, -direction)
                     .max(config.half_size.y * 2.0),
             ),
+            opening_secs: OPENING_SECS,
             seed: place_seed(beacon),
         }
     }
@@ -214,6 +218,21 @@ impl Rift {
             half_size: config.half_size * TRANSPORT_RIFT,
             ahead: config.half_size.y,
             wake: None,
+            opening_secs: OPENING_SECS,
+            seed,
+        }
+    }
+
+    /// Where a ship leaves with a warp beacon: right where it is.
+    fn ship_departure(at: Vec2, direction: Dir2, opening_secs: f32, seed: u32) -> Self {
+        Self {
+            traveller: WarpTraveller::LeavingShip,
+            at,
+            direction,
+            half_size: SHIP_RIFT,
+            ahead: 0.0,
+            wake: None,
+            opening_secs,
             seed,
         }
     }
@@ -226,6 +245,7 @@ impl Rift {
             half_size: GUARD_HULL * GUARD_RIFT,
             ahead: 0.0,
             wake: None,
+            opening_secs: GUARD_OPENING_SECS,
             seed: place_seed(at),
         }
     }
@@ -272,7 +292,7 @@ impl Rift {
             rift_at: self.ahead,
             wake_from: self.wake.map_or(self.ahead, |wake| -wake),
             reach: self.traveller.reach(),
-            opening_secs: self.traveller.opening_secs(),
+            opening_secs: self.opening_secs,
             hole_secs: self.traveller.hole_secs(),
             seconds,
             seed: (self.seed % 251) as f32,
@@ -287,12 +307,14 @@ fn place_seed(place: Vec2) -> u32 {
     mixed ^ (mixed >> 13)
 }
 
-/// A rift opening for this transport.
+/// A rift opening for this transport or ship.
 #[derive(Component)]
 #[require(DespawnOnExit<GameState> = DespawnOnExit(GameState::Match))]
 struct OpeningRift {
-    transport: Entity,
+    traveller: Entity,
     rift: Rift,
+    /// How long (s) before the hull it is.
+    secs_left: f32,
 }
 
 /// A rift a hull goes or went through.
@@ -304,7 +326,7 @@ struct PassedRift {
     age: f32,
 }
 
-/// A rift closing again as the call it opened for was blocked.
+/// A rift closing again as the call it opened for was blocked, or its ship was destroyed.
 #[derive(Component)]
 #[require(DespawnOnExit<GameState> = DespawnOnExit(GameState::Match))]
 struct BlockedRift {
@@ -364,7 +386,9 @@ impl WarpEffects<'_, '_> {
             traveller,
         });
         let age = match traveller {
-            WarpTraveller::ArrivingTransport | WarpTraveller::LeavingTransport => 0.0,
+            WarpTraveller::ArrivingTransport
+            | WarpTraveller::LeavingTransport
+            | WarpTraveller::LeavingShip => 0.0,
             // Its rift only opens now, as nobody knew of it before.
             WarpTraveller::Guard => -GUARD_OPENING_SECS,
         };
@@ -383,6 +407,7 @@ impl WarpEffects<'_, '_> {
                 passed.insert(JetDue(timer));
                 None
             }
+            WarpTraveller::LeavingShip => Some(SHIP_DUST_BLAST),
             WarpTraveller::Guard => Some(GUARD_DUST_BLAST),
         };
         self.commands.spawn((
@@ -423,6 +448,8 @@ impl WarpEffects<'_, '_> {
                 self.models
                     .insert_visuals(Model::Transport, &mut hull, None);
             }
+            // Gone as the rift opens wide: the sim no longer has it there.
+            WarpTraveller::LeavingShip => {}
             // Under way at once, like any ship.
             WarpTraveller::Guard => {}
         }
@@ -495,21 +522,36 @@ fn show_warp_outs(
     warps: Query<(Entity, &WarpOut, &Position), Without<Shown>>,
     opening: Query<&OpeningRift>,
     config: Res<TransportConfig>,
+    item_config: Res<ItemConfig>,
     mut effects: WarpEffects,
 ) {
     for (entity, warp, position) in &warps {
         effects.commands.entity(entity).insert(Shown);
         // It stays the rift that opened for it.
+        let leaving = match warp.traveller {
+            WarpOutTraveller::Transport => WarpTraveller::LeavingTransport,
+            WarpOutTraveller::Ship => WarpTraveller::LeavingShip,
+        };
         let seed = opening
             .iter()
             .map(|opening| opening.rift)
-            .filter(|rift| rift.at.distance(position.0) < TRANSPORT_REACH)
+            .filter(|rift| {
+                rift.traveller == leaving && rift.at.distance(position.0) < leaving.reach()
+            })
             .min_by(|a, b| {
                 let distance = |rift: &Rift| rift.at.distance_squared(position.0);
                 distance(a).total_cmp(&distance(b))
             })
             .map_or_else(|| place_seed(position.0), |rift| rift.seed);
-        let rift = Rift::departure(position.0, warp.direction, &config, seed);
+        let rift = match warp.traveller {
+            WarpOutTraveller::Transport => {
+                Rift::departure(position.0, warp.direction, &config, seed)
+            }
+            WarpOutTraveller::Ship => {
+                let opening_secs = warp_beacon_secs(&item_config);
+                Rift::ship_departure(position.0, warp.direction, opening_secs, seed)
+            }
+        };
         effects.pass_through(rift);
     }
 }
@@ -570,10 +612,44 @@ fn next_rift(
     (secs_left < OPENING_SECS).then_some((rift, secs_left))
 }
 
+fn warp_beacon_secs(config: &ItemConfig) -> f32 {
+    config.ticks_to_use(ItemKind::WarpBeacon) as f32 / TICK_HZ as f32
+}
+
+/// The rift around a ship that uses a warp beacon, and how many seconds are left. Then it waits for
+/// the authority to take the ship out.
+fn rift_around_ship(
+    item_use: &ItemUse,
+    position: Vec2,
+    nose: Vec2,
+    tick: SimTick,
+    config: &ItemConfig,
+) -> Option<(Rift, f32)> {
+    let ItemUse::Using {
+        kind: ItemKind::WarpBeacon,
+        done_tick,
+    } = *item_use
+    else {
+        return None;
+    };
+    let direction = Dir2::new(nose).ok()?;
+    // The ship moves on, so the seed is when it leaves, not where.
+    let rift = Rift::ship_departure(
+        position,
+        direction,
+        warp_beacon_secs(config),
+        done_tick as u32,
+    );
+    let secs_left = done_tick.saturating_sub(tick.0) as f32 / TICK_HZ as f32;
+    Some((rift, secs_left))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn open_rifts(
     time: Res<Time>,
     tick: Res<SimTick>,
     config: Res<TransportConfig>,
+    item_config: Res<ItemConfig>,
     arena: Res<ArenaConfig>,
     transports: Query<(
         Entity,
@@ -582,6 +658,10 @@ fn open_rifts(
         &LinearVelocity,
         Option<&HullArrival>,
     )>,
+    ships: Query<
+        (Entity, &ItemUse, &Transform, Option<&ShipInactive>),
+        (With<Ship>, Without<OpeningRift>),
+    >,
     mut opening_rifts: Query<(
         Entity,
         &mut OpeningRift,
@@ -593,63 +673,88 @@ fn open_rifts(
     mut opens: MessageWriter<RiftOpens>,
     mut commands: Commands,
 ) {
-    let seconds = time.elapsed_secs_wrapped();
+    let of_transports =
+        transports
+            .iter()
+            .filter_map(|(entity, transport, position, velocity, _)| {
+                let (rift, secs_left) =
+                    next_rift(transport, position.0, velocity.0, *tick, &config, &arena)?;
+                Some((entity, rift, secs_left))
+            });
+    // Where the ship is drawn, so the rift stays around its hull.
+    let of_ships = ships
+        .iter()
+        .filter(|(.., inactive)| inactive.is_none())
+        .filter_map(|(entity, item_use, transform, _)| {
+            let position = transform.translation.truncate();
+            let nose = transform.local_y().truncate();
+            let (rift, secs_left) =
+                rift_around_ship(item_use, position, nose, *tick, &item_config)?;
+            Some((entity, rift, secs_left))
+        });
+    let next_rifts: Vec<_> = of_transports.chain(of_ships).collect();
+
     for (entity, opening, _, _) in &opening_rifts {
-        let Ok((_, transport, position, velocity, arrival)) = transports.get(opening.transport)
-        else {
-            commands.entity(entity).despawn();
+        if next_rifts
+            .iter()
+            .any(|(traveller, ..)| *traveller == opening.traveller)
+        {
             continue;
-        };
-        if let TransportState::Aborted { .. } = transport.state {
+        }
+        let (is_off, is_awaited) =
+            if let Ok((_, transport, .., arrival)) = transports.get(opening.traveller) {
+                (
+                    matches!(transport.state, TransportState::Aborted { .. }),
+                    // Predicted to be there, but not confirmed yet: the rift waits for it.
+                    transport.state.is_materialised() && matches!(arrival, Some(HullArrival::Due)),
+                )
+            } else if let Ok((.., inactive)) = ships.get(opening.traveller) {
+                let has_left = matches!(inactive, Some(ShipInactive::Extracted { .. }));
+                (!has_left, false)
+            } else {
+                (false, false)
+            };
+        if is_off {
             commands
                 .entity(entity)
                 .remove::<OpeningRift>()
                 .insert(BlockedRift {
                     rift: opening.rift,
-                    secs_left: 0.0,
+                    secs_left: opening.secs_left,
                 });
-            continue;
-        }
-        // Predicted to be there, but not confirmed yet: the rift waits for it.
-        let is_awaited =
-            transport.state.is_materialised() && matches!(arrival, Some(HullArrival::Due));
-        let still_opens =
-            next_rift(transport, position.0, velocity.0, *tick, &config, &arena).is_some();
-        if !still_opens && !is_awaited {
+        } else if !is_awaited {
             commands.entity(entity).despawn();
         }
     }
-    for (entity, transport, position, velocity, _) in &transports {
-        let Some((rift, secs_left)) =
-            next_rift(transport, position.0, velocity.0, *tick, &config, &arena)
-        else {
-            continue;
-        };
-        let params = rift.params(-secs_left, seconds);
+
+    for (traveller, rift, secs_left) in next_rifts {
+        let params = rift.params(-secs_left, time.elapsed_secs_wrapped());
         let shown = opening_rifts
             .iter_mut()
-            .find(|(_, opening, _, _)| opening.transport == entity);
+            .find(|(_, opening, _, _)| opening.traveller == traveller);
         if let Some((_, mut opening, mut transform, material)) = shown {
             opening.rift = rift;
+            opening.secs_left = secs_left;
             *transform = rift.transform();
             if let Some(mut material) = materials.get_mut(&material.0) {
                 material.params = params;
             }
         } else {
-            opens.write(RiftOpens {
-                at: rift.at,
-                secs_left,
-            });
-            commands.spawn((
+            let opening = commands.spawn((
                 Name::new("Opening rift"),
                 OpeningRift {
-                    transport: entity,
+                    traveller,
                     rift,
+                    secs_left,
                 },
                 Mesh3d(meshes.add(rift.panel())),
                 MeshMaterial3d(materials.add(WarpMaterial { params })),
                 rift.transform(),
             ));
+            opens.write(RiftOpens {
+                rift: opening.id(),
+                secs_left,
+            });
         }
     }
 }
@@ -679,7 +784,7 @@ fn close_blocked_rifts(
 ) {
     for (entity, mut blocked, material) in &mut rifts {
         blocked.secs_left += time.delta_secs() * BLOCKED_CLOSING_SPEED;
-        if blocked.secs_left >= OPENING_SECS {
+        if blocked.secs_left >= blocked.rift.opening_secs {
             commands.entity(entity).despawn();
             continue;
         }
@@ -701,7 +806,9 @@ impl PassingHull {
                 (1.0 - progress).powi(3),
                 self.rift.middle() - self.rift.direction * self.rift.half_size.y * 0.5,
             ),
-            WarpTraveller::LeavingTransport => (progress.powi(2), self.rift.middle()),
+            WarpTraveller::LeavingTransport | WarpTraveller::LeavingShip => {
+                (progress.powi(2), self.rift.middle())
+            }
         };
         let scale = Vec2::ONE.lerp(DEEP_SCALE, deep);
         self.rift
@@ -905,6 +1012,29 @@ mod tests {
         assert_eq!(opens(leaving, edge + 0.5), Some((0.0, edge + 0.5)));
         let waiting = TransportState::Waiting { departs_tick: 100 };
         assert!(opens(waiting, edge - 5.0).is_none());
+    }
+
+    #[test]
+    fn a_rift_opens_around_a_ship_only_for_a_warp_beacon() {
+        let config = ItemConfig::default();
+        let ticks = u64::from(config.warp_beacon_ticks);
+        let secs_left = |kind, tick| {
+            let item_use = ItemUse::Using {
+                kind,
+                done_tick: ticks,
+            };
+            rift_around_ship(&item_use, Vec2::ZERO, Vec2::X, SimTick(tick), &config)
+                .map(|(_, secs_left)| secs_left)
+        };
+        let all = warp_beacon_secs(&config);
+        assert_eq!(secs_left(ItemKind::WarpBeacon, 0), Some(all));
+        assert_eq!(secs_left(ItemKind::WarpBeacon, ticks / 2), Some(all / 2.0));
+        assert_eq!(
+            secs_left(ItemKind::WarpBeacon, ticks + 9),
+            Some(0.0),
+            "until the server takes the ship out"
+        );
+        assert_eq!(secs_left(ItemKind::RepairKit, 0), None);
     }
 
     /// An arriving hull ends up as the transport it stands in for, and a leaving one starts

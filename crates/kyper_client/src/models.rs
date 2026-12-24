@@ -92,6 +92,7 @@ pub enum Model {
     Smoke,
     Relic,
     DataCore,
+    WarpBeacon,
     /// In flight too.
     Rocket,
 }
@@ -120,7 +121,7 @@ pub const DOCKING_UPPER_ARM_LENGTH: f32 = 2.0;
 pub const DOCKING_FOREARM_LENGTH: f32 = 1.9;
 
 impl Model {
-    const ALL: [Model; 36] = [
+    const ALL: [Model; 37] = [
         Model::MiningLaserTurret,
         Model::CannonTurret,
         Model::ChargeCannonTurret,
@@ -156,6 +157,7 @@ impl Model {
         Model::Smoke,
         Model::Relic,
         Model::DataCore,
+        Model::WarpBeacon,
         Model::Rocket,
     ];
 
@@ -196,6 +198,7 @@ impl Model {
             Model::Smoke => "item_smoke.glb",
             Model::Relic => "item_relic.glb",
             Model::DataCore => "item_data_core.glb",
+            Model::WarpBeacon => "item_warp_beacon.glb",
             Model::Rocket => "item_rocket.glb",
         }
     }
@@ -237,6 +240,7 @@ impl Model {
             | Model::Smoke
             | Model::Relic
             | Model::DataCore
+            | Model::WarpBeacon
             | Model::Rocket => SightFog::Fogged,
         }
     }
@@ -312,6 +316,7 @@ impl Model {
                 | Model::Smoke
                 | Model::Relic
                 | Model::DataCore
+                | Model::WarpBeacon
                 | Model::Rocket,
                 Lamp::NavRed | Lamp::NavGreen,
             ) => flash(1.0, 0.2, 0.0, 5.0),
@@ -1414,6 +1419,7 @@ mod tests {
                     | Model::Smoke
                     | Model::Relic
                     | Model::DataCore
+                    | Model::WarpBeacon
                     | Model::Rocket
             );
             assert_eq!(load(model).team_paint.is_some(), painted, "{model:?}");

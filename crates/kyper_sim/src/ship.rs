@@ -155,7 +155,7 @@ pub enum ShipInactive {
     /// with [`ShipInactive::Extracted`] once it leaves, or [`ShipInactive::Destroyed`] if
     /// it is shot down first.
     Aboard,
-    /// Ended the run by leaving on a transport, banking `banked`.
+    /// Ended the run by leaving on a transport or with a warp beacon, banking `banked`.
     Extracted {
         banked: Crystals,
         respawn_tick: Option<u64>,

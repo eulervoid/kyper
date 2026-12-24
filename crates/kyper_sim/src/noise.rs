@@ -1,7 +1,7 @@
 //! Noise (PLAN §7.5): loud actions leave a short-lived [`Noise`] where they happen, which
 //! AI ships and hunting hazards hear and investigate. Shots, thrust above the exposure
 //! threshold, working tractor beams and mining lasers, drills and mining rigs biting into
-//! rock, explosions and breaking shields make noise, as far as players hear the same
+//! rock, warp beacons, explosions and breaking shields make noise, as far as players hear the same
 //! sounds ([`NoiseKind::hearing_range`]).
 //!
 //! Hearing ignores rocks, like the players' ears, but a listener only reacts to a noise
@@ -18,6 +18,7 @@ use crate::drill::DrillConfig;
 use crate::explosion::Explosion;
 use crate::health::ShieldBroken;
 use crate::input::ShipInput;
+use crate::item::ItemUse;
 use crate::light::{LightConfig, Sight};
 use crate::match_loop::MatchState;
 use crate::rig::{MiningRig, RigState};
@@ -46,6 +47,8 @@ pub enum NoiseKind {
     ShipBreakdown,
     /// A Guard scout signalling a ship it sees (PLAN §9.4).
     GuardSignal,
+    /// Space gathering for a warp: round a ship that uses a warp beacon.
+    GatheringSpace,
 }
 
 impl NoiseKind {
@@ -62,6 +65,7 @@ impl NoiseKind {
             NoiseKind::ShipBreakdown => 60.0,
             // As far as a scout sees, so the ship it signals about hears it.
             NoiseKind::GuardSignal => 60.0,
+            NoiseKind::GatheringSpace => 80.0,
         }
     }
 }
@@ -170,7 +174,15 @@ pub(crate) fn make_noises(
     mut noises: ResMut<Noises>,
     mut broken: MessageReader<ShieldBroken>,
     ships: Query<
-        (Entity, &Position, &Propulsion, &ShipInput, &Weapons, &Clamp),
+        (
+            Entity,
+            &Position,
+            &Propulsion,
+            &ShipInput,
+            &Weapons,
+            &Clamp,
+            &ItemUse,
+        ),
         (With<Ship>, Without<ShipInactive>),
     >,
     rigs: Query<(Entity, &Position, &MiningRig)>,
@@ -178,7 +190,7 @@ pub(crate) fn make_noises(
     positions: Query<&Position>,
 ) {
     noises.0.retain(|noise| tick.0 < noise.tick + NOISE_TICKS);
-    for (ship, position, propulsion, input, weapons, clamp) in &ships {
+    for (ship, position, propulsion, input, weapons, clamp, item_use) in &ships {
         if propulsion.linear.length() > light_config.exposure_thrust {
             noises.make(NoiseKind::Engine, ship, position.0, *tick);
         }
@@ -187,6 +199,9 @@ pub(crate) fn make_noises(
         }
         if clamp.drill().bites(tick.0, &drill_config) {
             noises.make(NoiseKind::Drill, ship, position.0, *tick);
+        }
+        if item_use.gathers_space() {
+            noises.make(NoiseKind::GatheringSpace, ship, position.0, *tick);
         }
     }
     for (rig, position, mining_rig) in &rigs {

@@ -58,6 +58,9 @@ pub enum Model {
     StationOutpost,
     Canister,
     RigBase,
+    CompressingRigBase,
+    /// Presses from the right, its face at `x = 0`; the left one is the same, turned round.
+    CompressingRigJaw,
     /// Spins and plunges from `RIG_BIT_SEAT`, along -Y; ships that drill show it too.
     RigBit,
     /// Turns on the rig's derrick, at `RIG_BEACON_SEAT`.
@@ -112,6 +115,11 @@ pub const RIG_BIT_SEAT: f32 = -0.9;
 pub const RIG_BIT_LENGTH: f32 = 0.9;
 /// Where `tools/cad/kyper_cad/rig.py` has the beacon turn (`BEACON_SEAT`), in metres.
 pub const RIG_BEACON_SEAT: Vec3 = Vec3::new(0.0, -0.48, 1.15);
+/// The same of the compressing rig (`tools/cad/kyper_cad/compressing_rig.py`), and the middle of
+/// the bed its jaws press on (`PRESS_Y`).
+pub const COMPRESSING_RIG_BIT_SEAT: f32 = -1.1;
+pub const COMPRESSING_RIG_BEACON_SEAT: Vec3 = Vec3::new(0.0, -0.52, 0.56);
+pub const COMPRESSING_RIG_PRESS_AT: Vec2 = Vec2::new(0.0, 0.44);
 /// A rig's running lamps per row (`CHASE_LAMPS`), lit in turn, and how long (s) a round of
 /// them takes.
 const RIG_CHASE_LAMPS: usize = 6;
@@ -126,7 +134,7 @@ pub const DOCKING_UPPER_ARM_LENGTH: f32 = 2.0;
 pub const DOCKING_FOREARM_LENGTH: f32 = 1.9;
 
 impl Model {
-    const ALL: [Model; 42] = [
+    const ALL: [Model; 44] = [
         Model::MiningLaserTurret,
         Model::CannonTurret,
         Model::ChargeCannonTurret,
@@ -140,6 +148,8 @@ impl Model {
         Model::StationOutpost,
         Model::Canister,
         Model::RigBase,
+        Model::CompressingRigBase,
+        Model::CompressingRigJaw,
         Model::RigBit,
         Model::RigBeacon,
         Model::ClampUpperArm,
@@ -186,6 +196,8 @@ impl Model {
             Model::StationOutpost => "station_outpost.glb",
             Model::Canister => "canister.glb",
             Model::RigBase => "rig_base.glb",
+            Model::CompressingRigBase => "compressing_rig_base.glb",
+            Model::CompressingRigJaw => "compressing_rig_jaw.glb",
             Model::RigBit => "rig_bit.glb",
             Model::RigBeacon => "rig_beacon.glb",
             Model::ClampUpperArm => "clamp_upper_arm.glb",
@@ -233,6 +245,8 @@ impl Model {
             | Model::Transport
             | Model::Canister
             | Model::RigBase
+            | Model::CompressingRigBase
+            | Model::CompressingRigJaw
             | Model::RigBit
             | Model::RigBeacon
             | Model::ClampUpperArm
@@ -278,8 +292,12 @@ impl Model {
         };
         match (self, lamp) {
             // A rig's lamps glare, so a drilling rig is seen from afar.
-            (Model::RigBase, Lamp::Lens | Lamp::Hopper) => Blink::Bright(8.0),
-            (_, Lamp::Glow | Lamp::Lens | Lamp::Window | Lamp::Hopper) => Blink::Steady,
+            (Model::RigBase | Model::CompressingRigBase, Lamp::Lens | Lamp::Hopper) => {
+                Blink::Bright(8.0)
+            }
+            (_, Lamp::Glow | Lamp::Lens | Lamp::Window | Lamp::Hopper | Lamp::Press) => {
+                Blink::Steady
+            }
             (_, Lamp::Beacon) => Blink::Bright(12.0),
             (_, Lamp::Chase(index)) => {
                 let step = RIG_CHASE_SECS / RIG_CHASE_LAMPS as f32;
@@ -316,6 +334,8 @@ impl Model {
             (Model::Satellite, Lamp::NavRed | Lamp::NavGreen) => flash(1.7, 0.12, 0.3, 3.0),
             (
                 Model::RigBase
+                | Model::CompressingRigBase
+                | Model::CompressingRigJaw
                 | Model::RigBit
                 | Model::RigBeacon
                 | Model::ClampUpperArm
@@ -357,16 +377,19 @@ impl Model {
 pub enum CanisterSignal {
     /// Empty: a quick blink, to be found.
     Empty,
-    /// Holding crystals: steady, in the colour of the most valuable kind it holds.
+    /// Holding crystals: in the colour of the most valuable kind it holds, steady for a mined
+    /// kind, winking for a compact one.
     Holding(CrystalKind),
 }
 
 impl CanisterSignal {
-    const ALL: [CanisterSignal; 4] = [
+    const ALL: [CanisterSignal; 6] = [
         CanisterSignal::Empty,
         CanisterSignal::Holding(CrystalKind::Common),
         CanisterSignal::Holding(CrystalKind::Rare),
         CanisterSignal::Holding(CrystalKind::Exotic),
+        CanisterSignal::Holding(CrystalKind::Condensed),
+        CanisterSignal::Holding(CrystalKind::Fused),
     ];
 
     /// Of a canister holding `crystals`.
@@ -384,7 +407,16 @@ impl CanisterSignal {
                 phase: 0.0,
                 brightness: 6.0,
             },
-            CanisterSignal::Holding(_) => Blink::Steady,
+            CanisterSignal::Holding(
+                CrystalKind::Common | CrystalKind::Rare | CrystalKind::Exotic,
+            ) => Blink::Steady,
+            // Mostly on, so that it doesn't pass for an empty one.
+            CanisterSignal::Holding(CrystalKind::Condensed | CrystalKind::Fused) => Blink::Flash {
+                period: 1.6,
+                duration: 1.3,
+                phase: 0.0,
+                brightness: 2.0 * STEADY_BRIGHTNESS,
+            },
         }
     }
 
@@ -450,6 +482,7 @@ impl Surface {
             Some("lamp.signal") => Surface::Lamp(Lamp::Signal),
             Some("lamp.beacon") => Surface::Lamp(Lamp::Beacon),
             Some("lamp.hopper") => Surface::Lamp(Lamp::Hopper),
+            Some("lamp.press") => Surface::Lamp(Lamp::Press),
             Some(name) => {
                 let numbered = |prefix: &str| {
                     name.strip_prefix(prefix)
@@ -488,6 +521,8 @@ enum Lamp {
     Beacon,
     /// The rim of a mining rig's hopper, glowing in its crystals' colour.
     Hopper,
+    /// The bed of a compressing rig's press, in condensed crystal's colour.
+    Press,
     /// A mining rig's running lamps, the `n`th of each row; they light in turn.
     Chase(usize),
 }
@@ -644,7 +679,8 @@ struct LampAssets {
     lamp: Lamp,
     mesh: Handle<Mesh>,
     /// How it can look: one look for most lamps, a canister's signal lamps one per
-    /// [`CanisterSignal`] in its order, a rig's hopper one per [`CrystalKind`] by worth.
+    /// [`CanisterSignal`] in its order, a mining rig's hopper one per [`DepositKind`] by
+    /// worth.
     /// Instances start with the first.
     looks: Vec<LampLook>,
 }
@@ -769,9 +805,9 @@ impl Models {
         self.lamp_look(Model::Canister, Lamp::Signal, look)
     }
 
-    /// The material of a rig's hopper rim on crystals of `kind`, if the rig loaded.
-    pub fn rig_hopper(&self, kind: CrystalKind) -> Option<&Handle<SceneMaterial>> {
-        let look = CrystalKind::BY_WORTH
+    /// The material of a mining rig's hopper rim on crystals of `kind`, if the rig loaded.
+    pub fn rig_hopper(&self, kind: DepositKind) -> Option<&Handle<SceneMaterial>> {
+        let look = DepositKind::BY_WORTH
             .iter()
             .position(|&candidate| candidate == kind)
             .expect("every kind is in BY_WORTH");
@@ -852,10 +888,17 @@ impl FromWorld for Models {
                             .iter()
                             .map(|signal| (signal.color(color), signal.blink()))
                             .collect(),
-                        (Model::RigBase, Lamp::Hopper) => CrystalKind::BY_WORTH
+                        (Model::RigBase, Lamp::Hopper) => DepositKind::BY_WORTH
                             .iter()
-                            .map(|&kind| (crystal_color(kind).to_linear(), model.blink(lamp)))
+                            .map(|&kind| {
+                                let color = crystal_color(kind.crystal()).to_linear();
+                                (color, model.blink(lamp))
+                            })
                             .collect(),
+                        (Model::CompressingRigBase, Lamp::Hopper | Lamp::Press) => {
+                            let color = crystal_color(CrystalKind::Condensed).to_linear();
+                            vec![(color, model.blink(lamp))]
+                        }
                         // The searchlight's lens glows in its light's colour, as bright as
                         // the glTF's lenses.
                         (Model::SentryHead, Lamp::Lens) => vec![(
@@ -924,7 +967,7 @@ fn fill_strips(
     transports: Query<&Transport>,
     canisters: Query<&Canister>,
     mounted_canisters: Query<&MountedCanisterModel>,
-    rigs: Query<&MiningRig>,
+    rigs: Query<(&Rig, &Machine)>,
     hold_config: Res<HoldConfig>,
     transport_config: Res<TransportConfig>,
     canister_config: Res<CanisterConfig>,
@@ -951,8 +994,9 @@ fn fill_strips(
             })
         {
             pod_share(crystals.units() as f32 / canister_config.capacity.max(1) as f32)
-        } else if let Ok(rig) = rigs.get(parent.parent()) {
-            pod_share(rig_config.store_fill(&rig.store))
+        } else if let Ok((rig, machine)) = rigs.get(parent.parent()) {
+            let MachineKind::Rig(kind) = machine.kind;
+            pod_share(rig_config.store_fill(kind, &rig.store))
         } else {
             continue;
         };
@@ -1344,8 +1388,13 @@ mod tests {
         assert_inside(Model::SentryBase, -half_size, half_size);
         let half_size = CanisterConfig::default().half_size;
         assert_inside(Model::Canister, -half_size, half_size);
-        let half_size = RigConfig::default().body.half_size;
-        assert_inside(Model::RigBase, -half_size, half_size);
+        for (model, kind) in [
+            (Model::RigBase, RigKind::Mining),
+            (Model::CompressingRigBase, RigKind::Compressing),
+        ] {
+            let half_size = RigConfig::default().of(kind).body.half_size;
+            assert_inside(model, -half_size, half_size);
+        }
         // The hazards fill their bodies; what sticks out (aerials, claws, prongs) is small.
         for (model, radius) in [
             (Model::Mine, MineConfig::default().radius),
@@ -1483,16 +1532,20 @@ mod tests {
                 );
             }
         }
-        // The rig: floodlights, its hopper's rim, a full row of running lamps; the beacon
-        // on its own model.
-        let found = lamps(Model::RigBase);
-        assert!(
-            found.contains(&Lamp::Lens) && found.contains(&Lamp::Hopper),
-            "RigBase: {found:?}"
-        );
-        for index in 0..RIG_CHASE_LAMPS {
-            assert!(found.contains(&Lamp::Chase(index)), "RigBase: {found:?}");
+        // The rigs: floodlights, their hopper's rim, a full row of running lamps, a window;
+        // the beacon on its own model.
+        for model in [Model::RigBase, Model::CompressingRigBase] {
+            let found = lamps(model);
+            assert!(
+                found.contains(&Lamp::Lens) && found.contains(&Lamp::Hopper),
+                "{model:?}: {found:?}"
+            );
+            for index in 0..RIG_CHASE_LAMPS {
+                assert!(found.contains(&Lamp::Chase(index)), "{model:?}: {found:?}");
+            }
+            assert_eq!(load(model).cargo_fills.len(), 1, "{model:?}");
         }
+        assert!(lamps(Model::CompressingRigBase).contains(&Lamp::Press));
         assert_eq!(lamps(Model::RigBeacon), vec![Lamp::Beacon]);
         // The canister: signal lamps and one window, filling from its foot.
         assert_eq!(lamps(Model::Canister), vec![Lamp::Signal]);

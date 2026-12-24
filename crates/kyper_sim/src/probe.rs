@@ -348,6 +348,7 @@ pub(crate) fn launch_probes(
             | ItemKind::Smoke
             | ItemKind::Decoy
             | ItemKind::MiningRig
+            | ItemKind::CompressingRig
             | ItemKind::WarpBeacon => continue,
         };
         if !hold.remove_item(item) {

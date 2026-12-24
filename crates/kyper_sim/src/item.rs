@@ -51,13 +51,16 @@ pub enum ItemKind {
     /// Set on the rock with crystals the turret points at: drills on its own and pushes out full
     /// canisters ([`crate::rig`]).
     MiningRig,
+    /// Set on a rock with common crystals like a mining rig, it presses what it drills into
+    /// condensed crystal ([`crate::rig`]).
+    CompressingRig,
     /// Gathers space round the ship for a few seconds, then takes it out of the arena on the
     /// spot with all it carries ([`crate::warp_beacon`]). Found only.
     WarpBeacon,
 }
 
 impl ItemKind {
-    pub const ALL: [ItemKind; 14] = [
+    pub const ALL: [ItemKind; 15] = [
         ItemKind::ShieldCharge,
         ItemKind::RepairKit,
         ItemKind::BasicProbe,
@@ -71,6 +74,7 @@ impl ItemKind {
         ItemKind::Smoke,
         ItemKind::Decoy,
         ItemKind::MiningRig,
+        ItemKind::CompressingRig,
         ItemKind::WarpBeacon,
     ];
 
@@ -91,7 +95,8 @@ impl ItemKind {
             | ItemKind::Flare
             | ItemKind::Smoke
             | ItemKind::Decoy
-            | ItemKind::MiningRig => false,
+            | ItemKind::MiningRig
+            | ItemKind::CompressingRig => false,
         }
     }
 }
@@ -134,7 +139,8 @@ impl ItemConfig {
             | ItemKind::Flare
             | ItemKind::Smoke
             | ItemKind::Decoy
-            | ItemKind::MiningRig => 0,
+            | ItemKind::MiningRig
+            | ItemKind::CompressingRig => 0,
         }
     }
 }
@@ -264,7 +270,8 @@ pub(crate) fn use_items(
                             | ItemKind::Flare
                             | ItemKind::Smoke
                             | ItemKind::Decoy
-                            | ItemKind::MiningRig => {}
+                            | ItemKind::MiningRig
+                            | ItemKind::CompressingRig => {}
                         }
                     }
                     continue;

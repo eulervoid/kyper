@@ -2109,12 +2109,12 @@ fn common(units: u32) -> Crystals {
 }
 
 /// Puts crystals of `kind` into `rock`, as many as keep one ship's drill busy.
-fn set_deposit(app: &mut App, rock: Entity, kind: CrystalKind) {
+fn set_deposit(app: &mut App, rock: Entity, kind: DepositKind) {
     set_deposit_feeding(app, rock, kind, 1.0);
 }
 
 /// Puts crystals of `kind` into `rock` that keep `drills` ships' drills busy.
-fn set_deposit_feeding(app: &mut App, rock: Entity, kind: CrystalKind, drills: f32) {
+fn set_deposit_feeding(app: &mut App, rock: Entity, kind: DepositKind, drills: f32) {
     let deposit = CrystalDeposit::feeding(kind, drills, app.world().resource::<DrillConfig>());
     app.world_mut().entity_mut(rock).insert(deposit);
 }
@@ -2148,7 +2148,7 @@ fn clamp(app: &App, ship: Entity) -> Clamp {
 }
 
 /// A ship below a rock with crystals, close enough to drill, its turret on it.
-fn drilling_setup(kind: CrystalKind) -> (App, Entity, Entity) {
+fn drilling_setup(kind: DepositKind) -> (App, Entity, Entity) {
     let mut app = empty_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 6.5), 4.0);
@@ -2217,7 +2217,7 @@ fn approach_until_clamped(app: &mut App, ship: Entity) {
 /// rock's kind go into the hold.
 #[test]
 fn drilling_approaches_the_rock_clamps_on_and_fills_the_hold() {
-    let (mut app, ship, rock) = drilling_setup(CrystalKind::Rare);
+    let (mut app, ship, rock) = drilling_setup(DepositKind::Rare);
     let config = app.world().resource::<DrillConfig>().clone();
     // Off to the side and turned away, so it has to fly and turn.
     app.world_mut().entity_mut(ship).insert((
@@ -2251,7 +2251,7 @@ fn drilling_approaches_the_rock_clamps_on_and_fills_the_hold() {
         .entity_mut(ship)
         .insert(ShipInput::default());
     let units = 3;
-    let unit_ticks = 64.0 / config.rate(CrystalKind::Rare);
+    let unit_ticks = 64.0 / config.rate(DepositKind::Rare);
     let drilling_ticks = (units as f32 * unit_ticks) as u32 + 4;
     let ticks = grip_ticks(&app) + config.spin_up_ticks + drilling_ticks;
     run_ticks(&mut app, ticks);
@@ -2305,7 +2305,7 @@ fn assert_stays_until_a_press_lets_go(app: &mut App, ship: Entity) {
 /// A full hold stops the drill by itself; the ship stays clamped on until a press.
 #[test]
 fn a_full_hold_stops_the_drill_and_the_ship_stays_on() {
-    let (mut app, ship, _) = drilling_setup(CrystalKind::Common);
+    let (mut app, ship, _) = drilling_setup(DepositKind::Common);
     let capacity = crystal_capacity(&app, ship);
     app.world_mut()
         .get_mut::<Hold>(ship)
@@ -2323,7 +2323,7 @@ fn a_full_hold_stops_the_drill_and_the_ship_stays_on() {
 /// A press while the ship approaches aborts it at once: the pilot flies again.
 #[test]
 fn a_press_aborts_the_approach_at_once() {
-    let (mut app, ship, _) = drilling_setup(CrystalKind::Common);
+    let (mut app, ship, _) = drilling_setup(DepositKind::Common);
     app.world_mut()
         .entity_mut(ship)
         .insert(avian2d::prelude::Position(Vec2::new(0.0, -8.0)));
@@ -2356,7 +2356,7 @@ fn a_press_aborts_the_approach_at_once() {
 /// A press while drilling pulls the bit back, then opens the arms, then the ship is free.
 #[test]
 fn a_press_while_drilling_releases_the_ship_after_a_moment() {
-    let (mut app, ship, _) = drilling_setup(CrystalKind::Common);
+    let (mut app, ship, _) = drilling_setup(DepositKind::Common);
     let retract_ticks = app.world().resource::<DrillConfig>().retract_ticks;
     let release_ticks = app.world().resource::<ClampConfig>().release_ticks;
     beam_and_press_drill(&mut app, ship, Steering::default());
@@ -2384,13 +2384,13 @@ fn a_press_while_drilling_releases_the_ship_after_a_moment() {
 /// drill, and is neither loud nor exposed.
 #[test]
 fn a_ship_clamps_onto_any_rock_and_drills_only_what_it_can_hold() {
-    let (mut app, ship, _) = drilling_setup(CrystalKind::Common);
+    let (mut app, ship, _) = drilling_setup(DepositKind::Common);
     press_drill(&mut app, ship);
     assert_eq!(clamp(&app, ship), Clamp::Open, "without the beam");
 
-    let (mut bare, bare_ship, rock) = drilling_setup(CrystalKind::Common);
+    let (mut bare, bare_ship, rock) = drilling_setup(DepositKind::Common);
     bare.world_mut().entity_mut(rock).remove::<CrystalDeposit>();
-    let (mut full, full_ship, _) = drilling_setup(CrystalKind::Common);
+    let (mut full, full_ship, _) = drilling_setup(DepositKind::Common);
     let capacity = crystal_capacity(&full, full_ship);
     full.world_mut()
         .get_mut::<Hold>(full_ship)
@@ -2527,7 +2527,7 @@ fn the_strongest_engines_do_not_tear_a_clamped_ship_off() {
 /// While drilling, the engines push too.
 #[test]
 fn a_drilling_ship_pushes_its_rock() {
-    let (mut app, ship, rock) = drilling_setup(CrystalKind::Common);
+    let (mut app, ship, rock) = drilling_setup(DepositKind::Common);
     beam_and_press_drill(&mut app, ship, Steering::default());
     approach_until_clamped(&mut app, ship);
     steer(&mut app, ship, Steering::Absolute { thrust: Vec2::Y });
@@ -2643,7 +2643,7 @@ fn ai_lets_go_of_a_rock_once_its_hold_is_full() {
     let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 12.0), 4.0);
     let ai = spawn_test_ai(&mut app, Vec2::ZERO);
     app.update();
-    set_deposit(&mut app, rock, CrystalKind::Common);
+    set_deposit(&mut app, rock, DepositKind::Common);
     run_until(&mut app, 64 * 15, |app| clamp(app, ai).is_welded());
     let capacity = crystal_capacity(&app, ai);
     load_crystals(&mut app, ai, capacity - 3);
@@ -2667,13 +2667,13 @@ fn ai_lets_go_of_a_rock_once_its_hold_is_full() {
 /// canister's worth, while the ship that set it flies off.
 #[test]
 fn a_rig_drills_and_pushes_out_full_canisters() {
-    let (mut app, ship, rock) = drilling_setup(CrystalKind::Rare);
+    let (mut app, ship, rock) = drilling_setup(DepositKind::Rare);
     speed_up_drills(&mut app, 50.0);
-    set_deposit(&mut app, rock, CrystalKind::Rare);
+    set_deposit(&mut app, rock, DepositKind::Rare);
     let canister_units = app
         .world()
         .resource::<RigConfig>()
-        .canister_units(CrystalKind::Rare);
+        .canister_units(DepositKind::Rare);
     give_items(&mut app, ship, ItemKind::MiningRig, 1);
     app.world_mut().entity_mut(ship).insert(ShipInput {
         aim: Vec2::Y,
@@ -2690,7 +2690,7 @@ fn a_rig_drills_and_pushes_out_full_canisters() {
     app.update();
     let rig = app
         .world_mut()
-        .query_filtered::<Entity, With<MiningRig>>()
+        .query_filtered::<Entity, With<Rig>>()
         .single(app.world())
         .expect("a rig should be set");
     assert_eq!(
@@ -2719,7 +2719,7 @@ fn a_rig_drills_and_pushes_out_full_canisters() {
 /// A rig needs a rock with crystals where the turret points; refused, it stays in the hold.
 #[test]
 fn a_rig_needs_crystals() {
-    let (mut app, ship, rock) = drilling_setup(CrystalKind::Common);
+    let (mut app, ship, rock) = drilling_setup(DepositKind::Common);
     app.world_mut().entity_mut(rock).remove::<CrystalDeposit>();
     give_items(&mut app, ship, ItemKind::MiningRig, 1);
     app.world_mut().entity_mut(ship).insert(ShipInput {
@@ -2729,13 +2729,7 @@ fn a_rig_needs_crystals() {
     });
     app.update();
     app.update();
-    assert_eq!(
-        app.world_mut()
-            .query::<&MiningRig>()
-            .iter(app.world())
-            .count(),
-        0
-    );
+    assert_eq!(app.world_mut().query::<&Rig>().iter(app.world()).count(), 0);
     assert_eq!(
         app.world()
             .get::<Hold>(ship)
@@ -2745,11 +2739,12 @@ fn a_rig_needs_crystals() {
     );
 }
 
-fn set_test_rig(app: &mut App, ship: Entity) -> Entity {
-    give_items(app, ship, ItemKind::MiningRig, 1);
+/// Has `ship` set a rig of `kind` on the rock above it; `None` if it is refused.
+fn try_set_rig(app: &mut App, ship: Entity, kind: RigKind) -> Option<Entity> {
+    give_items(app, ship, kind.item(), 1);
     app.world_mut().entity_mut(ship).insert(ShipInput {
         aim: Vec2::Y,
-        use_item: Some(ItemKind::MiningRig),
+        use_item: Some(kind.item()),
         ..default()
     });
     app.update();
@@ -2758,17 +2753,90 @@ fn set_test_rig(app: &mut App, ship: Entity) -> Entity {
         .insert(ShipInput::default());
     app.update();
     app.world_mut()
-        .query_filtered::<Entity, With<MiningRig>>()
+        .query_filtered::<Entity, With<Rig>>()
         .single(app.world())
-        .expect("a rig should be set")
+        .ok()
+}
+
+fn set_test_rig(app: &mut App, ship: Entity) -> Entity {
+    try_set_rig(app, ship, RigKind::Mining).expect("a rig should be set")
+}
+
+/// A compressing rig presses the commons it drills into condensed crystal, 8 into 1, and pushes
+/// that out by the canister. It drills a little faster than a mining rig.
+#[test]
+fn a_compressing_rig_pushes_out_condensed_crystal() {
+    let (mut app, ship, rock) = drilling_setup(DepositKind::Common);
+    speed_up_drills(&mut app, 50.0);
+    set_deposit(&mut app, rock, DepositKind::Common);
+    let config = app.world().resource::<RigConfig>().clone();
+    let rig = try_set_rig(&mut app, ship, RigKind::Compressing).expect("a rig should be set");
+    let set_tick = tick(&app);
+    // Once it has drilled a unit of condensed, but not enough for the next one.
+    run_until(&mut app, 64, |app| {
+        app.world().get::<Rig>(rig).unwrap().store.units() > 0
+    });
+    let mut most_commons = 0;
+    let found = (0..64 * 10).find_map(|_| {
+        app.update();
+        let store = app.world().get::<Rig>(rig).unwrap().store;
+        most_commons = most_commons.max(store.units_of(CrystalKind::Common));
+        canisters(&mut app).first().cloned()
+    });
+    let (_, canister) = found.expect("a canister out");
+    assert!(most_commons < config.commons_per_condensed);
+    assert_eq!(
+        canister.crystals,
+        Crystals::of(CrystalKind::Condensed, config.condensed_canister_units)
+    );
+    let drilled = (config.condensed_canister_units * config.commons_per_condensed) as f32;
+    let drill = app.world().resource::<DrillConfig>();
+    let secs = (tick(&app) - set_tick) as f32 / 64.0;
+    let rate = config.rate(RigKind::Compressing, DepositKind::Common, drill);
+    assert!((secs - drilled / rate).abs() < 0.2, "{secs} s");
+    assert!(rate >= config.rate(RigKind::Mining, DepositKind::Common, drill));
+}
+
+/// It is set on commons only; refused, it stays in the hold.
+#[test]
+fn a_compressing_rig_needs_common_crystals() {
+    for kind in [DepositKind::Rare, DepositKind::Exotic] {
+        let (mut app, ship, _) = drilling_setup(kind);
+        let rig = try_set_rig(&mut app, ship, RigKind::Compressing);
+        assert_eq!(rig, None, "{kind:?}");
+        assert_eq!(item_count(&app, ship, ItemKind::CompressingRig), 1);
+    }
+}
+
+/// Packed up, it is a compressing rig again, and what it has pressed and what it hasn't yet
+/// come out together.
+#[test]
+fn a_compressing_rig_is_packed_up_as_one() {
+    let (mut app, ship, _) = drilling_setup(DepositKind::Common);
+    app.world_mut().entity_mut(ship).insert(Name::new("Owner"));
+    let rig = try_set_rig(&mut app, ship, RigKind::Compressing).expect("a rig should be set");
+    teleport(&mut app, ship, Vec2::new(0.0, -5.0));
+    set_velocity(&mut app, ship, Vec2::ZERO);
+    let mut store = common(1);
+    store.add(Crystals::of(CrystalKind::Condensed, 4));
+    app.world_mut().get_mut::<Rig>(rig).unwrap().store = store;
+    let ticks = app.world().resource::<MachineConfig>().pack_ticks;
+    pack_up(&mut app, ship, rig, ticks + 5).expect("packed up");
+    assert_eq!(item_count(&app, ship, ItemKind::CompressingRig), 1);
+    assert_eq!(item_count(&app, ship, ItemKind::MiningRig), 0);
+    let left = canisters(&mut app);
+    assert_eq!(left.len(), 1);
+    let left = left[0].1.crystals;
+    assert_eq!(left.units_of(CrystalKind::Condensed), 4);
+    assert!(left.units_of(CrystalKind::Common) >= 1, "{left:?}");
 }
 
 /// The jolt of a hit doesn't tear a rig off its rock.
 #[test]
 fn a_shot_does_not_knock_a_rig_loose() {
-    let (mut app, ship, rock) = drilling_setup(CrystalKind::Common);
+    let (mut app, ship, rock) = drilling_setup(DepositKind::Common);
     let rig = set_test_rig(&mut app, ship);
-    let max_health = app.world().resource::<RigConfig>().body.max_health;
+    let max_health = app.world().resource::<RigConfig>().mining.body.max_health;
     for _ in 0..16 {
         app.update();
     }
@@ -2846,7 +2914,7 @@ fn alarms_to_owner(app: &mut App) -> Vec<MachineTrouble> {
 
 /// A rig that the ship "Owner" set on the rock above it.
 fn owned_rig_setup() -> (App, Entity, Entity) {
-    let (mut app, ship, _) = drilling_setup(CrystalKind::Common);
+    let (mut app, ship, _) = drilling_setup(DepositKind::Common);
     log_alarms(&mut app);
     app.world_mut().entity_mut(ship).insert(Name::new("Owner"));
     let rig = set_test_rig(&mut app, ship);
@@ -2863,7 +2931,7 @@ fn a_ship_packs_up_its_rig() {
     let (mut app, ship, rig) = owned_rig_setup();
     let ticks = app.world().resource::<MachineConfig>().pack_ticks;
     let store = common(7);
-    app.world_mut().get_mut::<MiningRig>(rig).unwrap().store = store;
+    app.world_mut().get_mut::<Rig>(rig).unwrap().store = store;
     app.world_mut().get_mut::<Health>(rig).unwrap().current = 50.0;
 
     assert_eq!(pack_up(&mut app, ship, rig, ticks - 10), None);
@@ -2909,8 +2977,8 @@ fn a_ship_packs_up_its_rig() {
     });
     app.update();
     app.update();
-    let rig = only::<MiningRig>(&mut app);
-    let whole = app.world().resource::<RigConfig>().body.max_health;
+    let rig = only::<Rig>(&mut app);
+    let whole = app.world().resource::<RigConfig>().mining.body.max_health;
     assert_eq!(health(&app, rig), whole, "as good as new");
 }
 
@@ -2989,7 +3057,10 @@ fn a_rig_needs_room_to_be_packed_up() {
         |entity| world.get::<Machine>(entity),
     )
     .err();
-    assert_eq!(refusal, Some(PackRefusal::NoRoom(MachineKind::MiningRig)));
+    assert_eq!(
+        refusal,
+        Some(PackRefusal::NoRoom(MachineKind::Rig(RigKind::Mining)))
+    );
 }
 
 /// The owner of a rig hears once of fire that goes on, not of their own, and of its end.
@@ -3024,7 +3095,7 @@ fn an_owner_hears_of_their_rig_under_fire() {
 #[test]
 fn a_chip_under_a_rig_knocks_it_loose() {
     use kyper_sim::geometry::nearest_surface;
-    let (mut app, ship, rock) = drilling_setup(CrystalKind::Common);
+    let (mut app, ship, rock) = drilling_setup(DepositKind::Common);
     let rig = set_test_rig(&mut app, ship);
     let MachineState::Working { weld, .. } = app.world().get::<Machine>(rig).unwrap().state else {
         panic!("the rig should be welded");
@@ -3086,6 +3157,7 @@ fn set_rigs_round(app: &mut App, rock: Entity, count: usize) {
         kyper_sim::rig::spawn_rig(
             &mut app.world_mut().commands(),
             &config,
+            RigKind::Mining,
             Name::new("Ship"),
             spot,
             rock_pose,
@@ -3098,7 +3170,7 @@ fn set_rigs_round(app: &mut App, rock: Entity, count: usize) {
 fn units_from_rigs(app: &mut App) -> u32 {
     let stored: u32 = app
         .world_mut()
-        .query::<&MiningRig>()
+        .query::<&Rig>()
         .iter(app.world())
         .map(|rig| rig.store.units())
         .sum();
@@ -3118,7 +3190,7 @@ fn more_rigs_get_no_more_than_the_rock_yields() {
         speed_up_drills(&mut app, 20.0);
         let rock = spawn_test_asteroid(&mut app, Vec2::ZERO, 8.0);
         app.update();
-        set_deposit(&mut app, rock, CrystalKind::Common);
+        set_deposit(&mut app, rock, DepositKind::Common);
         set_rigs_round(&mut app, rock, rigs);
         run_ticks(&mut app, 64 * secs);
         let units = units_from_rigs(&mut app) as f32;
@@ -3135,9 +3207,9 @@ fn more_rigs_get_no_more_than_the_rock_yields() {
 /// A ship that drills a rock with rigs on it shares what it yields with them, by speed.
 #[test]
 fn a_ship_shares_a_rock_with_a_rig() {
-    let (mut app, ship, rock) = drilling_setup(CrystalKind::Common);
+    let (mut app, ship, rock) = drilling_setup(DepositKind::Common);
     speed_up_drills(&mut app, 10.0);
-    set_deposit(&mut app, rock, CrystalKind::Common);
+    set_deposit(&mut app, rock, DepositKind::Common);
     beam_and_press_drill(&mut app, ship, Steering::default());
     approach_until_clamped(&mut app, ship);
     let config = app.world().resource::<DrillConfig>().clone();
@@ -3157,6 +3229,7 @@ fn a_ship_shares_a_rock_with_a_rig() {
     kyper_sim::rig::spawn_rig(
         &mut app.world_mut().commands(),
         &config,
+        RigKind::Mining,
         Name::new("Ship"),
         spot,
         rock_pose,
@@ -3184,7 +3257,7 @@ fn splitting_a_rock_makes_it_yield_no_more() {
     let mut app = empty_app();
     let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 10.0), 6.0);
     app.update();
-    set_deposit(&mut app, rock, CrystalKind::Common);
+    set_deposit(&mut app, rock, DepositKind::Common);
     let whole = total_richness(&mut app);
     let area = app.world().get::<AsteroidShape>(rock).unwrap().area();
     hit_surface(&mut app, rock, 10_000.0);
@@ -3251,7 +3324,7 @@ fn shooting_a_rock_gets_less_out_of_it_than_drilling() {
         let rock = spawn_test_asteroid(&mut app, Vec2::ZERO, radius);
         app.update();
         let richest = *config.drills_fed.end();
-        set_deposit_feeding(&mut app, rock, CrystalKind::Common, richest);
+        set_deposit_feeding(&mut app, rock, DepositKind::Common, richest);
         let laser = app.world().resource::<MiningLaserConfig>().clone();
         // Ten hits a second, each deep enough to chip.
         let hit_ticks = 64 / 10;
@@ -3294,7 +3367,7 @@ fn every_match_has_a_motherlode_or_two() {
             .collect();
         for (shape, deposit) in &motherlodes {
             assert!(shape.area() > 200.0, "seed {seed}: {} m²", shape.area());
-            assert!(deposit.richness >= 4.0 * rig.rate(deposit.kind, &drill));
+            assert!(deposit.richness >= 4.0 * rig.rate(RigKind::Mining, deposit.kind, &drill));
         }
         let deposits = rocks.iter(app.world()).count();
         assert!(deposits > 8 + motherlodes.len(), "seed {seed}: {deposits}");
@@ -6045,7 +6118,7 @@ fn a_drone_probe_flies_round_a_rock_and_holds_at_its_goal() {
 // --- Hidden veins and prospectors ------------------------------------------------------
 
 /// Hides crystals of `kind` in `rock`.
-fn hide_vein(app: &mut App, rock: Entity, kind: CrystalKind) {
+fn hide_vein(app: &mut App, rock: Entity, kind: DepositKind) {
     let deposit = CrystalDeposit::feeding(kind, 1.3, app.world().resource::<DrillConfig>());
     app.world_mut().entity_mut(rock).insert(HiddenVein(deposit));
 }
@@ -6054,7 +6127,7 @@ fn shows_crystals(app: &App, rock: Entity) -> bool {
     app.world().get::<CrystalDeposit>(rock).is_some()
 }
 
-fn finds(app: &App, ship: Entity) -> Vec<(Entity, CrystalKind)> {
+fn finds(app: &App, ship: Entity) -> Vec<(Entity, DepositKind)> {
     let survey = app.world().get::<Survey>(ship).unwrap();
     let find = |find: &Find| (find.rock, find.deposit.kind);
     survey.finds.iter().map(find).collect()
@@ -6076,7 +6149,7 @@ fn every_match_hides_rich_veins() {
             .world_mut()
             .query::<(&HiddenVein, Has<CrystalDeposit>)>();
         let veins: Vec<_> = veins.iter(app.world()).collect();
-        for kind in CrystalKind::BY_WORTH {
+        for kind in DepositKind::BY_WORTH {
             let count = veins.iter().filter(|(vein, _)| vein.0.kind == kind).count();
             assert_eq!(count, config.hidden_veins(kind), "seed {seed}: {kind:?}");
         }
@@ -6095,7 +6168,7 @@ fn a_hidden_vein_shows_once_the_rock_is_cut_open() {
     let mut app = empty_app();
     let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 10.0), 6.0);
     app.update();
-    hide_vein(&mut app, rock, CrystalKind::Exotic);
+    hide_vein(&mut app, rock, DepositKind::Exotic);
     let area = app.world().get::<AsteroidShape>(rock).unwrap().area();
     for _ in 0..5 {
         hit_surface(&mut app, rock, 10.0);
@@ -6116,7 +6189,7 @@ fn a_hidden_vein_shows_once_the_rock_is_cut_open() {
     assert!(
         pieces
             .iter()
-            .all(|(deposit, hidden)| deposit.kind == CrystalKind::Exotic && !hidden)
+            .all(|(deposit, hidden)| deposit.kind == DepositKind::Exotic && !hidden)
     );
 }
 
@@ -6138,8 +6211,8 @@ fn prospector_scene() -> ProspectorScene {
     let hidden = spawn_test_asteroid(&mut app, Vec2::new(0.0, 40.0), 4.0);
     let showing = spawn_test_asteroid(&mut app, Vec2::new(18.0, 40.0), 4.0);
     app.update();
-    hide_vein(&mut app, hidden, CrystalKind::Rare);
-    set_deposit(&mut app, showing, CrystalKind::Common);
+    hide_vein(&mut app, hidden, DepositKind::Rare);
+    set_deposit(&mut app, showing, DepositKind::Common);
     give_items(&mut app, ship, ItemKind::Prospector, 1);
     ProspectorScene {
         app,
@@ -6172,7 +6245,7 @@ fn a_prospector_finds_crystals_for_its_owner_and_comes_back() {
     run_until(&mut app, 64 * 20, |app| finds(app, ship).len() == 2);
     assert_eq!(
         finds(&app, ship),
-        [(hidden, CrystalKind::Rare), (showing, CrystalKind::Common)]
+        [(hidden, DepositKind::Rare), (showing, DepositKind::Common)]
     );
     assert!(finds(&app, rival).is_empty());
     assert!(!shows_crystals(&app, hidden));
@@ -6228,7 +6301,7 @@ fn a_prospector_runs_flat_or_is_shot() {
 #[test]
 fn a_ship_drills_a_hidden_vein_only_if_it_knows_of_it() {
     for knows in [false, true] {
-        let (mut app, ship, rock) = drilling_setup(CrystalKind::Rare);
+        let (mut app, ship, rock) = drilling_setup(DepositKind::Rare);
         let deposit = *app.world().get::<CrystalDeposit>(rock).unwrap();
         app.world_mut()
             .entity_mut(rock)
@@ -6259,7 +6332,7 @@ fn ai_prospects_and_drills_the_vein_it_found() {
     let ai = spawn_test_ai(&mut app, Vec2::ZERO);
     let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 22.0), 4.0);
     app.update();
-    hide_vein(&mut app, rock, CrystalKind::Exotic);
+    hide_vein(&mut app, rock, DepositKind::Exotic);
     run_ticks(&mut app, 64 * 3);
     assert_ne!(ai_goal(&app, ai), AiGoal::Mine { asteroid: rock });
     give_items(&mut app, ai, ItemKind::Prospector, 1);
@@ -6299,7 +6372,7 @@ fn ai_drills_a_rock() {
     let ai = spawn_test_ai(&mut app, Vec2::ZERO);
     let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 3.0);
     app.update();
-    set_deposit(&mut app, rock, CrystalKind::Common);
+    set_deposit(&mut app, rock, DepositKind::Common);
     run_until(&mut app, 64 * 20, |app| {
         app.world().get::<Hold>(ai).unwrap().crystals().units() >= 3
     });
@@ -6384,7 +6457,7 @@ fn ai_keeps_away_for_a_while_from_a_vein_where_it_fled_a_rival() {
     let pilot = spawn_test_ai(&mut app, start);
     app.update();
     for vein in veins {
-        set_deposit(&mut app, vein, CrystalKind::Common);
+        set_deposit(&mut app, vein, DepositKind::Common);
     }
     app.world_mut().get_mut::<Shield>(pilot).unwrap().charge = 30.0;
     let flees = |app: &mut App| matches!(ai_goal(app, pilot), AiGoal::Flee { .. });
@@ -6708,7 +6781,7 @@ fn ai_drills_away_from_an_enemy_it_heard() {
         let rocks = [25.0, -25.0].map(|y| spawn_test_asteroid(&mut app, Vec2::new(0.0, y), 3.0));
         settle(&mut app);
         for rock in rocks {
-            set_deposit(&mut app, rock, CrystalKind::Common);
+            set_deposit(&mut app, rock, DepositKind::Common);
         }
         let pilot = spawn_waiting_ai(&mut app, Vec2::ZERO);
         let stranger = app.world_mut().spawn_empty().id();
@@ -7683,7 +7756,7 @@ fn ai_leaves_with_a_half_full_hold_before_time_out() {
     let ai = spawn_test_ai(&mut app, Vec2::ZERO);
     let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 3.0);
     app.update();
-    set_deposit(&mut app, rock, CrystalKind::Common);
+    set_deposit(&mut app, rock, DepositKind::Common);
     let half = crystal_capacity(&app, ai) / 2;
     load_crystals(&mut app, ai, half);
     end_match_in(&mut app, 65);
@@ -7710,8 +7783,8 @@ fn ai_drills_the_rock_that_yields_more() {
         let first = spawn_test_asteroid(&mut app, Vec2::new(0.0, 70.0), 4.0);
         let second = spawn_test_asteroid(&mut app, Vec2::new(0.0, -70.0), 4.0);
         app.update();
-        set_deposit_feeding(&mut app, first, CrystalKind::Common, 1.0);
-        set_deposit_feeding(&mut app, second, CrystalKind::Common, 0.7);
+        set_deposit_feeding(&mut app, first, DepositKind::Common, 1.0);
+        set_deposit_feeding(&mut app, second, DepositKind::Common, 0.7);
         set_rigs_round(&mut app, first, rigs_on_first);
         let ai = spawn_test_ai(&mut app, Vec2::ZERO);
         run_until(&mut app, 32, |_| false);
@@ -7730,7 +7803,7 @@ fn ai_goes_home_crippled() {
     let ai = spawn_test_ai(&mut app, Vec2::ZERO);
     let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 3.0);
     app.update();
-    set_deposit(&mut app, rock, CrystalKind::Common);
+    set_deposit(&mut app, rock, DepositKind::Common);
     let some = crystal_capacity(&app, ai) / 5;
     load_crystals(&mut app, ai, some);
     run_until(&mut app, 32, |_| false);
@@ -7763,7 +7836,7 @@ fn ai_leaves_before_the_lockdown_unless_its_hold_is_nearly_empty() {
         let ai = spawn_test_ai(&mut app, Vec2::ZERO);
         let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 3.0);
         app.update();
-        set_deposit(&mut app, rock, CrystalKind::Common);
+        set_deposit(&mut app, rock, DepositKind::Common);
         load_crystals(&mut app, ai, units);
         // 20 s before the Lockdown, with minutes left after it.
         let now = tick(&app);
@@ -7786,7 +7859,7 @@ fn ai_leaves_before_the_lockdown_unless_its_hold_is_nearly_empty() {
 
 /// The goal of a pilot at the origin between a wreck to one side and a rock with `kind` to
 /// the other, so far away.
-fn wreck_or_rock(seed: u64, wreck: f32, kind: CrystalKind, rock: f32) -> (AiGoal, Entity, Entity) {
+fn wreck_or_rock(seed: u64, wreck: f32, kind: DepositKind, rock: f32) -> (AiGoal, Entity, Entity) {
     let mut app = empty_app();
     app.insert_resource(SimRng::from_seed(seed));
     let wreck = spawn_test_derelict(
@@ -7809,7 +7882,7 @@ fn wreck_or_rock(seed: u64, wreck: f32, kind: CrystalKind, rock: f32) -> (AiGoal
 #[test]
 fn ai_weighs_a_wreck_against_a_rock() {
     on_several_seeds(|seed| {
-        let (goal, wreck, _) = wreck_or_rock(seed, 20.0, CrystalKind::Common, 80.0);
+        let (goal, wreck, _) = wreck_or_rock(seed, 20.0, DepositKind::Common, 80.0);
         assert_eq!(goal, AiGoal::Salvage { body: wreck }, "a far, poor rock");
     });
 }
@@ -7819,8 +7892,11 @@ fn ai_weighs_a_wreck_against_a_rock() {
 fn ai_weighs_loose_crystals_against_a_rock() {
     for (units, collects) in [(2, false), (30, true)] {
         let mut app = empty_app();
-        let kind = CrystalKind::Common;
-        let loose = Pickup::Crystals { kind, units };
+        let kind = DepositKind::Common;
+        let loose = Pickup::Crystals {
+            kind: kind.crystal(),
+            units,
+        };
         let pickup = spawn_test_pickup(&mut app, Vec2::new(-35.0, 0.0), loose);
         let rock = spawn_test_asteroid(&mut app, Vec2::new(15.0, 0.0), 3.0);
         app.update();
@@ -7880,7 +7956,7 @@ fn ai_does_not_dither_between_equal_goals() {
     let rocks = [-25.0, 25.0].map(|x| spawn_test_asteroid(&mut app, Vec2::new(x, 0.0), 3.0));
     app.update();
     for rock in rocks {
-        set_deposit(&mut app, rock, CrystalKind::Common);
+        set_deposit(&mut app, rock, DepositKind::Common);
     }
     run_until(&mut app, 32, |_| false);
     let chosen = ai_goal(&app, ai);
@@ -8637,7 +8713,7 @@ fn ai_hunter_raids_where_a_prospector_mines() {
         fit_weapon(&mut app, ai, WeaponKind::Cannon);
         temper(&mut app, ai, temperament);
         app.update();
-        set_deposit(&mut app, rock, CrystalKind::Common);
+        set_deposit(&mut app, rock, DepositKind::Common);
         run_until(&mut app, 32, |_| false);
         let expected = match temperament {
             Temperament::Hunter => AiGoal::Raid { transport },
@@ -9308,7 +9384,7 @@ struct RigRecord {
     rig: Entity,
     pilot: Entity,
     #[expect(dead_code, reason = "printed with KYPER_SCORECARD_DETAIL")]
-    kind: CrystalKind,
+    kind: DepositKind,
     set_secs: u32,
     /// How long (s) the rig stood, and its pilot stayed in play after setting it.
     rig_secs: u32,
@@ -10681,14 +10757,15 @@ fn everything_small_breaks_up_as_what_it_is_unless_it_explodes() {
     let rig = app
         .world_mut()
         .spawn((
-            MiningRig::default(),
+            Rig::default(),
+            Breakable::Rig(RigKind::Mining),
             Machine {
-                kind: MachineKind::MiningRig,
+                kind: MachineKind::Rig(RigKind::Mining),
                 owner: Name::new("Ship"),
                 state: MachineState::Loose,
             },
-            kyper_sim::machine::machine_physics(&rigs.body),
-            Health::new(rigs.body.max_health),
+            kyper_sim::machine::machine_physics(&rigs.mining.body),
+            Health::new(rigs.mining.body.max_health),
             avian2d::prelude::Position(Vec2::new(-20.0, 20.0)),
         ))
         .id();
@@ -10700,7 +10777,7 @@ fn everything_small_breaks_up_as_what_it_is_unless_it_explodes() {
         (guard_probe, Breakable::GuardProbe),
         (decoy, Breakable::Decoy),
         (probe, Breakable::Probe),
-        (rig, Breakable::MiningRig),
+        (rig, Breakable::Rig(RigKind::Mining)),
     ] {
         let before = breakups(&mut app).len();
         hit(&mut app, target, 1000.0);
@@ -13634,13 +13711,13 @@ fn ai_probes_an_unseen_zone_before_it_brings_its_load_there() {
 /// nearer one, below it, pays best to drill itself, which leaves the other to the rig.
 fn rig_scene() -> (App, Entity, RigSceneRocks) {
     let mut app = empty_app();
-    app.world_mut().resource_mut::<RigConfig>().speed = 4.0;
+    app.world_mut().resource_mut::<RigConfig>().mining.speed = 4.0;
     let ai = spawn_test_ai(&mut app, Vec2::ZERO);
     let for_rig = spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 3.0);
     let for_drill = spawn_test_asteroid(&mut app, Vec2::new(0.0, -14.0), 3.0);
     app.update();
-    set_deposit_feeding(&mut app, for_rig, CrystalKind::Common, 4.0);
-    set_deposit_feeding(&mut app, for_drill, CrystalKind::Common, 4.0);
+    set_deposit_feeding(&mut app, for_rig, DepositKind::Common, 4.0);
+    set_deposit_feeding(&mut app, for_drill, DepositKind::Common, 4.0);
     give_items(&mut app, ai, ItemKind::MiningRig, 1);
     (app, ai, RigSceneRocks { for_rig, for_drill })
 }
@@ -13690,8 +13767,8 @@ fn ai_sets_its_rig_on_the_rock_that_pays_best() {
     let (mut app, ai, RigSceneRocks { for_drill, .. }) = rig_scene();
     let rare = spawn_test_asteroid(&mut app, Vec2::new(30.0, 25.0), 3.0);
     app.update();
-    set_deposit_feeding(&mut app, for_drill, CrystalKind::Rare, 4.0);
-    set_deposit_feeding(&mut app, rare, CrystalKind::Rare, 4.0);
+    set_deposit_feeding(&mut app, for_drill, DepositKind::Rare, 4.0);
+    set_deposit_feeding(&mut app, rare, DepositKind::Rare, 4.0);
     assert!(uses_item(&mut app, ai, ItemKind::MiningRig, 64 * 15));
     assert_eq!(own_rig_rock(&app, ai), Some(rare));
 }
@@ -13715,7 +13792,7 @@ fn ai_mines_a_rock_from_the_side_no_sentry_covers() {
     // In front of the gun, in sight of it but out of its reach.
     let ai = spawn_test_ai(&mut app, Vec2::new(-5.0, 45.0));
     app.update();
-    set_deposit(&mut app, rock, CrystalKind::Common);
+    set_deposit(&mut app, rock, DepositKind::Common);
     run_until(&mut app, 64 * 30, |app| {
         assert_eq!(sentry_target(app, sentry), None, "at {}", pos(app, ai));
         clamp(app, ai).is_welded()
@@ -13738,7 +13815,7 @@ fn ai_stops_drilling_where_a_sentry_covers_it() {
     let mount = spawn_test_asteroid(&mut app, Vec2::new(0.0, -16.0), 3.0);
     let ai = spawn_test_ai(&mut app, Vec2::ZERO);
     app.update();
-    set_deposit(&mut app, rock, CrystalKind::Common);
+    set_deposit(&mut app, rock, DepositKind::Common);
     run_until(&mut app, 64 * 10, |app| clamp(app, ai).is_welded());
     assert!(clamp(&app, ai).is_welded(), "{:?}", ai_goal(&app, ai));
 
@@ -13766,7 +13843,7 @@ fn ai_packs_its_rig_up_before_it_leaves() {
         spawn_test_zone(&mut app, Vec2::new(80.0, 0.0));
         assert!(uses_item(&mut app, ai, ItemKind::MiningRig, 64 * 10));
         // Nothing to fetch before.
-        app.world_mut().resource_mut::<RigConfig>().speed = 0.01;
+        app.world_mut().resource_mut::<RigConfig>().mining.speed = 0.01;
         end_match_in(&mut app, match_secs);
         if watched {
             // In sight, but too far off to fight.
@@ -17120,7 +17197,7 @@ fn a_damaged_part_works_worse_until_it_breaks() {
 #[test]
 fn a_ship_without_its_engine_still_clamps_onto_a_vein() {
     for offset in [-1.0, -0.3, 0.0, 0.3, 1.0] {
-        let (mut app, ship, _) = drilling_setup(CrystalKind::Common);
+        let (mut app, ship, _) = drilling_setup(DepositKind::Common);
         app.world_mut()
             .entity_mut(ship)
             .insert(avian2d::prelude::Position(Vec2::new(offset, 0.0)));
@@ -17140,7 +17217,7 @@ fn a_ship_without_its_engine_still_clamps_onto_a_vein() {
 /// one under way ends as they break. A ship clamped on already stays on.
 #[test]
 fn a_ship_without_its_jets_clamps_onto_no_rock() {
-    let (mut app, ship, _) = drilling_setup(CrystalKind::Common);
+    let (mut app, ship, _) = drilling_setup(DepositKind::Common);
     damage_parts(&mut app, ship, 1.0, is_jets);
     beam_and_press_drill(&mut app, ship, Steering::default());
     assert!(
@@ -17152,13 +17229,13 @@ fn a_ship_without_its_jets_clamps_onto_no_rock() {
     );
     assert_eq!(clamp(&app, ship), Clamp::Open, "pressed without jets");
 
-    let (mut app, ship, _) = drilling_setup(CrystalKind::Common);
+    let (mut app, ship, _) = drilling_setup(DepositKind::Common);
     beam_and_press_drill(&mut app, ship, Steering::default());
     assert!(matches!(clamp(&app, ship), Clamp::Approaching { .. }));
     damage_parts(&mut app, ship, 1.0, is_jets);
     assert_eq!(clamp(&app, ship), Clamp::Open, "jets broken on the way");
 
-    let (mut app, ship, _) = drilling_setup(CrystalKind::Common);
+    let (mut app, ship, _) = drilling_setup(DepositKind::Common);
     beam_and_press_drill(&mut app, ship, Steering::default());
     approach_until_clamped(&mut app, ship);
     damage_parts(&mut app, ship, 1.0, is_jets);
@@ -17173,7 +17250,7 @@ fn ai_without_jets_mines_no_rock() {
     let ai = spawn_test_ai(&mut app, Vec2::ZERO);
     let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 3.0);
     app.update();
-    set_deposit(&mut app, rock, CrystalKind::Common);
+    set_deposit(&mut app, rock, DepositKind::Common);
     run_until(&mut app, 32, |_| false);
     assert_eq!(ai_goal(&app, ai), AiGoal::Mine { asteroid: rock });
     damage_parts(&mut app, ai, 1.0, is_jets);
@@ -17594,7 +17671,7 @@ fn a_ship_clamps_onto_and_drills_every_family() {
             let reach = app.world().get::<AsteroidShape>(rock).unwrap().reach();
             let ship = spawn_test_ship(&mut app, Vec2::new(0.0, -reach - 5.0));
             app.update();
-            set_deposit(&mut app, rock, CrystalKind::Common);
+            set_deposit(&mut app, rock, DepositKind::Common);
             beam_and_press_drill(&mut app, ship, Steering::default());
             run_until(&mut app, 64 * 16, |app| {
                 app.world().get::<Hold>(ship).unwrap().crystals().units() >= 1
@@ -17643,7 +17720,7 @@ fn rigs_and_sentries_hold_onto_every_family() {
         let mut app = empty_app();
         let rock = spawn_rock_of(&mut app, family, 2, 6.0, Vec2::ZERO, turn);
         app.update();
-        set_deposit(&mut app, rock, CrystalKind::Common);
+        set_deposit(&mut app, rock, DepositKind::Common);
         let sentry = spawn_test_sentry(&mut app, rock, Vec2::Y);
         let section = app.world().get::<CrossSection>(rock).unwrap();
         let foot = Rot2::radians(-turn) * pos(&app, sentry);
@@ -17689,7 +17766,7 @@ fn pilots_find_their_way_round_every_family() {
         spawn_rock_of(&mut app, family, 4, 12.0, Vec2::ZERO, turn);
         let crystals = spawn_test_asteroid(&mut app, Vec2::new(0.0, 28.0), 3.0);
         app.update();
-        set_deposit(&mut app, crystals, CrystalKind::Common);
+        set_deposit(&mut app, crystals, DepositKind::Common);
         run_until(&mut app, 64 * 40, |app| clamp(app, ai).is_welded());
         assert!(
             clamp(&app, ai).is_welded(),
@@ -17710,7 +17787,7 @@ fn pilots_drill_every_family() {
             let ai = spawn_test_ai(&mut app, Vec2::new(0.0, -28.0));
             let rock = spawn_rock_of(&mut app, family, 6, radius, Vec2::ZERO, turn);
             app.update();
-            set_deposit(&mut app, rock, CrystalKind::Common);
+            set_deposit(&mut app, rock, DepositKind::Common);
             run_until(&mut app, 64 * 40, |app| {
                 app.world().get::<Hold>(ai).unwrap().crystals().units() >= 1
             });

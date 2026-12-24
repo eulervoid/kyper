@@ -11,7 +11,9 @@
 //! beacon turns, sweeping an amber light round it, its running lamps chase towards the rock,
 //! floodlights light the rock round the bit and the hopper glows in its crystals' colour (the
 //! sim's `LightSource` adds its work lights' pool, `lighting::lamps`); a loose rig is dark.
-//! Presentation only: the sim's `Drill` and `MiningRig` say what happens.
+//! A compressing rig's jaws close on the glowing bed between them as the commons for the next
+//! unit come in, then slam shut with a flash and a thud, and open again ([`RigPressed`]).
+//! Presentation only: the sim's `Drill` and `Rig` say what happens.
 
 use std::f32::consts::{PI, TAU};
 
@@ -28,7 +30,8 @@ use crate::input::{AttachPressed, ItemUsed};
 use crate::lighting::{LightPool, SceneBuffers, SceneMaterial, SightFog, scene_material};
 use crate::machine::no_room_text;
 use crate::models::{
-    CLAMP_FOREARM_LENGTH, CLAMP_UPPER_ARM_LENGTH, Model, ModelLamp, Models, RIG_BEACON_SEAT,
+    CLAMP_FOREARM_LENGTH, CLAMP_UPPER_ARM_LENGTH, COMPRESSING_RIG_BEACON_SEAT,
+    COMPRESSING_RIG_BIT_SEAT, COMPRESSING_RIG_PRESS_AT, Model, ModelLamp, Models, RIG_BEACON_SEAT,
     RIG_BIT_LENGTH, RIG_BIT_SEAT,
 };
 use crate::render::crystal_color;
@@ -36,7 +39,8 @@ use crate::ui::colors;
 use crate::units;
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Startup, create_boom_assets)
+    app.add_message::<RigPressed>()
+        .add_systems(Startup, create_boom_assets)
         .add_observer(add_rig_visuals)
         .add_observer(add_ship_drill_visuals)
         .add_systems(
@@ -44,7 +48,11 @@ pub fn plugin(app: &mut App) {
             (
                 (explain_refused_attaching, explain_refused_rigs)
                     .run_if(in_state(GameState::Match)),
-                (run_ship_drills, run_rig_bits, run_rig_lights),
+                (
+                    run_ship_drills,
+                    run_rig_bits,
+                    (run_presses, run_rig_lights).chain(),
+                ),
             ),
         );
 }
@@ -79,13 +87,30 @@ const FLOOD_LIGHT: LightPool = LightPool {
     brightness: 3.0,
     color: LinearRgba::rgb(1.4, 1.3, 1.1),
 };
-/// The hopper's glow, at the hopper (m, in the rig's frame); coloured by its crystals.
-const HOPPER_LIGHT_AT: Vec2 = Vec2::new(0.45, 0.43);
+/// The hopper's glow, coloured by its crystals.
 const HOPPER_LIGHT_RADIUS: f32 = 3.5;
 const HOPPER_LIGHT_BRIGHTNESS: f32 = 1.5;
+/// How far (m) a press's jaws stand from the middle of its bed, open and pressing.
+const JAW_GAP: (f32, f32) = (0.28, 0.05);
+/// How far (0..1) they have closed when all but the last commons for a unit are in: the rest
+/// they do at once.
+const JAWS_BEFORE_PRESSING: f32 = 0.7;
+/// How fast (1/s) they follow what is in the store.
+const JAW_SPEED: f32 = 7.0;
+/// How long (s) the flash of a press lasts, and how long the jaws stay shut.
+const PRESS_FLASH_SECS: f32 = 0.9;
+const PRESS_SHUT_SECS: f32 = 0.35;
+/// The light on a press's bed: with nothing in it, how much brighter it gets as it fills, and
+/// the flash.
+const PRESS_LIGHT_RADIUS: f32 = 5.0;
+const PRESS_LIGHT_BRIGHTNESS: (f32, f32, f32) = (0.6, 1.2, 7.0);
 
 /// Why a rig can't be set on a bare rock.
 const NO_CRYSTALS: &str = "NO CRYSTALS IN THIS ROCK: FIND ONE THAT GLOWS";
+
+/// Why a compressing rig can't be set on a rock with rare or exotic crystals.
+const WRONG_CRYSTALS: &str =
+    "THE COMPRESSING RIG PRESSES COMMON CRYSTALS ONLY: FIND A ROCK THAT GLOWS TEAL";
 
 /// A press of the attach button that starts nothing says why in the HUD, by the sim's own
 /// rules ([`dock_spot`], [`machine_to_pack`], [`clamp_spot`]). A press that lets go says nothing.
@@ -159,14 +184,14 @@ fn explain_refused_rigs(
     ships: Query<(&Position, &Turret, &Hold, &Survey), Without<ShipInactive>>,
 ) {
     for used in uses.read() {
-        if used.kind != ItemKind::MiningRig {
+        let Some(kind) = RigKind::of_item(used.kind) else {
             continue;
-        }
+        };
         let Ok((position, turret, hold, survey)) = ships.get(used.ship) else {
             continue;
         };
         let refusal = rig_spot(
-            &config, &spatial, &rocks, used.ship, position.0, turret, hold, survey,
+            &config, kind, &spatial, &rocks, used.ship, position.0, turret, hold, survey,
         )
         .err();
         let text = match refusal {
@@ -179,6 +204,7 @@ fn explain_refused_rigs(
                 )
             }
             Some(RigRefusal::NoCrystals) => NO_CRYSTALS.to_string(),
+            Some(RigRefusal::WrongCrystals) => WRONG_CRYSTALS.to_string(),
         };
         notices.write(HudNotice {
             ship: used.ship,
@@ -236,21 +262,91 @@ enum RigLight {
     Flood,
     /// The hopper's glow, in its crystals' colour.
     Hopper,
+    /// The bed of a compressing rig's press, brighter the more is on it, flashing as it presses.
+    Press,
 }
 
-fn add_rig_visuals(add: On<Add<MiningRig>>, models: Res<Models>, mut commands: Commands) {
+/// Where the parts of a kind of rig are, in its frame (m).
+struct RigLayout {
+    base: Model,
+    /// Where the bit leaves its guide, on the y axis.
+    bit_seat: f32,
+    beacon_seat: Vec3,
+    /// The middle of the window over its store.
+    hopper_at: Vec2,
+}
+
+impl RigLayout {
+    fn of(kind: RigKind) -> Self {
+        match kind {
+            RigKind::Mining => Self {
+                base: Model::RigBase,
+                bit_seat: RIG_BIT_SEAT,
+                beacon_seat: RIG_BEACON_SEAT,
+                hopper_at: Vec2::new(0.45, 0.43),
+            },
+            RigKind::Compressing => Self {
+                base: Model::CompressingRigBase,
+                bit_seat: COMPRESSING_RIG_BIT_SEAT,
+                beacon_seat: COMPRESSING_RIG_BEACON_SEAT,
+                hopper_at: Vec2::new(0.69, -0.4),
+            },
+        }
+    }
+}
+
+/// A compressing rig pressed a unit of condensed crystal: its sound (`audio`).
+#[derive(Message, Clone, Copy)]
+pub struct RigPressed {
+    pub rig: Entity,
+    pub at: Vec2,
+}
+
+/// How a compressing rig's press is drawn now.
+#[derive(Component, Default)]
+struct PressLook {
+    /// The commons in its store when it was last drawn: fewer now means it has pressed.
+    commons: u32,
+    /// How far (0..1) the jaws have closed.
+    closed: f32,
+    /// Seconds since it last pressed, if it has lately.
+    pressed_secs: Option<f32>,
+}
+
+/// One of the two jaws of a press, a child of its rig: the right one (`1`) or the left (`-1`).
+#[derive(Component)]
+struct RigJaw {
+    side: f32,
+}
+
+/// On `Machine`, as that says which kind of rig it is.
+fn add_rig_visuals(
+    add: On<Add<Machine>>,
+    machines: Query<&Machine>,
+    models: Res<Models>,
+    mut commands: Commands,
+) {
+    let Ok(machine) = machines.get(add.entity) else {
+        return;
+    };
+    let MachineKind::Rig(kind) = machine.kind;
+    let layout = RigLayout::of(kind);
     let mut rig = commands.entity(add.entity);
-    models.insert_visuals(Model::RigBase, &mut rig, None);
+    models.insert_visuals(layout.base, &mut rig, None);
+    match kind {
+        RigKind::Mining => {}
+        RigKind::Compressing => add_press(&mut rig, &models),
+    }
     rig.with_children(|parent| {
         let mut bit = parent.spawn((
             RigBit::default(),
-            Transform::from_xyz(0.0, RIG_BIT_SEAT, 0.0).with_scale(Vec3::splat(RIG_BIT_SCALE)),
+            Transform::from_xyz(0.0, layout.bit_seat, 0.0).with_scale(Vec3::splat(RIG_BIT_SCALE)),
             Visibility::default(),
         ));
         models.insert_visuals(Model::RigBit, &mut bit, None);
         let mut beacon = parent.spawn((
             RigBeacon,
-            Transform::from_translation(RIG_BEACON_SEAT),
+            Transform::from_translation(layout.beacon_seat),
             Visibility::default(),
         ));
         models.insert_visuals(Model::RigBeacon, &mut beacon, None);
@@ -263,7 +359,7 @@ fn add_rig_visuals(add: On<Add<MiningRig>>, models: Res<Models>, mut commands: C
         parent.spawn((
             RigLight::Flood,
             off(FLOOD_LIGHT),
-            Transform::from_xyz(0.0, RIG_BIT_SEAT - FLOOD_LIGHT_REACH, 0.0),
+            Transform::from_xyz(0.0, layout.bit_seat - FLOOD_LIGHT_REACH, 0.0),
         ));
         parent.spawn((
             RigLight::Hopper,
@@ -272,9 +368,112 @@ fn add_rig_visuals(add: On<Add<MiningRig>>, models: Res<Models>, mut commands: C
                 brightness: HOPPER_LIGHT_BRIGHTNESS,
                 color: LinearRgba::BLACK,
             }),
-            Transform::from_translation(HOPPER_LIGHT_AT.extend(0.0)),
+            Transform::from_translation(layout.hopper_at.extend(0.0)),
         ));
     });
+}
+
+/// The jaws of a compressing `rig`'s press and the light on its bed.
+fn add_press(rig: &mut EntityCommands, models: &Models) {
+    rig.insert(PressLook::default());
+    rig.with_children(|parent| {
+        for side in [1.0, -1.0] {
+            let turn = if side > 0.0 { 0.0 } else { PI };
+            let mut jaw = parent.spawn((
+                RigJaw { side },
+                jaw_place(side, 0.0).with_rotation(Quat::from_rotation_z(turn)),
+                Visibility::default(),
+            ));
+            models.insert_visuals(Model::CompressingRigJaw, &mut jaw, None);
+        }
+        parent.spawn((
+            RigLight::Press,
+            LightPool {
+                radius: PRESS_LIGHT_RADIUS,
+                brightness: 0.0,
+                color: LinearRgba::BLACK,
+            },
+            Transform::from_translation(COMPRESSING_RIG_PRESS_AT.extend(0.0)),
+        ));
+    });
+}
+
+/// Where the jaw on `side` is, `closed` (0..1) so far.
+fn jaw_place(side: f32, closed: f32) -> Transform {
+    let gap = JAW_GAP.0.lerp(JAW_GAP.1, closed);
+    let at = COMPRESSING_RIG_PRESS_AT + Vec2::X * side * gap;
+    Transform::from_translation(at.extend(0.0))
+}
+
+impl PressLook {
+    /// Follows the `commons` in the store, which fill the press to `fill` (0..1), for `secs`.
+    /// Returns whether it has just pressed.
+    fn advance(&mut self, commons: u32, fill: f32, secs: f32) -> bool {
+        let presses = commons < self.commons;
+        self.commons = commons;
+        self.pressed_secs = if presses {
+            Some(0.0)
+        } else {
+            self.pressed_secs
+                .map(|pressed_secs| pressed_secs + secs)
+                .filter(|pressed_secs| *pressed_secs < PRESS_FLASH_SECS)
+        };
+        self.closed = match self.pressed_secs {
+            Some(pressed_secs) if pressed_secs < PRESS_SHUT_SECS => 1.0,
+            Some(_) | None => {
+                let wanted = fill.min(1.0) * JAWS_BEFORE_PRESSING;
+                self.closed + (wanted - self.closed) * (1.0 - (-JAW_SPEED * secs).exp())
+            }
+        };
+        presses
+    }
+
+    fn light(&self, fill: f32) -> LightPool {
+        let (idle, filled, flash) = PRESS_LIGHT_BRIGHTNESS;
+        let flash_left = self
+            .pressed_secs
+            .map_or(0.0, |pressed_secs| 1.0 - pressed_secs / PRESS_FLASH_SECS);
+        LightPool {
+            radius: PRESS_LIGHT_RADIUS,
+            brightness: idle + filled * fill + flash * flash_left.powi(2),
+            color: crystal_color(CrystalKind::Condensed).to_linear(),
+        }
+    }
+}
+
+/// Moves the jaws of each compressing rig with what is in its store. A loose one's stop.
+fn run_presses(
+    time: Res<Time>,
+    config: Res<RigConfig>,
+    mut rigs: Query<(
+        Entity,
+        &Rig,
+        &Machine,
+        &GlobalTransform,
+        &mut PressLook,
+        &Children,
+    )>,
+    mut jaws: Query<(&RigJaw, &mut Transform)>,
+    mut pressed: MessageWriter<RigPressed>,
+) {
+    for (entity, rig, machine, rig_transform, mut look, children) in &mut rigs {
+        if !machine.is_working() {
+            continue;
+        }
+        let commons = rig.store.units_of(CrystalKind::Common);
+        let fill = config.press_fill(&rig.store);
+        if look.advance(commons, fill, time.delta_secs()) {
+            pressed.write(RigPressed {
+                rig: entity,
+                at: rig_transform.translation().truncate(),
+            });
+        }
+        for &child in children {
+            if let Ok((jaw, mut transform)) = jaws.get_mut(child) {
+                transform.translation = jaw_place(jaw.side, look.closed).translation;
+            }
+        }
+    }
 }
 
 /// A drilling rig's lights: the beacon turns and sweeps its light round, the lamps glow (the
@@ -284,7 +483,8 @@ fn add_rig_visuals(add: On<Add<MiningRig>>, models: Res<Models>, mut commands: C
 fn run_rig_lights(
     time: Res<Time>,
     models: Res<Models>,
-    rigs: Query<(&Machine, &Children), With<MiningRig>>,
+    config: Res<RigConfig>,
+    rigs: Query<(&Machine, &Rig, Option<&PressLook>, &Children)>,
     deposits: Query<&CrystalDeposit>,
     mut beacons: Query<(&mut Transform, &Children), With<RigBeacon>>,
     mut lamps: Query<(
@@ -295,15 +495,24 @@ fn run_rig_lights(
     mut lights: Query<(&RigLight, &mut LightPool, &mut Transform), Without<RigBeacon>>,
 ) {
     let beacon_angle = time.elapsed_secs() * BEACON_SPIN;
-    for (rig, children) in &rigs {
-        let (drilling, crystals) = match rig.state {
+    for (machine, rig, press, children) in &rigs {
+        let MachineKind::Rig(kind) = machine.kind;
+        let layout = RigLayout::of(kind);
+        let (drilling, deposit) = match machine.state {
             MachineState::Working { weld, .. } => (
                 true,
                 deposits.get(weld.asteroid).ok().map(|deposit| deposit.kind),
             ),
             MachineState::Loose => (false, None),
         };
-        let hopper = crystals.and_then(|kind| models.rig_hopper(kind));
+        // What its hopper holds, and the look of the rim round it if that depends on the rock.
+        let (crystals, hopper) = match kind {
+            RigKind::Mining => (
+                deposit.map(DepositKind::crystal),
+                deposit.and_then(|kind| models.rig_hopper(kind)),
+            ),
+            RigKind::Compressing => (Some(CrystalKind::Condensed), None),
+        };
         switch_rig_lamps(&mut lamps, children, drilling, hopper);
         for &child in children {
             if let Ok((mut transform, beacon_children)) = beacons.get_mut(child) {
@@ -318,7 +527,7 @@ fn run_rig_lights(
             let wanted = match light {
                 RigLight::Beacon => {
                     let reach = Vec2::from_angle(beacon_angle) * BEACON_LIGHT_REACH;
-                    transform.translation = (RIG_BEACON_SEAT.truncate() + reach).extend(0.0);
+                    transform.translation = (layout.beacon_seat.truncate() + reach).extend(0.0);
                     BEACON_LIGHT
                 }
                 RigLight::Flood => FLOOD_LIGHT,
@@ -328,6 +537,10 @@ fn run_rig_lights(
                     color: crystals
                         .map_or(LinearRgba::BLACK, |kind| crystal_color(kind).to_linear()),
                 },
+                RigLight::Press => {
+                    let Some(press) = press else { continue };
+                    press.light(config.press_fill(&rig.store))
+                }
             };
             *pool = if drilling {
                 wanted
@@ -376,7 +589,7 @@ fn switch_rig_lamps(
 fn run_rig_bits(
     time: Res<Time>,
     hit_assets: Res<HitAssets>,
-    rigs: Query<(&Machine, &GlobalTransform, Option<&Propagate<RenderLayers>>), With<MiningRig>>,
+    rigs: Query<(&Machine, &GlobalTransform, Option<&Propagate<RenderLayers>>), With<Rig>>,
     mut bits: Query<(&mut RigBit, &ChildOf, &mut Transform)>,
     mut commands: Commands,
 ) {
@@ -385,20 +598,22 @@ fn run_rig_bits(
         let Ok((rig, rig_transform, layers)) = rigs.get(child_of.parent()) else {
             continue;
         };
+        let MachineKind::Rig(kind) = rig.kind;
+        let bit_seat = RigLayout::of(kind).bit_seat;
         if !rig.is_working() {
-            transform.translation.y = RIG_BIT_SEAT;
+            transform.translation.y = bit_seat;
             continue;
         }
         let phase = (now / RIG_PLUNGE_SECS * TAU).sin() * 0.5 + 0.5;
         let plunge = RIG_PLUNGE.0 + (RIG_PLUNGE.1 - RIG_PLUNGE.0) * phase;
-        transform.translation.y = RIG_BIT_SEAT - plunge;
+        transform.translation.y = bit_seat - plunge;
         transform.rotation = Quat::from_rotation_y(now * BIT_SPIN);
         if now >= bit.next_dust_secs
             && let Some(Propagate(layers)) = layers
         {
             bit.next_dust_secs = now + DUST_SECS;
             let down = rig_transform.rotation() * Vec3::NEG_Y;
-            let bite = rig_transform.translation() + down * -RIG_BIT_SEAT;
+            let bite = rig_transform.translation() + down * -bit_seat;
             spawn_drill_dust(
                 &mut commands,
                 &hit_assets,

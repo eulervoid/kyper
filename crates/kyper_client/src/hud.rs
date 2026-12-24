@@ -45,10 +45,10 @@ use crate::input::{ControlledShip, InventoryWorld};
 use crate::item_menu::{ReadyItem, ready_item};
 use crate::prompt::{PromptText, prompt};
 use crate::render::{
-    CHARGE_CANNON_COLOR, DECOY_COLOR, DROPPED_MINE_COLOR, EMP_COLOR, FLARE_COLOR,
-    GRENADE_LAUNCHER_COLOR, ION_CANNON_COLOR, MINING_LASER_COLOR, MINING_RIG_COLOR, PROBE_COLOR,
-    REPAIR_KIT_COLOR, ROCKET_COLOR, SHIELD_CHARGE_COLOR, SMOKE_COLOR, WARP_BEACON_COLOR,
-    crystal_color, evac_color,
+    CHARGE_CANNON_COLOR, COMPRESSING_RIG_COLOR, DECOY_COLOR, DROPPED_MINE_COLOR, EMP_COLOR,
+    FLARE_COLOR, GRENADE_LAUNCHER_COLOR, ION_CANNON_COLOR, MINING_LASER_COLOR, MINING_RIG_COLOR,
+    PROBE_COLOR, REPAIR_KIT_COLOR, ROCKET_COLOR, SHIELD_CHARGE_COLOR, SMOKE_COLOR,
+    WARP_BEACON_COLOR, crystal_color, evac_color,
 };
 use crate::roster::InputDevice;
 use crate::shield::ShieldImpact;
@@ -256,6 +256,18 @@ struct ConcealmentFill;
 #[derive(Component)]
 struct ThreatMark;
 
+/// The edges along the top and bottom of a hold gauge's run.
+pub(crate) const RUN_EDGE: UiRect = UiRect::vertical(Val::Px(1.0));
+
+/// The colour of those edges for a kind of crystal: a compact kind shares its colour with a
+/// mined one, but its run is framed in white.
+pub(crate) fn crystal_run_edge(kind: CrystalKind) -> Color {
+    match kind {
+        CrystalKind::Common | CrystalKind::Rare | CrystalKind::Exotic => Color::NONE,
+        CrystalKind::Condensed | CrystalKind::Fused => colors::HUD_HIGHLIGHT,
+    }
+}
+
 pub(crate) fn item_name(kind: ItemKind) -> &'static str {
     match kind {
         ItemKind::ShieldCharge => "CHG",
@@ -271,6 +283,7 @@ pub(crate) fn item_name(kind: ItemKind) -> &'static str {
         ItemKind::Smoke => "SMK",
         ItemKind::Decoy => "DCY",
         ItemKind::MiningRig => "RIG",
+        ItemKind::CompressingRig => "CMP",
         ItemKind::WarpBeacon => "WRP",
     }
 }
@@ -287,6 +300,7 @@ pub(crate) fn item_color(kind: ItemKind) -> Color {
         ItemKind::Smoke => SMOKE_COLOR,
         ItemKind::Decoy => DECOY_COLOR,
         ItemKind::MiningRig => MINING_RIG_COLOR,
+        ItemKind::CompressingRig => COMPRESSING_RIG_COLOR,
         ItemKind::WarpBeacon => WARP_BEACON_COLOR,
     }
 }
@@ -677,15 +691,21 @@ fn spawn_strip(commands: &mut Commands, font: &UiFont, camera: Entity) {
                     HoldRun::Crystals(kind) => crystal_color(kind),
                     HoldRun::Gear => colors::HUD_TEXT,
                 };
+                let edge = match run {
+                    HoldRun::Crystals(kind) => crystal_run_edge(kind),
+                    HoldRun::Gear => Color::NONE,
+                };
                 commands
                     .spawn((
                         run,
                         Node {
                             height: percent(100),
                             width: percent(0),
+                            border: RUN_EDGE,
                             ..default()
                         },
                         BackgroundColor(color),
+                        BorderColor::all(edge),
                     ))
                     .id()
             })

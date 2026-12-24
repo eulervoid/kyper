@@ -4,7 +4,7 @@
     cd tools/cad && uv run python build.py --finishes
 
 Writes the models (`MODELS`: the ships' turrets and modules, the hazards, the Guards, the
-items, sentry, derelicts, transport and its docking arms, base station, canister, mining rig and clamp arms) straight to the
+items, sentry, derelicts, transport and its docking arms, base station, canister, rigs and clamp arms) straight to the
 client's `assets/models/`. Naming models builds only those. Builds run in parallel. With
 `--render`, Blender renders previews of them into the given directory (see `render.py`).
 `--finishes` builds nothing: it writes the finishes in `style.py` into the exported models.
@@ -19,7 +19,7 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 
 from build123d import export_gltf
 
-from kyper_cad import bow, canister, clamp, derelicts, hazards, items, modules, rig, sentry, station, style, transport, turrets
+from kyper_cad import bow, canister, clamp, compressing_rig, derelicts, hazards, items, modules, rig, sentry, station, style, transport, turrets
 
 BLENDER = "/Applications/Blender.app/Contents/MacOS/Blender"
 MODELS_DIR = pathlib.Path(__file__).resolve().parents[2] / "crates/kyper_client/assets/models"
@@ -43,6 +43,8 @@ MODELS = {
     "rig_base": rig.base,
     "rig_bit": rig.bit,
     "rig_beacon": rig.beacon,
+    "compressing_rig_base": compressing_rig.base,
+    "compressing_rig_jaw": compressing_rig.jaw,
     "clamp_upper_arm": clamp.upper_arm,
     "clamp_forearm": clamp.forearm,
     "mine": hazards.mine,

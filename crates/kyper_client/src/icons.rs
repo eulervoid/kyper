@@ -47,7 +47,8 @@ pub const RING_STEPS: u8 = 32;
 pub enum Icon {
     Shield,
     Hull,
-    /// An item, weapon, module or crystals: these a cut gem, whatever their kind.
+    /// An item, weapon, module or crystals: mined ones are a cut gem, whatever their kind,
+    /// compact ones a pressed block.
     Thing(Thing),
     /// No item is ready: an empty slot.
     NoItem,
@@ -117,7 +118,11 @@ impl Icon {
             }
             Icon::Thing(Thing::Valuable(kind)) => valuable(sketch, kind),
             Icon::Thing(Thing::Material(kind)) => material(sketch, kind),
-            Icon::Thing(Thing::Crystal(_)) => crystal(sketch),
+            Icon::Thing(Thing::Crystal(kind)) => match kind {
+                CrystalKind::Common | CrystalKind::Rare | CrystalKind::Exotic => crystal(sketch),
+                CrystalKind::Condensed => condensed_crystal(sketch),
+                CrystalKind::Fused => fused_crystal(sketch),
+            },
             Icon::NoItem => {
                 sketch.dash = Some(2.0);
                 sketch.ink = 0.6;
@@ -664,6 +669,15 @@ fn item(sketch: &mut Sketch, kind: ItemKind) {
             sketch.polygon(&ship_outline((1.5, 1.0), 11.0));
             sketch.dash = None;
             sketch.fill_circle((7.0, 7.5), 1.2);
+        }
+        // The drill between the jaws of its press.
+        ItemKind::CompressingRig => {
+            sketch.polygon(&[(1.0, 1.5), (4.0, 1.5), (4.0, 7.5), (1.0, 7.5)]);
+            sketch.polygon(&[(10.0, 1.5), (13.0, 1.5), (13.0, 7.5), (10.0, 7.5)]);
+            sketch.fill_circle((7.0, 4.5), 1.4);
+            sketch.polyline(&[(4.5, 9.0), (9.5, 9.0), (7.0, 12.5), (4.5, 9.0)]);
+            sketch.ink = 0.6;
+            sketch.line((1.0, 13.0), (13.0, 13.0));
         }
         ItemKind::MiningRig => {
             sketch.polyline(&[(2.0, 12.5), (7.0, 5.0), (12.0, 12.5)]);
@@ -1239,6 +1253,31 @@ fn crystal(sketch: &mut Sketch) {
     ]);
 }
 
+/// A pressed block, seen from a corner.
+fn condensed_crystal(sketch: &mut Sketch) {
+    let center = (7.0, 7.0);
+    let corner = |index: usize| on_circle(center, 6.0, index as f32 * TAU / 6.0);
+    sketch.polygon(&(0..6).map(corner).collect::<Vec<_>>());
+    sketch.ink = 0.6;
+    for index in [1, 3, 5] {
+        sketch.line(center, corner(index));
+    }
+}
+
+/// A hexagon grown together round a core.
+fn fused_crystal(sketch: &mut Sketch) {
+    let center = (7.0, 7.0);
+    let ring = |radius: f32| -> Vec<Point> {
+        (0..6)
+            .map(|index| on_circle(center, radius, index as f32 * TAU / 6.0))
+            .collect()
+    };
+    sketch.polygon(&ring(6.0));
+    sketch.fill_circle(center, 1.6);
+    sketch.ink = 0.6;
+    sketch.polygon(&ring(3.6));
+}
+
 /// Banked: an arrow down into a tray.
 fn banked(sketch: &mut Sketch) {
     sketch.polyline(&[(1.0, 6.5), (1.0, 11.5), (11.0, 11.5), (11.0, 6.5)]);
@@ -1289,6 +1328,8 @@ mod tests {
                 Icon::Hull,
                 Icon::Banked,
                 Icon::Thing(Thing::Crystal(CrystalKind::Common)),
+                Icon::Thing(Thing::Crystal(CrystalKind::Condensed)),
+                Icon::Thing(Thing::Crystal(CrystalKind::Fused)),
                 Icon::Thing(Thing::Valuable(Valuable::Relic)),
                 Icon::Thing(Thing::Valuable(Valuable::DataCore(Rarity::Rare))),
                 Icon::Thing(Thing::Material(MaterialKind::Scrap)),

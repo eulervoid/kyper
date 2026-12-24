@@ -57,6 +57,7 @@ fn item_rarity(kind: ItemKind) -> Rarity {
         | ItemKind::EmpRocket
         | ItemKind::EmpMine
         | ItemKind::MiningRig => Rarity::Rare,
+        ItemKind::CompressingRig => Rarity::Exotic,
         ItemKind::WarpBeacon => Rarity::Legendary,
     }
 }
@@ -100,8 +101,8 @@ fn material_rarity(kind: MaterialKind) -> Rarity {
 fn crystal_rarity(kind: CrystalKind) -> Rarity {
     match kind {
         CrystalKind::Common => Rarity::Common,
-        CrystalKind::Rare => Rarity::Rare,
-        CrystalKind::Exotic => Rarity::Exotic,
+        CrystalKind::Rare | CrystalKind::Condensed => Rarity::Rare,
+        CrystalKind::Exotic | CrystalKind::Fused => Rarity::Exotic,
     }
 }
 

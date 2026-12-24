@@ -1,6 +1,6 @@
 //! Crystals: the extraction resource (`docs/PLAN.md` §6.2).
 //!
-//! A few rocks hold a [`CrystalDeposit`] of one [`CrystalKind`], which runs through the whole
+//! A few rocks hold a [`CrystalDeposit`] of one [`DepositKind`], which runs through the whole
 //! rock and never runs dry. Its **richness** is how many units a second the rock yields at
 //! most, shared by all that drill it ([`crate::drill`]): ships, anywhere on the rock, and
 //! mining rigs ([`crate::rig`]). A **motherlode** is a big rock rich enough for several of them.
@@ -30,8 +30,10 @@ use crate::pickup::{Pickup, PickupConfig, pickup_physics};
 use crate::rng::SimRng;
 use crate::{SimSet, is_authoritative};
 
-/// The kinds of crystal, by worth: the same weight, but a rare unit sells for 4 common
-/// ones and an exotic one for 12. A rock holds one kind.
+/// The kinds of crystal. A unit of each weighs the same, but they differ in worth
+/// ([`CrystalKind::credits`]). Common, rare and exotic ones are mined ([`DepositKind`]);
+/// condensed and fused ones are compact: made by machines out of those, for less than they
+/// were worth but far lighter.
 #[derive(
     Reflect,
     Debug,
@@ -51,12 +53,21 @@ pub enum CrystalKind {
     Common,
     Rare,
     Exotic,
+    /// Pressed out of commons by a compressing rig ([`crate::rig`]).
+    Condensed,
+    /// Made of common and rare ones by a synthesizer. None is made yet.
+    Fused,
 }
 
 impl CrystalKind {
     /// From the most valuable down.
-    pub const BY_WORTH: [CrystalKind; 3] =
-        [CrystalKind::Exotic, CrystalKind::Rare, CrystalKind::Common];
+    pub const BY_WORTH: [CrystalKind; 5] = [
+        CrystalKind::Exotic,
+        CrystalKind::Fused,
+        CrystalKind::Condensed,
+        CrystalKind::Rare,
+        CrystalKind::Common,
+    ];
 
     /// Credits a unit sells for at the base station: the one source of its value, which
     /// `kyper_profile::price` follows.
@@ -64,8 +75,38 @@ impl CrystalKind {
         match self {
             CrystalKind::Common => 1,
             CrystalKind::Rare => 4,
+            CrystalKind::Condensed => 6,
+            CrystalKind::Fused => 10,
             CrystalKind::Exotic => 12,
         }
+    }
+}
+
+/// The kinds of crystal that grow in rocks, one per rock, and so can be mined.
+#[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DepositKind {
+    Common,
+    Rare,
+    Exotic,
+}
+
+impl DepositKind {
+    /// From the most valuable down.
+    pub const BY_WORTH: [DepositKind; 3] =
+        [DepositKind::Exotic, DepositKind::Rare, DepositKind::Common];
+
+    /// The crystals that come out of it.
+    pub fn crystal(self) -> CrystalKind {
+        match self {
+            DepositKind::Common => CrystalKind::Common,
+            DepositKind::Rare => CrystalKind::Rare,
+            DepositKind::Exotic => CrystalKind::Exotic,
+        }
+    }
+
+    /// Credits a unit out of it sells for.
+    pub fn credits(self) -> u32 {
+        self.crystal().credits()
     }
 }
 
@@ -75,6 +116,8 @@ pub struct Crystals {
     common: u32,
     rare: u32,
     exotic: u32,
+    condensed: u32,
+    fused: u32,
 }
 
 impl Crystals {
@@ -82,6 +125,8 @@ impl Crystals {
         common: 0,
         rare: 0,
         exotic: 0,
+        condensed: 0,
+        fused: 0,
     };
 
     /// `units` of `kind`.
@@ -97,6 +142,8 @@ impl Crystals {
             CrystalKind::Common => self.common,
             CrystalKind::Rare => self.rare,
             CrystalKind::Exotic => self.exotic,
+            CrystalKind::Condensed => self.condensed,
+            CrystalKind::Fused => self.fused,
         }
     }
 
@@ -105,12 +152,17 @@ impl Crystals {
             CrystalKind::Common => &mut self.common,
             CrystalKind::Rare => &mut self.rare,
             CrystalKind::Exotic => &mut self.exotic,
+            CrystalKind::Condensed => &mut self.condensed,
+            CrystalKind::Fused => &mut self.fused,
         }
     }
 
     /// Units of every kind together.
     pub fn units(&self) -> u32 {
-        self.common + self.rare + self.exotic
+        CrystalKind::BY_WORTH
+            .into_iter()
+            .map(|kind| self.units_of(kind))
+            .sum()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -185,7 +237,7 @@ pub struct CrystalConfig {
     pub min_deposit_radius: f32,
     /// Motherlodes in a match, on top of the other deposits, both inclusive.
     pub motherlodes: RangeInclusive<usize>,
-    pub motherlode_kind: CrystalKind,
+    pub motherlode_kind: DepositKind,
     /// How big they are (m), both inclusive.
     pub motherlode_radius: RangeInclusive<f32>,
     /// How rich deposits are, both inclusive: how many ships' drills
@@ -222,7 +274,7 @@ impl Default for CrystalConfig {
             exotic_max_depth: 80.0,
             min_deposit_radius: 4.0,
             motherlodes: 1..=2,
-            motherlode_kind: CrystalKind::Rare,
+            motherlode_kind: DepositKind::Rare,
             // The biggest rocks there are.
             motherlode_radius: 10.5..=12.0,
             drills_fed: 0.6..=1.2,
@@ -240,29 +292,29 @@ impl Default for CrystalConfig {
 
 impl CrystalConfig {
     /// How many rocks get a deposit of `kind`.
-    pub fn deposits(&self, kind: CrystalKind) -> usize {
+    pub fn deposits(&self, kind: DepositKind) -> usize {
         match kind {
-            CrystalKind::Common => self.common_deposits,
-            CrystalKind::Rare => self.rare_deposits,
-            CrystalKind::Exotic => self.exotic_deposits,
+            DepositKind::Common => self.common_deposits,
+            DepositKind::Rare => self.rare_deposits,
+            DepositKind::Exotic => self.exotic_deposits,
         }
     }
 
     /// How many rocks hide a vein of `kind`.
-    pub fn hidden_veins(&self, kind: CrystalKind) -> usize {
+    pub fn hidden_veins(&self, kind: DepositKind) -> usize {
         match kind {
-            CrystalKind::Common => 0,
-            CrystalKind::Rare => self.rare_hidden_veins,
-            CrystalKind::Exotic => self.exotic_hidden_veins,
+            DepositKind::Common => 0,
+            DepositKind::Rare => self.rare_hidden_veins,
+            DepositKind::Exotic => self.exotic_hidden_veins,
         }
     }
 
     /// How far (m) from the asteroid field's edge a rock may lie at most to hold `kind`.
-    pub fn max_depth(&self, kind: CrystalKind) -> f32 {
+    pub fn max_depth(&self, kind: DepositKind) -> f32 {
         match kind {
-            CrystalKind::Common => f32::INFINITY,
-            CrystalKind::Rare => self.rare_max_depth,
-            CrystalKind::Exotic => self.exotic_max_depth,
+            DepositKind::Common => f32::INFINITY,
+            DepositKind::Rare => self.rare_max_depth,
+            DepositKind::Exotic => self.exotic_max_depth,
         }
     }
 
@@ -276,14 +328,14 @@ impl CrystalConfig {
 #[derive(Component, Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 pub struct CrystalDeposit {
-    pub kind: CrystalKind,
+    pub kind: DepositKind,
     /// The most units a second the rock yields, to all that drill it together.
     pub richness: f32,
 }
 
 impl CrystalDeposit {
     /// A deposit of `kind` that keeps `drills` ships' drills busy.
-    pub fn feeding(kind: CrystalKind, drills: f32, drill_config: &DrillConfig) -> Self {
+    pub fn feeding(kind: DepositKind, drills: f32, drill_config: &DrillConfig) -> Self {
         Self {
             kind,
             richness: drills * drill_config.rate(kind),
@@ -320,7 +372,7 @@ impl CrystalDeposit {
     /// so that they are exact on average.
     pub(crate) fn blasted(&self, rng: &mut SimRng, config: &CrystalConfig) -> Crystals {
         let units = whole_units(rng, self.richness * config.blasted_secs);
-        Crystals::of(self.kind, units)
+        Crystals::of(self.kind.crystal(), units)
     }
 
     /// What of a broken rock's deposit is blasted out, and what its fragments share by area.
@@ -384,10 +436,10 @@ pub(crate) fn choose_deposit_rocks(
     arena: &ArenaConfig,
     config: &CrystalConfig,
     taken: &[usize],
-    count_of: impl Fn(CrystalKind) -> usize,
-) -> Vec<(usize, CrystalKind)> {
-    let mut chosen: Vec<(usize, CrystalKind)> = Vec::new();
-    for kind in CrystalKind::BY_WORTH {
+    count_of: impl Fn(DepositKind) -> usize,
+) -> Vec<(usize, DepositKind)> {
+    let mut chosen: Vec<(usize, DepositKind)> = Vec::new();
+    for kind in DepositKind::BY_WORTH {
         let max_depth = config.max_depth(kind);
         let mut candidates: Vec<usize> = (0..rocks.len())
             .filter(|&index| {
@@ -508,12 +560,38 @@ fn spill_broken_deposits(
 mod tests {
     use super::*;
 
+    /// Whatever counts crystals does so by [`CrystalKind::BY_WORTH`]: all kinds are in it, the
+    /// most valuable first, and none is lost on the way from one store to another.
+    #[test]
+    fn every_kind_is_counted() {
+        assert!(CrystalKind::BY_WORTH.is_sorted_by_key(|kind| std::cmp::Reverse(kind.credits())));
+        let mut crystals = Crystals::NONE;
+        for (index, kind) in CrystalKind::BY_WORTH.into_iter().enumerate() {
+            crystals.add(Crystals::of(kind, index as u32 + 1));
+        }
+        assert_eq!(crystals.units(), 15);
+        assert_eq!(crystals.credits(), 12 + 2 * 10 + 3 * 6 + 4 * 4 + 5);
+        assert_eq!(crystals.kinds().count(), 5);
+
+        let taken = crystals.take(4);
+        let kinds: Vec<_> = taken.kinds().collect();
+        assert_eq!(
+            kinds,
+            [
+                (CrystalKind::Exotic, 1),
+                (CrystalKind::Fused, 2),
+                (CrystalKind::Condensed, 1)
+            ]
+        );
+        assert_eq!(crystals.units(), 11);
+    }
+
     /// Drills on a rock get what they can take while it yields enough, and share it when it
     /// doesn't.
     #[test]
     fn drills_share_what_a_rock_yields() {
         let deposit = CrystalDeposit {
-            kind: CrystalKind::Common,
+            kind: DepositKind::Common,
             richness: 1.0,
         };
         for (rates, expected) in [

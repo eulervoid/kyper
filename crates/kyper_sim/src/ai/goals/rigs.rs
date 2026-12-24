@@ -1,6 +1,6 @@
 //! The mining rig a pilot carries, as jobs ([`super::jobs`]): set it on a rock that pays,
 //! then come back for its canisters, and pack it up before leaving the arena. The pilot
-//! remembers one rig at a time ([`OwnRig`]).
+//! remembers one rig at a time ([`OwnRig`]). Pilots use mining rigs only, no compressing ones.
 
 use bevy::prelude::*;
 
@@ -8,18 +8,18 @@ use super::jobs::{Job, approach_secs, best_rock_to_drill, is_open};
 use super::{GoalWorld, Situation, nearest};
 use crate::TICK_HZ;
 use crate::ai::{AiConfig, AiGoal, OwnRig};
-use crate::crystal::{CrystalDeposit, CrystalKind};
+use crate::crystal::{CrystalDeposit, DepositKind};
 use crate::drill::DrillConfig;
 use crate::hold::Thing;
 use crate::item::ItemKind;
 use crate::light::Sight;
-use crate::machine::Machine;
+use crate::machine::{Machine, MachineKind};
 use crate::match_loop::DeathRule;
-use crate::rig::RigConfig;
+use crate::rig::{RigConfig, RigKind};
 use crate::survey::Survey;
 
 /// The units a pilot waits for before it comes back to a rig on crystals of `kind`.
-fn units_per_visit(config: &AiConfig, rig_config: &RigConfig, kind: CrystalKind) -> u32 {
+fn units_per_visit(config: &AiConfig, rig_config: &RigConfig, kind: DepositKind) -> u32 {
     config.rig_canisters_per_visit * rig_config.canister_units(kind)
 }
 
@@ -31,7 +31,7 @@ fn drilling_ticks(
     deposit: &CrystalDeposit,
     units: u32,
 ) -> u64 {
-    let rate = rig_config.rate(deposit.kind, drill_config);
+    let rate = rig_config.rate(RigKind::Mining, deposit.kind, drill_config);
     let secs = units as f32 / deposit.yield_to(rate, rate).max(1e-6);
     (secs * TICK_HZ as f32) as u64
 }
@@ -48,13 +48,15 @@ pub(in crate::ai) fn ticks_to_first_visit(
 }
 
 /// The units a second that all rigs on `rock` together could drill out of crystals of `kind`.
-pub(super) fn rigs_rate(world: &GoalWorld, rock: Entity, kind: CrystalKind) -> f32 {
-    let rigs = world
+pub(super) fn rigs_rate(world: &GoalWorld, rock: Entity, kind: DepositKind) -> f32 {
+    world
         .rigs
         .iter()
         .filter(|(_, rig)| drills_on(rig, rock))
-        .count();
-    rigs as f32 * world.rig_config.rate(kind, &world.drill_config)
+        .map(|(_, rig)| match rig.kind {
+            MachineKind::Rig(rig) => world.rig_config.rate(rig, kind, &world.drill_config),
+        })
+        .sum()
 }
 
 /// Whether `rig` drills on `rock`.

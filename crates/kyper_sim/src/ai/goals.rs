@@ -48,7 +48,7 @@ use crate::match_loop::{MatchSettings, RunningMatch};
 use crate::megastructure::MegastructureFootprint;
 use crate::noise::{Noise, Noises};
 use crate::pickup::Pickup;
-use crate::rig::{MiningRig, RigConfig};
+use crate::rig::{Rig, RigConfig, RigKind};
 use crate::rng::SimRng;
 use crate::salvage::{Derelict, HatchContents, Salvage, SalvageConfig};
 use crate::scavenger::{Scavenger, ScavengerTask};
@@ -169,7 +169,7 @@ pub(crate) struct GoalWorld<'w, 's> {
         ),
     >,
     zones: Query<'w, 's, (Entity, &'static ExtractionZone)>,
-    rigs: Query<'w, 's, (Entity, &'static Machine), With<MiningRig>>,
+    rigs: Query<'w, 's, (Entity, &'static Machine), With<Rig>>,
     decoys: Query<'w, 's, &'static Decoy>,
 }
 
@@ -532,11 +532,13 @@ fn nearest(here: Vec2, candidates: impl Iterator<Item = (Entity, Vec2)>) -> Opti
         .min_by(|a, b| a.1.total_cmp(&b.1))
 }
 
-/// How full `hold` is (0..1) with what the pilot collects. A mining rig is heavy, and counted
+/// How full `hold` is (0..1) with what the pilot collects. A rig is heavy, and counted
 /// in, it would send the pilot home with that many crystals less.
 fn fill_without_rig(hold: &Hold, config: &HoldConfig) -> f32 {
-    let rig = Thing::Item(ItemKind::MiningRig);
-    let rigs_grams = hold.count(ItemKind::MiningRig) * config.grams(rig);
+    let rigs_grams: u32 = RigKind::ALL
+        .into_iter()
+        .map(|rig| hold.count(rig.item()) * config.grams(Thing::Item(rig.item())))
+        .sum();
     let load = hold.load_grams(config).saturating_sub(rigs_grams);
     (load as f32 / hold.capacity_grams().max(1) as f32).min(1.0)
 }

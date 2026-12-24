@@ -24,7 +24,7 @@ use crate::light::{ContactKind, LightConfig, Sight};
 use crate::mine::{Mine, MineConfig, Prey};
 use crate::part_damage::PartConditions;
 use crate::probe::{Probe, ProbeConfig};
-use crate::rig::{RigConfig, RigRocks, RigSpot, rig_spot, standing_pose};
+use crate::rig::{RigConfig, RigKind, RigRocks, RigSpot, rig_spot, standing_pose};
 use crate::rocket::RocketConfig;
 use crate::ship::{ShipControls, ShipInactive, Turret};
 use crate::slice::CrossSection;
@@ -689,6 +689,7 @@ impl Carrier<'_> {
     fn rig_spot(&self, world: &ItemWorld, rock: Entity) -> Option<RigSpot> {
         rig_spot(
             &world.rig_config,
+            RigKind::Mining,
             &world.spatial,
             &world.rocks,
             self.ship,
@@ -705,7 +706,7 @@ impl Carrier<'_> {
     /// rig is set into or that flies into it, the pilot's own ship first of all, tears it off
     /// at once.
     fn rig(&self, world: &ItemWorld, rock: Entity) -> Option<Launch> {
-        let body = &world.rig_config.body;
+        let body = &world.rig_config.of(RigKind::Mining).body;
         let spot = self.rig_spot(world, rock)?;
         let pose = standing_pose(body, &spot);
         let in_the_way = world.spatial.shape_intersections(

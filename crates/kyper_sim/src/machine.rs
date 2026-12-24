@@ -27,7 +27,7 @@ use crate::input::ShipInput;
 use crate::item::ItemKind;
 use crate::light::{Exposure, LightConfig, LightSource};
 use crate::match_loop::MatchState;
-use crate::rig::RigConfig;
+use crate::rig::{RigConfig, RigKind};
 use crate::ship::{Ship, ShipInactive};
 use crate::slice::CrossSection;
 use crate::weld::{Weld, WeldJoint, WeldStrength, Welded, joint_load, weld_holds};
@@ -71,27 +71,27 @@ pub struct MachineBody {
 /// The [`MachineBody`] of each kind of machine.
 #[derive(SystemParam)]
 pub struct MachineBodies<'w> {
-    rig: Res<'w, RigConfig>,
+    rigs: Res<'w, RigConfig>,
 }
 
 impl MachineBodies<'_> {
     pub fn of(&self, kind: MachineKind) -> &MachineBody {
         match kind {
-            MachineKind::MiningRig => &self.rig.body,
+            MachineKind::Rig(kind) => &self.rigs.of(kind).body,
         }
     }
 }
 
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MachineKind {
-    MiningRig,
+    Rig(RigKind),
 }
 
 impl MachineKind {
     /// The item it is set up from, and packed up into.
     pub fn item(self) -> ItemKind {
         match self {
-            MachineKind::MiningRig => ItemKind::MiningRig,
+            MachineKind::Rig(kind) => kind.item(),
         }
     }
 }

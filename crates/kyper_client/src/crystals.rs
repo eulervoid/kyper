@@ -2,8 +2,11 @@
 //! colour (`render::crystal_color`). In a rock they show all over its surface, in cracks and
 //! flecks the rock shader draws ([`RockMaterials`]), the more and the brighter the richer it is
 //! ([`RockGlow`]). Loose
-//! crystal pickups are small faceted gems, irregular polygons, extruded and bevelled, which
+//! crystal pickups are small faceted gems, irregular polygons, extruded and bevelled; compact ones
+//! are regular, a square block (condensed) or a six-pointed star (fused), and glow hotter. They
 //! streak as they speed up (when a ship draws them in).
+
+use std::f32::consts::TAU;
 
 use avian2d::prelude::LinearVelocity;
 use bevy::{
@@ -29,6 +32,8 @@ const GEM_VARIANTS: usize = 8;
 const GEM_CORNERS: std::ops::RangeInclusive<usize> = 3..=6;
 /// Visual radius of a loose crystal pickup (its collider is larger, `PickupConfig::radius`).
 const PICKUP_GEM_RADIUS: f32 = 0.2;
+/// The same for a compact one, a little bigger so that its shape reads.
+const COMPACT_GEM_RADIUS: f32 = 0.25;
 /// A loose gem trails a streak once it moves faster than this (m/s): a ship drawing it in
 /// speeds it up well past the speed crystals are knocked off at.
 const STREAK_MIN_SPEED: f32 = 5.0;
@@ -100,25 +105,43 @@ struct KindLook {
 struct CrystalAssets {
     /// At their full size: pickups can't be scaled, their transform scales their collider.
     pickup_gems: Vec<Handle<Mesh>>,
-    /// By kind ([`kind_index`]).
-    kinds: [KindLook; 3],
+    /// The gem of a compact kind, always the same: pressed, not grown.
+    condensed_gem: Handle<Mesh>,
+    fused_gem: Handle<Mesh>,
+    /// In the order of [`CrystalKind::BY_WORTH`].
+    kinds: [KindLook; CrystalKind::BY_WORTH.len()],
     /// Unit length behind its base, which sits at the origin across y; tapering to a point.
     streak: Handle<Mesh>,
     /// Added like light.
     streak_glow: Handle<SceneMaterial>,
 }
 
-fn kind_index(kind: CrystalKind) -> usize {
+fn deposit_index(kind: DepositKind) -> usize {
     match kind {
-        CrystalKind::Common => 0,
-        CrystalKind::Rare => 1,
-        CrystalKind::Exotic => 2,
+        DepositKind::Common => 0,
+        DepositKind::Rare => 1,
+        DepositKind::Exotic => 2,
     }
 }
 
 impl CrystalAssets {
     fn look(&self, kind: CrystalKind) -> &KindLook {
-        &self.kinds[kind_index(kind)]
+        let index = CrystalKind::BY_WORTH
+            .iter()
+            .position(|&candidate| candidate == kind)
+            .expect("every kind is in BY_WORTH");
+        &self.kinds[index]
+    }
+
+    /// The gem a loose crystal of `kind` is drawn as; `seed` picks one of a mined kind's.
+    fn gem(&self, kind: CrystalKind, seed: u64) -> Handle<Mesh> {
+        match kind {
+            CrystalKind::Common | CrystalKind::Rare | CrystalKind::Exotic => {
+                pick(&self.pickup_gems, seed)
+            }
+            CrystalKind::Condensed => self.condensed_gem.clone(),
+            CrystalKind::Fused => self.fused_gem.clone(),
+        }
     }
 }
 
@@ -143,22 +166,29 @@ fn create_crystal_assets(
     let mut kind_look = |kind: CrystalKind| {
         let color = crystal_color(kind);
         let linear = color.to_linear();
+        // Compact crystals glow hotter than the mined ones of their colour.
+        let glow = match kind {
+            CrystalKind::Common | CrystalKind::Rare | CrystalKind::Exotic => 4.0,
+            CrystalKind::Condensed | CrystalKind::Fused => 9.0,
+        };
         KindLook {
             glowing: add(StandardMaterial {
                 base_color: color,
-                emissive: linear * 4.0,
+                emissive: linear * glow,
                 ..default()
             }),
             light: linear * 1.4,
         }
     };
-    let kinds = [
-        kind_look(CrystalKind::Common),
-        kind_look(CrystalKind::Rare),
-        kind_look(CrystalKind::Exotic),
-    ];
+    let kinds = CrystalKind::BY_WORTH.map(&mut kind_look);
+    let mut pressed_gem =
+        |shape: Mesh| meshes.add(shape.scaled_by(Vec3::splat(COMPACT_GEM_RADIUS)));
+    let condensed_gem = pressed_gem(condensed_gem_mesh());
+    let fused_gem = pressed_gem(fused_gem_mesh());
     commands.insert_resource(CrystalAssets {
         pickup_gems,
+        condensed_gem,
+        fused_gem,
         kinds,
         streak: meshes.add(Triangle2d::new(
             Vec2::new(0.0, 0.5),
@@ -195,7 +225,7 @@ fn add_pickup_gem(
             commands
                 .entity(add.entity)
                 .insert((
-                    Mesh3d(pick(&assets.pickup_gems, add.entity.to_bits())),
+                    Mesh3d(assets.gem(*kind, add.entity.to_bits())),
                     MeshMaterial3d(look.glowing.clone()),
                 ))
                 .with_child((
@@ -260,7 +290,7 @@ fn stretch_streaks(
 #[derive(Resource)]
 pub struct RockMaterials {
     bare: Handle<SceneMaterial>,
-    /// By kind ([`kind_index`]) and glow.
+    /// By kind ([`deposit_index`]) and glow.
     glowing: [[Handle<SceneMaterial>; RockGlow::ALL.len()]; 3],
 }
 
@@ -337,7 +367,7 @@ impl RockGlows<'_> {
         match deposit {
             None => &self.materials.bare,
             Some(deposit) => {
-                &self.materials.glowing[kind_index(deposit.kind)][self.glow(deposit) as usize]
+                &self.materials.glowing[deposit_index(deposit.kind)][self.glow(deposit) as usize]
             }
         }
     }
@@ -360,19 +390,19 @@ impl FromWorld for RockMaterials {
                 crystals,
             ))
         };
-        let mut glowing = |kind| {
+        let mut glowing = |kind: DepositKind| {
             RockGlow::ALL.map(|glow| {
                 rock(RockCrystals::Glowing {
-                    color: crystal_color(kind).to_linear(),
+                    color: crystal_color(kind.crystal()).to_linear(),
                     strength: glow.strength(),
                 })
             })
         };
         Self {
             glowing: [
-                glowing(CrystalKind::Common),
-                glowing(CrystalKind::Rare),
-                glowing(CrystalKind::Exotic),
+                glowing(DepositKind::Common),
+                glowing(DepositKind::Rare),
+                glowing(DepositKind::Exotic),
             ],
             bare: rock(RockCrystals::None),
         }
@@ -425,7 +455,7 @@ fn sync_deposits(
         let light = rock_light(
             glows.glow(deposit),
             &shape,
-            assets.look(deposit.kind),
+            assets.look(deposit.kind.crystal()),
             looks.light,
         );
         let light_child = children
@@ -468,13 +498,38 @@ fn gem_mesh(corners: usize, random: &mut impl FnMut() -> f32) -> Mesh {
     // Irregular but convex enough: jittered angles, radii between 0.7 and 1.
     let outline: Vec<Vec2> = (0..corners)
         .map(|i| {
-            let angle =
-                (i as f32 + (random() - 0.5) * 0.6) / corners as f32 * std::f32::consts::TAU;
+            let angle = (i as f32 + (random() - 0.5) * 0.6) / corners as f32 * TAU;
             Vec2::from_angle(angle) * (0.7 + 0.3 * random())
         })
         .collect();
     let half_height = 0.3 + 0.15 * random();
     let bevel = 0.55 + 0.15 * random();
+    bevelled_mesh(&outline, half_height, bevel)
+}
+
+/// A pressed block: a square with narrow bevels.
+fn condensed_gem_mesh() -> Mesh {
+    let outline: Vec<Vec2> = (0..4)
+        .map(|corner| Vec2::from_angle((corner as f32 + 0.5) * TAU / 4.0))
+        .collect();
+    bevelled_mesh(&outline, 0.45, 0.78)
+}
+
+/// Crystals grown into one: a six-pointed star rising to its middle.
+fn fused_gem_mesh() -> Mesh {
+    let outline: Vec<Vec2> = (0..12)
+        .map(|corner| {
+            let radius = if corner % 2 == 0 { 1.1 } else { 0.6 };
+            Vec2::from_angle(corner as f32 * TAU / 12.0) * radius
+        })
+        .collect();
+    bevelled_mesh(&outline, 0.45, 0.0)
+}
+
+/// `outline` (anticlockwise), `2 * half_height` thick, its top and bottom faces shrunk to `bevel`
+/// of it; an outline that isn't convex has to come to a point, at a `bevel` of 0. Flat shaded.
+fn bevelled_mesh(outline: &[Vec2], half_height: f32, bevel: f32) -> Mesh {
+    let corners = outline.len();
     let ring = |z: f32, scale: f32| -> Vec<Vec3> {
         outline.iter().map(|p| (*p * scale).extend(z)).collect()
     };

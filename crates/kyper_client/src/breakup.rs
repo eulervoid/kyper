@@ -113,7 +113,12 @@ fn breakup_look(of: Breakable) -> BreakupLook {
         Breakable::Probe => wreckage(0.4, 0.9, lamp(PROBE_COLOR)),
         Breakable::Decoy => wreckage(0.4, 0.9, lamp(DECOY_COLOR)),
         Breakable::Canister => wreckage(0.8, 1.5, None),
-        Breakable::MiningRig => wreckage(1.4, 1.6, Some(crate::mining::BEACON_LIGHT.color)),
+        Breakable::Rig(RigKind::Mining) => {
+            wreckage(1.4, 1.6, Some(crate::mining::BEACON_LIGHT.color))
+        }
+        Breakable::Rig(RigKind::Compressing) => {
+            wreckage(1.7, 1.7, Some(crate::mining::BEACON_LIGHT.color))
+        }
         Breakable::ShipPart => wreckage(1.0, 1.2, None),
         // Long dead: nothing in it sparks any more.
         Breakable::DerelictShip => BreakupLook {

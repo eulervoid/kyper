@@ -193,11 +193,11 @@ fn describe_canister(canister: &Canister, config: &CanisterConfig) -> Descriptio
 /// What the callout on a rock says that the ship's prospectors found: as long as its crystals
 /// don't show, that nobody else knows of them.
 fn describe_find(deposit: &CrystalDeposit, shows: bool, drill_config: &DrillConfig) -> Description {
-    let thing = Thing::Crystal(deposit.kind);
+    let thing = Thing::Crystal(deposit.kind.crystal());
     let feeds = format!("FEEDS {:.1} DRILLS", deposit.drills_fed(drill_config));
     Description {
         icon: Some(Icon::Thing(thing)),
-        accent: crystal_color(deposit.kind),
+        accent: crystal_color(deposit.kind.crystal()),
         rarity: thing.rarity(),
         name: ui::thing_name(thing),
         detail: if shows {
@@ -959,7 +959,7 @@ mod tests {
     #[test]
     fn finds_of_the_ships_prospectors_are_called_out() {
         let (mut app, ship) = app_with_view();
-        let deposit = CrystalDeposit::feeding(CrystalKind::Rare, 1.3, &DrillConfig::default());
+        let deposit = CrystalDeposit::feeding(DepositKind::Rare, 1.3, &DrillConfig::default());
         let place = |distance: f32| (Asteroid, GlobalTransform::from_xyz(distance, 0.0, 0.0));
         let rock = app.world_mut().spawn(place(40.0)).id();
         let out_of_view = app.world_mut().spawn(place(80.0)).id();

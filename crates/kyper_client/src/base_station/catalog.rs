@@ -112,6 +112,15 @@ pub(super) fn description(
         Thing::Item(ItemKind::Rocket) => {
             "SPEEDS UP AND EXPLODES WHERE IT HITS: A DIRECT HIT TAKES A FULL SHIELD AND PART OF THE HULL. IT DOESN'T HOME."
         }
+        Thing::Crystal(CrystalKind::Condensed) => {
+            "PRESSED BY A COMPRESSING RIG FROM 8 COMMON CRYSTALS EACH: WORTH 6 OF THEM, AS LIGHT AS ONE."
+        }
+        Thing::Crystal(CrystalKind::Fused) => {
+            "MADE BY A SYNTHESIZER FROM 6 COMMON AND 2 RARE CRYSTALS EACH, AS LIGHT AS ONE."
+        }
+        Thing::Item(ItemKind::CompressingRig) => {
+            "DRILLS A ROCK WITH COMMON CRYSTALS ON ITS OWN AND PRESSES THEM, 8 INTO 1 WORTH 6, INTO CANISTERS OF 10. LOUD, AND ANYONE CAN TAKE THEM."
+        }
         Thing::Item(ItemKind::MiningRig) => {
             "DRILLS A ROCK ON ITS OWN, FASTER THAN A SHIP AND WITH LESS LOST, INTO CANISTERS OF 40. LOUD, AND ANYONE CAN TAKE THEM: GUARD IT."
         }
@@ -305,7 +314,7 @@ pub(super) fn usage(
         Thing::Item(ItemKind::WarpBeacon) => item_use(
             "TAKES 5 S, WHILE EVERYONE NEARBY SEES AND HEARS SPACE GATHER. HITS DON'T STOP IT, LOSING THE SHIP DOES",
         ),
-        Thing::Item(ItemKind::MiningRig) => item_use(&format!(
+        Thing::Item(ItemKind::MiningRig | ItemKind::CompressingRig) => item_use(&format!(
             "SET ON THE ROCK YOUR AIM POINTS AT, UP TO {} OFF. BEAM IT AND HOLD THE BUTTON TO DRILL TO PACK IT UP AGAIN",
             units::length(rigs.reach)
         )),

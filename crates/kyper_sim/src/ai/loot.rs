@@ -12,7 +12,8 @@ use crate::salvage::{DerelictKind, HatchPart, Loot, SalvageConfig, Stowage};
 use crate::weapon::{WeaponKind, Weapons};
 
 /// What a thing is worth to a pilot (credits, about its base-station price), `None` for what
-/// it can't use: modules and valuables (it keeps no stash).
+/// it can't use: modules and valuables (it keeps no stash), and compressing rigs, which pilots
+/// don't set.
 fn worth(thing: Thing) -> Option<u32> {
     match thing {
         Thing::Item(ItemKind::ShieldCharge) => Some(50),
@@ -36,7 +37,10 @@ fn worth(thing: Thing) -> Option<u32> {
         Thing::Weapon(WeaponKind::IonCannon) => Some(500),
         Thing::Crystal(kind) => Some(kind.credits()),
         Thing::Material(kind) => Some(kind.credits()),
-        Thing::Module(_) | Thing::DamagedPart(_) | Thing::Valuable(_) => None,
+        Thing::Item(ItemKind::CompressingRig)
+        | Thing::Module(_)
+        | Thing::DamagedPart(_)
+        | Thing::Valuable(_) => None,
     }
 }
 
@@ -285,7 +289,12 @@ mod tests {
             sense.room_for(Thing::Weapon(WeaponKind::ChargeCannon)),
             Room::None
         );
-        for kind in ItemKind::ALL {
+        let compressing_rig = ItemKind::CompressingRig;
+        assert_eq!(sense.room_for(Thing::Item(compressing_rig)), Room::None);
+        for kind in ItemKind::ALL
+            .into_iter()
+            .filter(|kind| *kind != compressing_rig)
+        {
             assert_eq!(sense.room_for(Thing::Item(kind)), Room::Fits, "{kind:?}");
         }
     }

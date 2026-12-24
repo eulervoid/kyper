@@ -382,7 +382,7 @@ pub fn machine_to_pack<'a>(
     let (entity, (machine, synthesizer)) = beam
         .target()
         .and_then(|target| Some((target, machine_of(target)?)))
-        .filter(|(_, machine)| machine.owner != Owner::Arena)
+        .filter(|(_, (machine, _))| machine.owner != Owner::Arena)
         .ok_or(PackRefusal::NoMachineOnBeam)?;
     if synthesizer.is_some_and(|synthesizer| !synthesizer.contents().is_empty()) {
         Err(PackRefusal::SynthesizerNotEmpty)

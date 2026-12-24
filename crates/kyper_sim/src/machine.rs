@@ -300,6 +300,8 @@ pub(crate) fn plugin(app: &mut App) {
                     .after(crate::salvage::reveal_hatch_contents),
                 warn_owners
                     .in_set(SimSet::Destruction)
+                    // Blasts do their damage in the next tick.
+                    .before(crate::explosion::apply_blasts)
                     .run_if(is_authoritative),
                 (release_machines, light_machines)
                     .chain()

@@ -1198,4 +1198,106 @@ mod tests {
         });
         assert_eq!(kits(server.world(), ship), 1);
     }
+
+    /// A client steals the rig of a rival it can't see: it knows whose it is, sees itself pack
+    /// it up, and gets it once. Only the owner is told, however far off.
+    #[test]
+    fn a_client_steals_a_rig_and_hears_of_its_own() {
+        use kyper_sim::hold::Hold;
+        use lightyear::prelude::input::native::ActionState;
+
+        #[derive(Resource, Default)]
+        struct Heard(Vec<MachineAlarm>);
+
+        let (mut server, mut client, ship) = joined_match();
+        client.init_resource::<Heard>().add_systems(
+            Last,
+            |mut alarms: MessageReader<MachineAlarm>, mut heard: ResMut<Heard>| {
+                heard.0.extend(alarms.read().cloned());
+            },
+        );
+        let world = server.world_mut();
+        world.resource_mut::<MachineConfig>().steal_ticks = 64;
+        world.entity_mut(ship).insert(Name::new("Client"));
+        client
+            .world_mut()
+            .resource_mut::<MachineConfig>()
+            .steal_ticks = 64;
+        let body = world.resource::<RigConfig>().body.clone();
+        let rig_of = |owner: &str, at: Vec2| {
+            (
+                MiningRig {
+                    store: Crystals::of(CrystalKind::Common, 5),
+                },
+                Machine {
+                    kind: MachineKind::MiningRig,
+                    owner: Name::new(owner.to_string()),
+                    state: MachineState::Loose,
+                },
+                kyper_sim::machine::machine_physics(&body),
+                Health::new(body.max_health),
+                Position(at),
+            )
+        };
+        let rivals = world.spawn(rig_of("Rival", Vec2::new(0.0, 12.0))).id();
+        let own = world.spawn(rig_of("Client", Vec2::new(0.0, 900.0))).id();
+        update_until(&mut server, &mut client, "the rig", |_, client| {
+            on_client(client, ship)
+                .is_some_and(|ship| client.get::<ActionState<ShipInput>>(ship).is_some())
+                && on_client(client, rivals)
+                    .is_some_and(|rig| client.get::<RigidBody>(rig).is_some())
+        });
+        let own_ship = on_client(client.world(), ship).unwrap();
+        let shown = on_client(client.world(), rivals).unwrap();
+        let machine = client.world().get::<Machine>(shown).unwrap();
+        assert_eq!(machine.owner, Name::new("Rival"));
+        client
+            .world_mut()
+            .get_mut::<ActionState<ShipInput>>(own_ship)
+            .unwrap()
+            .0 = ShipInput {
+            aim: Vec2::Y,
+            beam: true,
+            attach: true,
+            ..default()
+        };
+        update_until(
+            &mut server,
+            &mut client,
+            "the packing",
+            |_, client| matches!(client.get::<Packing>(own_ship), Some(Packing::Working { machine, .. }) if *machine == shown),
+        );
+        let rigs =
+            |world: &World, ship| world.get::<Hold>(ship).unwrap().count(ItemKind::MiningRig);
+        update_until(&mut server, &mut client, "the rig aboard", |_, client| {
+            rigs(client, own_ship) == 1 && on_client(client, rivals).is_none()
+        });
+        assert_eq!(rigs(server.world(), ship), 1);
+        assert_eq!(
+            client.world().get::<Packing>(own_ship),
+            Some(&Packing::Idle)
+        );
+
+        // Its own, out there and never sent, is destroyed.
+        assert!(on_client(client.world(), own).is_none());
+        server.world_mut().write_message(kyper_sim::health::Damage {
+            target: own,
+            amount: 1000.0,
+            point: Vec2::ZERO,
+            direction: Vec2::X,
+            area: kyper_sim::health::HitArea::Point,
+            source: None,
+        });
+        update_until(&mut server, &mut client, "the alarm", |_, client| {
+            !client.resource::<Heard>().0.is_empty()
+        });
+        assert_eq!(
+            client.world().resource::<Heard>().0,
+            [MachineAlarm {
+                owner: Name::new("Client"),
+                kind: MachineKind::MiningRig,
+                trouble: MachineTrouble::Destroyed,
+            }]
+        );
+    }
 }

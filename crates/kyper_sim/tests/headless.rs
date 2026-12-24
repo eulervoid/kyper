@@ -2793,6 +2793,226 @@ fn a_shot_does_not_knock_a_rig_loose() {
     assert!(welded(&app), "one shot should not knock the rig loose");
 }
 
+/// Holds the beam and the attach button on the machine above `ship` for `ticks`, or until it is
+/// gone, and returns after how many ticks it was.
+fn pack_up(app: &mut App, ship: Entity, machine: Entity, ticks: u32) -> Option<u32> {
+    hold_beam(app, ship, Vec2::Y, true);
+    run_until(app, 64, |app| beam_target(app, ship) == Some(machine));
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        aim: Vec2::Y,
+        beam: true,
+        attach: true,
+        ..default()
+    });
+    (1..=ticks).find(|_| {
+        app.update();
+        app.world().get_entity(machine).is_err()
+    })
+}
+
+fn packing(app: &App, ship: Entity) -> Packing {
+    *app.world().get::<Packing>(ship).unwrap()
+}
+
+/// Collects the alarms to owners into [`AlarmLog`].
+fn log_alarms(app: &mut App) {
+    app.init_resource::<AlarmLog>().add_systems(
+        FixedLast,
+        |mut alarms: MessageReader<MachineAlarm>, mut log: ResMut<AlarmLog>| {
+            log.0.extend(alarms.read().cloned());
+        },
+    );
+}
+
+#[derive(Resource, Default)]
+struct AlarmLog(Vec<MachineAlarm>);
+
+/// The alarms since the last call, which all have to be for "Owner".
+fn alarms_to_owner(app: &mut App) -> Vec<MachineTrouble> {
+    std::mem::take(&mut app.world_mut().resource_mut::<AlarmLog>().0)
+        .into_iter()
+        .map(|alarm| {
+            assert_eq!(alarm.owner, Name::new("Owner"));
+            alarm.trouble
+        })
+        .collect()
+}
+
+/// A rig that the ship "Owner" set on the rock above it.
+fn owned_rig_setup() -> (App, Entity, Entity) {
+    let (mut app, ship, _) = drilling_setup(CrystalKind::Common);
+    log_alarms(&mut app);
+    app.world_mut().entity_mut(ship).insert(Name::new("Owner"));
+    let rig = set_test_rig(&mut app, ship);
+    // Clear of it.
+    teleport(&mut app, ship, Vec2::new(0.0, -5.0));
+    set_velocity(&mut app, ship, Vec2::ZERO);
+    (app, ship, rig)
+}
+
+/// Its owner has a rig back in the hold after 6 s with the button held, exposed; letting go
+/// starts over. What it had in store stays behind in a canister, and its damage is gone.
+#[test]
+fn a_ship_packs_up_its_rig() {
+    let (mut app, ship, rig) = owned_rig_setup();
+    let ticks = app.world().resource::<MachineConfig>().pack_ticks;
+    let store = common(7);
+    app.world_mut().get_mut::<MiningRig>(rig).unwrap().store = store;
+    app.world_mut().get_mut::<Health>(rig).unwrap().current = 50.0;
+
+    assert_eq!(pack_up(&mut app, ship, rig, ticks - 10), None);
+    assert!(matches!(packing(&app, ship), Packing::Working { machine, .. } if machine == rig));
+    let exposure = app.world().get::<Exposure>(ship).unwrap().until_tick;
+    assert!(exposure > tick(&app), "exposed");
+    // Lets go of the button, then of the beam.
+    hold_beam(&mut app, ship, Vec2::Y, true);
+    app.update();
+    assert_eq!(packing(&app, ship), Packing::Idle);
+    assert_eq!(pack_up(&mut app, ship, rig, ticks - 10), None);
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        aim: Vec2::Y,
+        attach: true,
+        ..default()
+    });
+    app.update();
+    app.update();
+    assert_eq!(packing(&app, ship), Packing::Idle);
+    assert_eq!(item_count(&app, ship, ItemKind::MiningRig), 0);
+
+    let taken = pack_up(&mut app, ship, rig, ticks + 5).expect("packed up");
+    assert!(taken.abs_diff(ticks) <= 2, "{taken}");
+    assert_eq!(item_count(&app, ship, ItemKind::MiningRig), 1);
+    assert_eq!(packing(&app, ship), Packing::Idle);
+    let left: Vec<u32> = canisters(&mut app)
+        .iter()
+        .map(|(_, canister)| canister.crystals.units())
+        .collect();
+    // It drilled on meanwhile.
+    assert!(left.len() == 1 && left[0] >= 7, "{left:?}");
+    assert_eq!(alarms_to_owner(&mut app), [], "its own doing");
+
+    app.world_mut()
+        .entity_mut(ship)
+        .insert(ShipInput::default());
+    teleport(&mut app, ship, Vec2::ZERO);
+    app.update();
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        aim: Vec2::Y,
+        use_item: Some(ItemKind::MiningRig),
+        ..default()
+    });
+    app.update();
+    app.update();
+    let rig = only::<MiningRig>(&mut app);
+    let whole = app.world().resource::<RigConfig>().body.max_health;
+    assert_eq!(health(&app, rig), whole, "as good as new");
+}
+
+/// Another ship takes twice as long, and the owner hears of it once when it begins and again
+/// when the rig is gone, also after their own ship is.
+#[test]
+fn stealing_a_rig_takes_longer_and_alarms_its_owner() {
+    let (mut app, owner, rig) = owned_rig_setup();
+    app.world_mut().despawn(owner);
+    let thief = spawn_test_ship(&mut app, Vec2::new(0.0, -5.0));
+    app.update();
+    let config = app.world().resource::<MachineConfig>().clone();
+    assert_eq!(pack_up(&mut app, thief, rig, 32), None);
+    hold_beam(&mut app, thief, Vec2::Y, true);
+    app.update();
+    let taken = pack_up(&mut app, thief, rig, config.steal_ticks + 5).expect("packed up");
+    assert!(taken.abs_diff(config.steal_ticks) <= 2, "{taken}");
+    assert!(config.steal_ticks == 2 * config.pack_ticks);
+    assert_eq!(item_count(&app, thief, ItemKind::MiningRig), 1);
+    assert_eq!(
+        alarms_to_owner(&mut app),
+        [MachineTrouble::BeingStolen, MachineTrouble::Stolen]
+    );
+}
+
+/// Two ships done in the same tick don't get a rig each.
+#[test]
+fn a_rig_is_packed_up_only_once() {
+    let (mut app, ship, rig) = owned_rig_setup();
+    let other = spawn_test_ship(&mut app, Vec2::new(4.0, -5.0));
+    app.update();
+    let aim = pos(&app, rig) - pos(&app, other);
+    hold_beam(&mut app, other, aim, true);
+    hold_beam(&mut app, ship, Vec2::Y, true);
+    run_until(&mut app, 64, |app| {
+        [ship, other]
+            .iter()
+            .all(|&ship| beam_target(app, ship) == Some(rig))
+    });
+    let done_tick = tick(&app) + 3;
+    for (ship, aim) in [(ship, Vec2::Y), (other, aim)] {
+        app.world_mut().entity_mut(ship).insert((
+            ShipInput {
+                aim,
+                beam: true,
+                attach: true,
+                ..default()
+            },
+            Packing::Working {
+                machine: rig,
+                done_tick,
+            },
+        ));
+    }
+    for _ in 0..5 {
+        app.update();
+    }
+    assert!(app.world().get_entity(rig).is_err());
+    let rigs = [ship, other].map(|ship| item_count(&app, ship, ItemKind::MiningRig));
+    assert_eq!(rigs.iter().sum::<u32>(), 1, "{rigs:?}");
+}
+
+/// A rig that doesn't fit into the hold stays where it is.
+#[test]
+fn a_rig_needs_room_to_be_packed_up() {
+    let (mut app, ship, rig) = owned_rig_setup();
+    let capacity = crystal_capacity(&app, ship);
+    load_crystals(&mut app, ship, capacity);
+    assert_eq!(pack_up(&mut app, ship, rig, 32), None);
+    assert_eq!(packing(&app, ship), Packing::Idle);
+    let world = app.world();
+    let refusal = machine_to_pack(
+        world.get::<TractorBeam>(ship).unwrap(),
+        world.get::<Hold>(ship).unwrap(),
+        world.resource::<HoldConfig>(),
+        |entity| world.get::<Machine>(entity),
+    )
+    .err();
+    assert_eq!(refusal, Some(PackRefusal::NoRoom(MachineKind::MiningRig)));
+}
+
+/// The owner of a rig hears once of fire that goes on, not of their own, and of its end.
+#[test]
+fn an_owner_hears_of_their_rig_under_fire() {
+    let (mut app, owner, rig) = owned_rig_setup();
+    let rival = spawn_test_ship(&mut app, Vec2::new(60.0, 0.0));
+    let shoot = |app: &mut App, source: Entity, amount: f32| {
+        app.world_mut().write_message(kyper_sim::health::Damage {
+            target: rig,
+            amount,
+            point: Vec2::ZERO,
+            direction: Vec2::Y,
+            area: kyper_sim::health::HitArea::Point,
+            source: Some(source),
+        });
+        app.update();
+        app.update();
+    };
+    shoot(&mut app, owner, 5.0);
+    assert_eq!(alarms_to_owner(&mut app), []);
+    for _ in 0..3 {
+        shoot(&mut app, rival, 5.0);
+    }
+    assert_eq!(alarms_to_owner(&mut app), [MachineTrouble::UnderFire]);
+    shoot(&mut app, rival, 1000.0);
+    assert_eq!(alarms_to_owner(&mut app), [MachineTrouble::Destroyed]);
+}
+
 /// Chipping the rock away under a rig knocks it loose; a chip elsewhere does not.
 #[test]
 fn a_chip_under_a_rig_knocks_it_loose() {
@@ -12981,6 +13201,37 @@ fn ai_stops_drilling_where_a_sentry_covers_it() {
         ai_goal(&app, ai)
     );
     assert_eq!(sentry_target(&app, sentry), None, "at {}", pos(&app, ai));
+}
+
+/// With its time nearly up, a pilot takes its rig back into its hold before it leaves; one that
+/// has no time for that, or knows of an enemy about, leaves it.
+#[test]
+fn ai_packs_its_rig_up_before_it_leaves() {
+    for (match_secs, watched, packs) in [(100, false, true), (30, false, false), (100, true, false)]
+    {
+        let (mut app, ai, _) = rig_scene();
+        app.world_mut().resource_mut::<MatchSettings>().death_rule = DeathRule::Permadeath;
+        spawn_test_zone(&mut app, Vec2::new(80.0, 0.0));
+        assert!(uses_item(&mut app, ai, ItemKind::MiningRig, 64 * 10));
+        // Nothing to fetch before.
+        app.world_mut().resource_mut::<RigConfig>().speed = 0.01;
+        end_match_in(&mut app, match_secs);
+        if watched {
+            // In sight, but too far off to fight.
+            spawn_test_ship(&mut app, Vec2::new(-45.0, 0.0));
+        }
+        let mut packed = false;
+        run_until(&mut app, 64 * match_secs as u32, |app| {
+            packed |= item_count(app, ai, ItemKind::MiningRig) == 1;
+            matches!(ai_goal(app, ai), AiGoal::CallTransport { .. })
+        });
+        let goal = ai_goal(&app, ai);
+        assert!(
+            matches!(goal, AiGoal::CallTransport { .. }),
+            "{match_secs} s, watched {watched}: {goal:?}"
+        );
+        assert_eq!(packed, packs, "{match_secs} s, watched {watched}");
+    }
 }
 
 #[test]

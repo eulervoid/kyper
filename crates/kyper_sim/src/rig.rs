@@ -189,6 +189,7 @@ pub(crate) fn plugin(app: &mut App) {
                 push_out_canisters
                     .in_set(SimSet::Gameplay)
                     .after(crate::machine::release_machines)
+                    .before(crate::inventory::take_pickups)
                     .before(crate::pickup::pull_crystals)
                     .before(crate::arena::soft_boundary)
                     .run_if(is_authoritative),

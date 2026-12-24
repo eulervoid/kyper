@@ -1,6 +1,7 @@
 use bevy::{camera::visibility::RenderLayers, prelude::*};
 use kyper_sim::prelude::*;
 
+mod assets;
 mod asteroid_mesh;
 mod audio;
 mod base_station;
@@ -77,6 +78,7 @@ mod units;
 mod warm_up;
 mod warp;
 
+use assets::AssetFiles;
 use bindings::{DeviceBindings, ShipBindings};
 use roster::{InputDevice, Roster, RosterSlot};
 
@@ -84,8 +86,22 @@ use roster::{InputDevice, Roster, RosterSlot};
 const MIN_WINDOW_SIZE: Vec2 = Vec2::new(1280.0, 720.0);
 
 fn main() -> AppExit {
+    // The licences of the fonts and sounds have to come with them, and they are in the binary.
+    if std::env::args()
+        .skip(1)
+        .any(|argument| argument == "--licenses")
+    {
+        print!("{}", assets::licenses());
+        return AppExit::Success;
+    }
+    let asset_files = match AssetFiles::from_env() {
+        Ok(asset_files) => asset_files,
+        Err(missing) => {
+            eprintln!("{missing}");
+            return AppExit::error();
+        }
+    };
     gamepad_mappings::install();
-    let asset_root = asset_root();
 
     let mut resolution = bevy::window::WindowResolution::default();
     if let Some(size) = debug::screenshot_size() {
@@ -96,25 +112,21 @@ fn main() -> AppExit {
         resolution.set_physical_resolution((logical.x * scale) as u32, (logical.y * scale) as u32);
         resolution.set_scale_factor_override(Some(scale));
     }
-    let default_plugins = DefaultPlugins
-        .set(WindowPlugin {
-            primary_window: Some(Window {
-                title: "Kyper".into(),
-                resolution,
-                resize_constraints: bevy::window::WindowResizeConstraints {
-                    min_width: MIN_WINDOW_SIZE.x,
-                    min_height: MIN_WINDOW_SIZE.y,
-                    ..default()
-                },
+    let default_plugins = DefaultPlugins.set(WindowPlugin {
+        primary_window: Some(Window {
+            title: "Kyper".into(),
+            resolution,
+            resize_constraints: bevy::window::WindowResizeConstraints {
+                min_width: MIN_WINDOW_SIZE.x,
+                min_height: MIN_WINDOW_SIZE.y,
                 ..default()
-            }),
+            },
             ..default()
-        })
-        .set(AssetPlugin {
-            file_path: asset_root.to_string_lossy().into_owned(),
-            ..default()
-        });
+        }),
+        ..default()
+    });
     let mut app = App::new();
+    asset_files.register_source(&mut app);
     if debug::screenshot_requested() {
         // No OS window: the cameras render offscreen (`debug`), and the primary `Window`
         // entity only gives them its size. Nothing pops up or takes the focus.
@@ -125,9 +137,8 @@ fn main() -> AppExit {
     } else {
         app.add_plugins(default_plugins);
     }
-    app
-        // Custom asteroid meshes: every .glb/.gltf in assets/asteroids.
-        .insert_resource(AsteroidModels::load_dir(&asset_root.join("asteroids")))
+    app.insert_resource(assets::load_asteroid_models(&asset_files))
+        .insert_resource(asset_files)
         // The sim, on lightyear's timeline.
         .add_plugins((net::plugin, child_server::plugin))
         .add_plugins((dualsense::plugin, icons::plugin, prompt::plugin))
@@ -211,19 +222,6 @@ fn main() -> AppExit {
             leave_match.run_if(in_state(GameState::Match)),
         )
         .run()
-}
-
-/// The client's asset folder: `assets` next to the executable (or in `BEVY_ASSET_ROOT`),
-/// and in builds started from the workspace's `target/debug` or `target/release`, which
-/// have none, the crate's own. Release builds need them as much as debug builds: without
-/// the asteroid models, the same seed lays out a different world.
-pub(crate) fn asset_root() -> std::path::PathBuf {
-    let shipped = bevy::asset::io::file::FileAssetReader::get_base_path().join("assets");
-    if !shipped.is_dir() {
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets")
-    } else {
-        shipped
-    }
 }
 
 /// The client's screens. The match itself runs in the sim's [`MatchState`]: entering

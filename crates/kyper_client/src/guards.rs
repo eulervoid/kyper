@@ -141,8 +141,9 @@ const GUARD_SHIP_SIZE: Vec2 = Vec2::new(1.5, 3.3);
 
 impl FromWorld for GuardModelAssets {
     fn from_world(world: &mut World) -> Self {
+        let ship = load_module_model(world.resource(), "guard_ship.glb");
         let mut meshes = world.resource_mut::<Assets<Mesh>>();
-        let ship = load_module_model("guard_ship.glb").map(|model| GuardShipModel {
+        let ship = ship.map(|model| GuardShipModel {
             body: meshes.add(model.body),
             accent: model.team_paint.map(|mesh| meshes.add(mesh)),
             running_lights: model.glow.map(|mesh| meshes.add(mesh)),

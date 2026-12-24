@@ -4,8 +4,6 @@
 //! cross-section, so it may be concave. The rock's mesh is built from the same triangles on
 //! the server and the clients ([`crate::rock_mesh`]).
 
-use std::path::{Path, PathBuf};
-
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -14,8 +12,8 @@ use parry3d::shape::{TriMesh, TriMeshFlags};
 use crate::geometry::{convex_hull, polygon_area, polygon_centroid};
 use crate::slice::CrossSection;
 
-/// Index into [`AsteroidModels`]. Server and clients load the same directory in the same
-/// (sorted) order, so ids agree across the network.
+/// Index into [`AsteroidModels`]. Server and clients add the same models in the same
+/// order, so ids agree across the network.
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct AsteroidModelId(u16);
 
@@ -92,11 +90,12 @@ impl AsteroidModel {
         })
     }
 
-    /// Loads every triangle primitive of the default scene, with node transforms applied.
+    /// Reads every triangle primitive of the default scene of a glTF file (which holds its
+    /// buffers itself, like any `.glb`), with node transforms applied.
     /// glTF is Y-up; it is rotated so glTF's up becomes our Z (the camera looks down -Z),
     /// which means a rock modelled in Blender looks the same from Blender's top view.
-    pub fn load_gltf(path: &Path) -> Result<Self, AsteroidModelError> {
-        let (document, buffers, _images) = gltf::import(path)?;
+    pub fn from_gltf(name: impl Into<String>, file: &[u8]) -> Result<Self, AsteroidModelError> {
+        let (document, buffers, _images) = gltf::import_slice(file)?;
         let scene = document
             .default_scene()
             .or_else(|| document.scenes().next())
@@ -139,9 +138,6 @@ impl AsteroidModel {
             }
         }
 
-        let name = path
-            .file_stem()
-            .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
         Self::from_triangles(name, positions, triangles)
     }
 }
@@ -153,42 +149,6 @@ pub struct AsteroidModels {
 }
 
 impl AsteroidModels {
-    /// Loads all `.glb`/`.gltf` files in `dir`, sorted by file name. Files that fail to
-    /// load are skipped with a warning; a missing directory gives an empty set.
-    pub fn load_dir(dir: &Path) -> Self {
-        let mut paths: Vec<PathBuf> = match std::fs::read_dir(dir) {
-            Ok(entries) => entries
-                .filter_map(|entry| Some(entry.ok()?.path()))
-                .collect(),
-            Err(error) => {
-                info!("no custom asteroid models in {}: {error}", dir.display());
-                return Self::default();
-            }
-        };
-        paths.retain(|path| {
-            path.extension().is_some_and(|ext| {
-                ext.eq_ignore_ascii_case("glb") || ext.eq_ignore_ascii_case("gltf")
-            })
-        });
-        paths.sort();
-
-        let mut models = Self::default();
-        for path in paths {
-            match AsteroidModel::load_gltf(&path) {
-                Ok(model) => {
-                    info!(
-                        "loaded asteroid model {:?} ({} triangles)",
-                        model.name,
-                        model.triangles.len()
-                    );
-                    models.add(model);
-                }
-                Err(error) => warn!("skipping asteroid model {}: {error}", path.display()),
-            }
-        }
-        models
-    }
-
     pub fn add(&mut self, model: AsteroidModel) -> AsteroidModelId {
         let id =
             AsteroidModelId(u16::try_from(self.models.len()).expect("too many asteroid models"));

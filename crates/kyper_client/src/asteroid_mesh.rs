@@ -194,8 +194,7 @@ mod tests {
 
     #[test]
     fn bundled_model_renders() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/asteroids");
-        let models = AsteroidModels::load_dir(&dir);
+        let models = crate::assets::load_asteroid_models(&crate::assets::AssetFiles::Embedded);
         let id = models.ids().next().expect("a bundled model");
         let shape = AsteroidShape::model(id, models.get(id).unwrap(), 6.0);
         let fragment = shape

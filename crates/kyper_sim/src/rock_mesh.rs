@@ -195,6 +195,7 @@ fn carve(mut mesh: TriMesh, cuts: &[Cut]) -> Option<TriMesh> {
 pub(crate) mod tests {
     use super::*;
     use crate::asteroid::AsteroidFieldConfig;
+    use crate::asteroid_model::AsteroidModel;
     use crate::geometry::{convex_hull, polygon_area};
     use crate::procedural_rock::{RockFamily, RockPlan};
 
@@ -473,9 +474,10 @@ pub(crate) mod tests {
 
     /// The models the client ships with.
     pub(crate) fn bundled_models() -> AsteroidModels {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../kyper_client/assets/asteroids");
-        AsteroidModels::load_dir(&dir)
+        let file = include_bytes!("../../kyper_client/assets/asteroids/kidney.glb");
+        let mut models = AsteroidModels::default();
+        models.add(AsteroidModel::from_gltf("kidney", file).unwrap());
+        models
     }
 
     #[test]

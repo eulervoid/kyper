@@ -281,7 +281,7 @@ pub(super) fn usage(
             "TAKES 5 S, WHILE EVERYONE NEARBY SEES AND HEARS SPACE GATHER. HITS DON'T STOP IT, LOSING THE SHIP DOES",
         ),
         Thing::Item(ItemKind::MiningRig) => item_use(&format!(
-            "SET ON THE ROCK YOUR AIM POINTS AT, UP TO {} OFF",
+            "SET ON THE ROCK YOUR AIM POINTS AT, UP TO {} OFF. BEAM IT AND HOLD THE BUTTON TO DRILL TO PACK IT UP AGAIN",
             units::length(rigs.reach)
         )),
         Thing::Weapon(_) => prompt![

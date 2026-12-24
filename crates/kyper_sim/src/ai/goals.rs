@@ -42,6 +42,7 @@ use crate::hold::{Hold, HoldConfig, Thing};
 use crate::inventory::InventoryConfig;
 use crate::item::{ItemConfig, ItemKind, ItemUse};
 use crate::light::{Contact, ContactKind, Exposure, LightConfig, Sight};
+use crate::machine::{Machine, MachineConfig};
 use crate::match_loop::{MatchSettings, RunningMatch};
 use crate::megastructure::MegastructureFootprint;
 use crate::noise::{Noise, Noises};
@@ -67,6 +68,7 @@ pub(crate) struct GoalWorld<'w, 's> {
     guard_config: Res<'w, GuardConfig>,
     config: Res<'w, AiConfig>,
     rig_config: Res<'w, RigConfig>,
+    machine_config: Res<'w, MachineConfig>,
     light_config: Res<'w, LightConfig>,
     noises: Res<'w, Noises>,
     arena: Res<'w, ArenaConfig>,
@@ -142,13 +144,14 @@ pub(crate) struct GoalWorld<'w, 's> {
         ),
     >,
     zones: Query<'w, 's, (Entity, &'static ExtractionZone)>,
-    rigs: Query<'w, 's, &'static MiningRig>,
+    rigs: Query<'w, 's, (Entity, &'static Machine), With<MiningRig>>,
     decoys: Query<'w, 's, &'static Decoy>,
 }
 
 /// A pilot about to choose: its ship, its goal so far, and what it makes of what it sees.
 struct Situation<'a> {
     ship: Entity,
+    name: &'a Name,
     /// How its temperament shifts the weights it decides by.
     leanings: &'a Leanings,
     /// The goal it chose last time.
@@ -264,7 +267,7 @@ pub(crate) fn choose_goals(
     mut rng: ResMut<SimRng>,
     mut pilots: Query<
         (
-            Entity,
+            (Entity, &Name),
             &mut AiPilot,
             &Position,
             (&Hold, &CanisterMounts, &Clamp, &Salvage),
@@ -279,7 +282,7 @@ pub(crate) fn choose_goals(
 ) {
     let (tick, config) = (world.tick.0, &world.config);
     for (
-        ship,
+        (ship, name),
         mut pilot,
         position,
         (hold, mounts, clamp, salvage),
@@ -312,8 +315,8 @@ pub(crate) fn choose_goals(
         let weapon = combat_weapon(weapons, hold, &world.weapon_configs);
         pilot.rig = pilot
             .rig
-            .and_then(|rig| rigs::look_after(rig, here, sight, &world));
-        let heard = noise_heard(ship, here, sight, pilot.rig, &world);
+            .and_then(|rig| rigs::look_after(name, rig, here, sight, &world));
+        let heard = noise_heard(ship, name, here, sight, &world);
         let enemies = known_enemies(sight, &world);
         update_suspicions(
             &mut pilot.suspicions,
@@ -355,6 +358,7 @@ pub(crate) fn choose_goals(
                 });
         let situation = Situation {
             ship,
+            name,
             leanings,
             goal: pilot.goal,
             here,
@@ -409,6 +413,7 @@ pub(crate) fn choose_goals(
             .or_else(|| ambush::ambush(&situation, &world, spare_secs))
             .or_else(|| engage(&situation, &world))
             .or_else(|| rigs::fetch_before_leaving(&situation, &world, spare_secs))
+            .or_else(|| rigs::pack_before_leaving(&situation, &world, spare_secs))
             .or_else(|| extraction::leave(&situation, &world, way_out, spare_secs))
             .or_else(|| shoot_scavenger(&situation, &world))
             .or_else(|| search(&situation, &world))
@@ -947,9 +952,9 @@ fn engage(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
 /// and rig are loud too, but nothing to look for.
 fn noise_heard(
     ship: Entity,
+    name: &Name,
     here: Vec2,
     sight: &Sight,
-    rig: Option<OwnRig>,
     world: &GoalWorld,
 ) -> Option<Noise> {
     let tick = world.tick.0;
@@ -961,7 +966,7 @@ fn noise_heard(
                 .decoys
                 .get(source)
                 .is_ok_and(|decoy| decoy.owner == ship);
-            !own_decoy && !rigs::is_own_rig(rig, world, source)
+            !own_decoy && !rigs::is_own_rig(name, world, source)
         })
         .copied()
 }

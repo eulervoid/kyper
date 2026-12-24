@@ -1,17 +1,17 @@
 //! Mining rigs (`docs/PLAN.md` §6.4): the drill that works on its own.
 //!
 //! A rig is an item. Used with the turret on a rock with crystals within `reach` ([`rig_spot`]), it is
-//! welded onto the rock there ([`crate::weld`]) and drills into its store, slower than a ship
+//! set up there as a machine ([`crate::machine`]) and drills into its store, slower than a ship
 //! ([`RigConfig::speed`], [`crate::drill`]) but for as long as it stands. Each time the store
 //! holds a canister's worth, it pushes it out as a full canister ([`crate::canister`]), loose
 //! beside it, for whoever comes for it. The ship that set it stays free to fly, so a rig is
 //! an operation to guard: it is loud ([`crate::noise`]), it can be shot, and a beam that
 //! pulls it hard enough tears it off, after which it drills nothing. While it drills, its
-//! work lights are a [`LightSource`]: it lights itself and whoever comes near it for every
-//! observer, so it is seen from afar.
+//! work lights are a [`LightSource`](crate::light::LightSource): it lights itself and whoever comes near it for every
+//! observer, so it is seen from afar. Packed up, it leaves its store behind in a canister.
 
 use avian2d::prelude::*;
-use bevy::{ecs::entity::MapEntities, prelude::*};
+use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::asteroid::Asteroid;
@@ -21,17 +21,15 @@ use crate::crystal::{
     CrystalConfig, CrystalDeposit, CrystalKind, Crystals, Spill, spawn_crystal_pickups,
 };
 use crate::drill::{DrillConfig, UnitProgress};
-use crate::health::{Destroyed, Health};
+use crate::health::Destroyed;
 use crate::hold::Hold;
 use crate::input::{PreviousShipInput, ShipInput};
 use crate::item::{ItemKind, pressed_item};
-use crate::light::LightSource;
-use crate::match_loop::MatchState;
+use crate::machine::{Machine, MachineBody, MachineKind, PackedUp, machine_bundle};
 use crate::pickup::PickupConfig;
 use crate::rng::SimRng;
 use crate::ship::{Ship, ShipInactive, Turret};
-use crate::slice::CrossSection;
-use crate::weld::{Weld, WeldJoint, WeldStrength, Welded, joint_load, weld_holds};
+use crate::weld::WeldStrength;
 use crate::{SimSet, is_authoritative};
 
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -46,14 +44,7 @@ pub struct RigConfig {
     pub common_canister_units: u32,
     pub rare_canister_units: u32,
     pub exotic_canister_units: u32,
-    pub half_size: Vec2,
-    pub density: f32,
-    pub max_health: f32,
-    /// The radius (m) of the pool its work lights light while it drills (a
-    /// [`LightSource`]'s `pool_radius`).
-    pub light_radius: f32,
-    /// What pull tears it off its rock: a beam can, a hit can't.
-    pub strength: WeldStrength,
+    pub body: MachineBody,
 }
 
 impl Default for RigConfig {
@@ -65,14 +56,16 @@ impl Default for RigConfig {
             common_canister_units: 40,
             rare_canister_units: 13,
             exotic_canister_units: 6,
-            half_size: Vec2::new(1.2, 1.0),
-            density: 750.0,
-            max_health: 160.0,
-            // A ship's own pool is 6 m, a flare's 20 m.
-            light_radius: 12.0,
-            strength: WeldStrength {
-                break_force: 20_000.0,
-                break_ticks: 8,
+            body: MachineBody {
+                half_size: Vec2::new(1.2, 1.0),
+                density: 750.0,
+                max_health: 160.0,
+                // A ship's own pool is 6 m, a flare's 20 m.
+                light_radius: 12.0,
+                strength: WeldStrength {
+                    break_force: 20_000.0,
+                    break_ticks: 8,
+                },
             },
         }
     }
@@ -102,48 +95,13 @@ impl RigConfig {
     }
 }
 
-/// A mining rig, and the units it drilled since it last pushed out a canister.
-#[derive(Component, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// What makes a [`Machine`] a mining rig: the units it drilled since it last pushed out a
+/// canister.
+#[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
-#[component(map_entities)]
-#[require(crate::light::Observable, UnitProgress, Breakable = Breakable::MiningRig, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
+#[require(UnitProgress, Breakable = Breakable::MiningRig)]
 pub struct MiningRig {
-    pub state: RigState,
     pub store: Crystals,
-}
-
-#[derive(Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub enum RigState {
-    /// Welded onto its rock and drilling. `strain_ticks` counts the
-    /// ticks in a row the weld has been pulled harder than it holds.
-    Drilling { weld: Weld, strain_ticks: u32 },
-    /// Torn off its rock, or the rock broke up: it drills no more.
-    Loose,
-}
-
-impl MiningRig {
-    /// The rock it drills.
-    pub fn rock(&self) -> Option<Entity> {
-        self.weld().map(|weld| weld.asteroid)
-    }
-}
-
-impl Welded for MiningRig {
-    fn weld(&self) -> Option<&Weld> {
-        match &self.state {
-            RigState::Drilling { weld, .. } => Some(weld),
-            RigState::Loose => None,
-        }
-    }
-}
-
-impl MapEntities for MiningRig {
-    fn map_entities<M: EntityMapper>(&mut self, mapper: &mut M) {
-        match &mut self.state {
-            RigState::Drilling { weld, .. } => weld.map_entities(mapper),
-            RigState::Loose => {}
-        }
-    }
 }
 
 /// Why using a rig sets none.
@@ -223,31 +181,25 @@ pub(crate) fn plugin(app: &mut App) {
                     .after(crate::smoke::drop_smoke)
                     .after(crate::mine::drop_mines)
                     .run_if(is_authoritative),
-                (
-                    release_rigs,
-                    push_out_canisters.run_if(is_authoritative),
-                    light_rigs,
-                )
-                    .chain()
+                leave_stores_behind
+                    .in_set(SimSet::Beams)
+                    .after(crate::machine::pack_machines)
+                    .before(crate::machine::despawn_packed_machines)
+                    .run_if(is_authoritative),
+                push_out_canisters
                     .in_set(SimSet::Gameplay)
+                    .after(crate::machine::release_machines)
                     .before(crate::pickup::pull_crystals)
-                    .before(crate::arena::soft_boundary),
+                    .before(crate::arena::soft_boundary)
+                    .run_if(is_authoritative),
                 spill_destroyed_rigs
                     .in_set(SimSet::Destruction)
                     .after(crate::asteroid::split_asteroids)
+                    .after(crate::machine::warn_owners)
                     .before(crate::canister::burst_destroyed_canisters)
                     .run_if(is_authoritative),
             ),
         );
-}
-
-/// Physics of a rig. Network clients add this to replicated rigs.
-pub fn rig_physics(config: &RigConfig) -> impl Bundle + use<> {
-    (
-        RigidBody::Dynamic,
-        Collider::rectangle(config.half_size.x * 2.0, config.half_size.y * 2.0),
-        ColliderDensity(config.density),
-    )
 }
 
 /// A press of the item button with a rig sets it where the turret points, if there is a
@@ -261,6 +213,7 @@ fn set_rigs(
     mut ships: Query<
         (
             Entity,
+            &Name,
             &ShipInput,
             &PreviousShipInput,
             &Position,
@@ -270,7 +223,7 @@ fn set_rigs(
         (With<Ship>, Without<ShipInactive>),
     >,
 ) {
-    for (ship, input, previous, position, turret, mut hold) in &mut ships {
+    for (ship, name, input, previous, position, turret, mut hold) in &mut ships {
         if pressed_item(input, previous) != Some(ItemKind::MiningRig) {
             continue;
         }
@@ -284,6 +237,7 @@ fn set_rigs(
         spawn_rig(
             &mut commands,
             &config,
+            name.clone(),
             spot,
             Isometry2d::new(rock_position.0, Rot2::from(*rock_rotation)),
         );
@@ -291,66 +245,37 @@ fn set_rigs(
 }
 
 /// How a rig stands on `spot`: on the surface, bottom (-Y) towards the rock.
-pub(crate) fn standing_pose(config: &RigConfig, spot: &RigSpot) -> Isometry2d {
+pub(crate) fn standing_pose(body: &MachineBody, spot: &RigSpot) -> Isometry2d {
     Isometry2d::new(
-        spot.surface + spot.normal * (config.half_size.y + 0.05),
+        spot.surface + spot.normal * (body.half_size.y + 0.05),
         Rot2::radians(Vec2::Y.angle_to(spot.normal)),
     )
 }
 
-/// Sets a drilling rig on `spot`, welded to its rock, which stands at `rock_pose`.
+/// Sets a drilling rig of the ship named `owner` on `spot`, welded to its rock, which stands at
+/// `rock_pose`.
 pub fn spawn_rig(
     commands: &mut Commands,
     config: &RigConfig,
+    owner: Name,
     spot: RigSpot,
     rock_pose: Isometry2d,
 ) -> Entity {
-    let rig_pose = standing_pose(config, &spot);
-    let (rig_position, rig_rotation) = (rig_pose.translation, rig_pose.rotation);
-    let weld = Weld::new(spot.rock, rock_pose, rig_pose);
+    let pose = standing_pose(&config.body, &spot);
     commands
         .spawn((
             Name::new("Mining rig"),
-            MiningRig {
-                state: RigState::Drilling {
-                    weld,
-                    strain_ticks: 0,
-                },
-                store: Crystals::NONE,
-            },
-            rig_physics(config),
-            Health::new(config.max_health),
-            Position(rig_position),
-            Rotation::from(rig_rotation),
-            Transform::from_translation(rig_position.extend(0.0))
-                .with_rotation(Quat::from_rotation_z(rig_rotation.as_radians())),
+            MiningRig::default(),
+            machine_bundle(
+                MachineKind::MiningRig,
+                owner,
+                &config.body,
+                pose,
+                spot.rock,
+                rock_pose,
+            ),
         ))
         .id()
-}
-
-/// A rig pulled too hard for too long, or whose rock is gone or chipped away under it,
-/// comes loose.
-fn release_rigs(
-    config: Res<RigConfig>,
-    joints: Query<&JointForces>,
-    rocks: Query<&CrossSection, With<Asteroid>>,
-    mut rigs: Query<(&mut MiningRig, Option<&WeldJoint>)>,
-) {
-    for (mut rig, joint) in &mut rigs {
-        let RigState::Drilling { weld, strain_ticks } = &mut rig.state else {
-            continue;
-        };
-        if !weld_holds(
-            weld,
-            strain_ticks,
-            config.strength,
-            config.half_size.y,
-            joint_load(joint, &joints),
-            &rocks,
-        ) {
-            rig.state = RigState::Loose;
-        }
-    }
 }
 
 /// A drilling rig with a full store pushes it out as a canister beside it.
@@ -358,52 +283,69 @@ fn push_out_canisters(
     mut commands: Commands,
     config: Res<RigConfig>,
     canister_config: Res<CanisterConfig>,
-    mut rigs: Query<(&mut MiningRig, &Position, &Rotation, &LinearVelocity)>,
+    mut rigs: Query<(
+        &mut MiningRig,
+        &Machine,
+        &Position,
+        &Rotation,
+        &LinearVelocity,
+    )>,
 ) {
-    for (mut rig, position, rotation, velocity) in &mut rigs {
-        if rig.rock().is_none() || config.store_fill(&rig.store) < 1.0 {
+    for (mut rig, machine, position, rotation, velocity) in &mut rigs {
+        if !machine.is_working() || config.store_fill(&rig.store) < 1.0 {
             continue;
         }
-        // Out of its side, away from the rock, drifting off slowly.
-        let side = *rotation * Vec2::X;
-        let offset = config.half_size.x + canister_config.half_size.x + 0.3;
-        let canister_position = position.0 + side * offset;
-        commands.spawn((
-            canister_bundle(
-                &canister_config,
-                Canister {
-                    crystals: std::mem::take(&mut rig.store),
-                },
-                canister_position,
-                Rot2::from(*rotation),
-            ),
-            LinearVelocity(velocity.0 + side * 0.8),
+        commands.spawn(pushed_out_canister(
+            &config,
+            &canister_config,
+            std::mem::take(&mut rig.store),
+            (position, rotation, velocity),
         ));
     }
 }
 
-/// Drilling rigs carry their work lights as a [`LightSource`]; loose ones are dark.
-fn light_rigs(
+/// A rig that is packed up leaves what it has in store behind in a canister.
+fn leave_stores_behind(
     mut commands: Commands,
     config: Res<RigConfig>,
-    rigs: Query<(Entity, &MiningRig, Has<LightSource>)>,
+    canister_config: Res<CanisterConfig>,
+    mut packed_up: MessageReader<PackedUp>,
+    rigs: Query<(&MiningRig, &Position, &Rotation, &LinearVelocity)>,
 ) {
-    for (entity, rig, lit) in &rigs {
-        match (rig.state, lit) {
-            (RigState::Drilling { .. }, false) => {
-                commands.entity(entity).insert(LightSource {
-                    pool_radius: config.light_radius,
-                    cone_direction: Vec2::Y,
-                    cone_range: 0.0,
-                    cone_half_angle: 0.0,
-                });
-            }
-            (RigState::Loose, true) => {
-                commands.entity(entity).remove::<LightSource>();
-            }
-            (RigState::Drilling { .. }, true) | (RigState::Loose, false) => {}
+    for event in packed_up.read() {
+        let Ok((rig, position, rotation, velocity)) = rigs.get(event.machine) else {
+            continue;
+        };
+        if !rig.store.is_empty() {
+            commands.spawn(pushed_out_canister(
+                &config,
+                &canister_config,
+                rig.store,
+                (position, rotation, velocity),
+            ));
         }
     }
+}
+
+/// A canister with `crystals`, out of the side of a rig, away from the rock, drifting off
+/// slowly.
+fn pushed_out_canister(
+    config: &RigConfig,
+    canister_config: &CanisterConfig,
+    crystals: Crystals,
+    (position, rotation, velocity): (&Position, &Rotation, &LinearVelocity),
+) -> impl Bundle + use<> {
+    let side = *rotation * Vec2::X;
+    let offset = config.body.half_size.x + canister_config.half_size.x + 0.3;
+    (
+        canister_bundle(
+            canister_config,
+            Canister { crystals },
+            position.0 + side * offset,
+            Rot2::from(*rotation),
+        ),
+        LinearVelocity(velocity.0 + side * 0.8),
+    )
 }
 
 /// A rig shot apart spills what it drilled.

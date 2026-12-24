@@ -141,6 +141,9 @@ pub struct OwnProfile(pub Profile);
 /// Lobby messages: few, and each must arrive, in order.
 pub struct LobbyChannel;
 
+/// [`MachineAlarm`]s, server to the machine's owner only, during a match.
+pub struct MachineAlarmChannel;
+
 pub struct ProtocolPlugin;
 
 /// Roll back on a different beam state/target or a noticeably different rope length;
@@ -283,6 +286,14 @@ impl Plugin for ProtocolPlugin {
         app.register_message::<OwnProfile>()
             .add_direction(NetworkDirection::ServerToClient);
 
+        app.add_channel::<MachineAlarmChannel>(ChannelSettings {
+            mode: ChannelMode::OrderedReliable(ReliableSettings::default()),
+            ..default()
+        })
+        .add_direction(NetworkDirection::ServerToClient);
+        app.register_message::<MachineAlarm>()
+            .add_direction(NetworkDirection::ServerToClient);
+
         app.component::<Name>().replicate();
         app.component::<ServerMatch>().replicate();
         app.component::<ServerSettings>().replicate();
@@ -365,8 +376,12 @@ impl Plugin for ProtocolPlugin {
         app.component::<ItemUse>().replicate().predict();
         // Clamping on, pushing and letting go are predicted; units are drilled by the server.
         app.component::<Clamp>().replicate().predict();
-        // Set and stored by the server; clients see it drill and tear loose.
+        // Set up by the server; clients see it tear loose in prediction. What a rig has in
+        // store only the server changes.
+        app.component::<Machine>().replicate().predict();
         app.component::<MiningRig>().replicate().predict();
+        // Predicted, but the server alone puts what is packed up into the hold.
+        app.component::<Packing>().replicate().predict();
         app.component::<Canister>()
             .replicate()
             .predict()

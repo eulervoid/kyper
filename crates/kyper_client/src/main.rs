@@ -41,6 +41,7 @@ mod key_hints;
 mod laser;
 mod lighting;
 mod livery;
+mod machine;
 mod match_menu;
 mod megastructure;
 mod mining;
@@ -174,7 +175,12 @@ fn main() -> AppExit {
             ram::plugin,
             gun::plugin,
             laser::plugin,
-            (canister::plugin, mining::plugin, docking::plugin),
+            (
+                canister::plugin,
+                machine::plugin,
+                mining::plugin,
+                docking::plugin,
+            ),
             (shot::plugin, megastructure::plugin),
             warm_up::plugin,
         ))

@@ -2695,8 +2695,8 @@ fn a_rig_drills_and_pushes_out_full_canisters() {
         0
     );
     assert!(matches!(
-        app.world().get::<MiningRig>(rig).unwrap().state,
-        RigState::Drilling { weld, .. } if weld.asteroid == rock
+        app.world().get::<Machine>(rig).unwrap().state,
+        MachineState::Working { weld, .. } if weld.asteroid == rock
     ));
     let rig_at = pos(&app, rig);
     run_until(&mut app, 64 * 2, |app| !canisters(app).is_empty());
@@ -2762,13 +2762,13 @@ fn set_test_rig(app: &mut App, ship: Entity) -> Entity {
 fn a_shot_does_not_knock_a_rig_loose() {
     let (mut app, ship, rock) = drilling_setup(CrystalKind::Common);
     let rig = set_test_rig(&mut app, ship);
-    let max_health = app.world().resource::<RigConfig>().max_health;
+    let max_health = app.world().resource::<RigConfig>().body.max_health;
     for _ in 0..16 {
         app.update();
     }
     let welded = |app: &App| {
-        matches!(app.world().get::<MiningRig>(rig).unwrap().state,
-            RigState::Drilling { weld, .. } if weld.asteroid == rock)
+        matches!(app.world().get::<Machine>(rig).unwrap().state,
+            MachineState::Working { weld, .. } if weld.asteroid == rock)
     };
     assert!(welded(&app));
     // One tick of fire is one shot.
@@ -2799,7 +2799,7 @@ fn a_chip_under_a_rig_knocks_it_loose() {
     use kyper_sim::geometry::nearest_surface;
     let (mut app, ship, rock) = drilling_setup(CrystalKind::Common);
     let rig = set_test_rig(&mut app, ship);
-    let RigState::Drilling { weld, .. } = app.world().get::<MiningRig>(rig).unwrap().state else {
+    let MachineState::Working { weld, .. } = app.world().get::<Machine>(rig).unwrap().state else {
         panic!("the rig should be welded");
     };
     // Cuts 0.3 m deep under the surface nearest to `point` (rock space).
@@ -2820,15 +2820,15 @@ fn a_chip_under_a_rig_knocks_it_loose() {
     chip_at(&mut app, -weld.anchor);
     assert!(
         matches!(
-            app.world().get::<MiningRig>(rig).unwrap().state,
-            RigState::Drilling { .. }
+            app.world().get::<Machine>(rig).unwrap().state,
+            MachineState::Working { .. }
         ),
         "a chip on the far side keeps the weld"
     );
     chip_at(&mut app, weld.anchor);
     assert_eq!(
-        app.world().get::<MiningRig>(rig).unwrap().state,
-        RigState::Loose
+        app.world().get::<Machine>(rig).unwrap().state,
+        MachineState::Loose
     );
     app.update();
     assert_eq!(weld_joints(&mut app), 0, "a loose rig has no joint");
@@ -2856,7 +2856,13 @@ fn set_rigs_round(app: &mut App, rock: Entity, count: usize) {
             normal,
         };
         let rock_pose = Isometry2d::from_translation(at);
-        kyper_sim::rig::spawn_rig(&mut app.world_mut().commands(), &config, spot, rock_pose);
+        kyper_sim::rig::spawn_rig(
+            &mut app.world_mut().commands(),
+            &config,
+            Name::new("Ship"),
+            spot,
+            rock_pose,
+        );
     }
     app.world_mut().flush();
 }
@@ -2921,7 +2927,13 @@ fn a_ship_shares_a_rock_with_a_rig() {
         normal,
     };
     let rock_pose = Isometry2d::from_translation(at);
-    kyper_sim::rig::spawn_rig(&mut app.world_mut().commands(), &config, spot, rock_pose);
+    kyper_sim::rig::spawn_rig(
+        &mut app.world_mut().commands(),
+        &config,
+        Name::new("Ship"),
+        spot,
+        rock_pose,
+    );
     app.world_mut().flush();
     let before = app.world().get::<Hold>(ship).unwrap().crystals().units();
     run_ticks(&mut app, 64 * 5);
@@ -8223,6 +8235,7 @@ fn goal_name(goal: AiGoal) -> &'static str {
         AiGoal::Stash { .. } => "stash",
         AiGoal::SetRig { .. } => "set rig",
         AiGoal::TendRig { .. } => "tend rig",
+        AiGoal::PackRig { .. } => "pack rig",
         AiGoal::Raid { .. } => "raid",
         AiGoal::Bank { .. } => "bank",
         AiGoal::Collect { .. } => "collect",
@@ -8663,6 +8676,7 @@ fn heads_out(goal: AiGoal, before: bool) -> bool {
         | AiGoal::Stash { .. }
         | AiGoal::SetRig { .. }
         | AiGoal::TendRig { .. }
+        | AiGoal::PackRig { .. }
         | AiGoal::Raid { .. }
         | AiGoal::Bank { .. }
         | AiGoal::Collect { .. }
@@ -8837,12 +8851,12 @@ impl RigLog {
         let secs = tick / 64;
         let mut q = app
             .world_mut()
-            .query::<(Entity, &MiningRig, &avian2d::prelude::Position)>();
+            .query::<(Entity, &Machine, &avian2d::prelude::Position)>();
         let rigs: Vec<_> = q
             .iter(app.world())
             .filter_map(|(rig, mining, position)| match mining.state {
-                RigState::Drilling { weld, .. } => Some((rig, weld.asteroid, position.0)),
-                RigState::Loose => None,
+                MachineState::Working { weld, .. } => Some((rig, weld.asteroid, position.0)),
+                MachineState::Loose => None,
             })
             .collect();
         let mut q = app
@@ -10180,12 +10194,14 @@ fn everything_small_breaks_up_as_what_it_is_unless_it_explodes() {
     let rig = app
         .world_mut()
         .spawn((
-            MiningRig {
-                state: RigState::Loose,
-                store: Crystals::NONE,
+            MiningRig::default(),
+            Machine {
+                kind: MachineKind::MiningRig,
+                owner: Name::new("Ship"),
+                state: MachineState::Loose,
             },
-            kyper_sim::rig::rig_physics(&rigs),
-            Health::new(rigs.max_health),
+            kyper_sim::machine::machine_physics(&rigs.body),
+            Health::new(rigs.body.max_health),
             avian2d::prelude::Position(Vec2::new(-20.0, 20.0)),
         ))
         .id();
@@ -12874,10 +12890,10 @@ fn own_rig_rock(app: &App, ai: Entity) -> Option<Entity> {
 fn ai_sets_its_rig_on_a_rich_rock_and_fetches_the_canisters() {
     let (mut app, ai, RigSceneRocks { for_rig, .. }) = rig_scene();
     assert!(uses_item(&mut app, ai, ItemKind::MiningRig, 64 * 10));
-    let mut rigs = app.world_mut().query::<&MiningRig>();
+    let mut rigs = app.world_mut().query::<&Machine>();
     assert!(matches!(
         rigs.single(app.world()).unwrap().state,
-        RigState::Drilling { weld, .. } if weld.asteroid == for_rig
+        MachineState::Working { weld, .. } if weld.asteroid == for_rig
     ));
     run_until(&mut app, 64 * 90, |app| {
         mounts(app, ai).mounted().next().is_some()
@@ -12890,7 +12906,7 @@ fn ai_sets_its_rig_on_a_rich_rock_and_fetches_the_canisters() {
     assert!(
         matches!(
             rigs.single(app.world()).unwrap().state,
-            RigState::Drilling { .. }
+            MachineState::Working { .. }
         ),
         "its beam left the rig on the rock"
     );
@@ -16827,8 +16843,8 @@ fn rigs_and_sentries_hold_onto_every_family() {
         }
         assert!(
             matches!(
-                app.world().get::<MiningRig>(rig).unwrap().state,
-                RigState::Drilling { .. }
+                app.world().get::<Machine>(rig).unwrap().state,
+                MachineState::Working { .. }
             ),
             "{family:?}: the rig came loose"
         );

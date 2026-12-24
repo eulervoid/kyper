@@ -26,6 +26,7 @@ use crate::hit::{HitAssets, spawn_drill_dust};
 use crate::hud::HudNotice;
 use crate::input::{AttachPressed, ItemUsed};
 use crate::lighting::{LightPool, SceneBuffers, SceneMaterial, SightFog, scene_material};
+use crate::machine::no_room_text;
 use crate::models::{
     CLAMP_FOREARM_LENGTH, CLAMP_UPPER_ARM_LENGTH, Model, ModelLamp, Models, RIG_BEACON_SEAT,
     RIG_BIT_LENGTH, RIG_BIT_SEAT,
@@ -87,7 +88,7 @@ const HOPPER_LIGHT_BRIGHTNESS: f32 = 1.5;
 const NO_CRYSTALS: &str = "NO CRYSTALS IN THIS ROCK: FIND ONE THAT GLOWS";
 
 /// A press of the attach button that starts nothing says why in the HUD, by the sim's own
-/// rules ([`dock_spot`], [`clamp_spot`]). A press that lets go says nothing.
+/// rules ([`dock_spot`], [`machine_to_pack`], [`clamp_spot`]). A press that lets go says nothing.
 fn explain_refused_attaching(
     mut presses: MessageReader<AttachPressed>,
     mut notices: MessageWriter<HudNotice>,
@@ -95,10 +96,12 @@ fn explain_refused_attaching(
     transport_config: Res<TransportConfig>,
     rocks: ClampRocks,
     transports: Query<&Transport>,
-    ships: Query<(&TractorBeam, &Clamp, &ShipStats, &ShipOutput), Without<ShipInactive>>,
+    hold_config: Res<HoldConfig>,
+    machines: Query<&Machine>,
+    ships: Query<(&TractorBeam, &Clamp, &ShipStats, &ShipOutput, &Hold), Without<ShipInactive>>,
 ) {
     for press in presses.read() {
-        let Ok((beam, clamp, stats, output)) = ships.get(press.ship) else {
+        let Ok((beam, clamp, stats, output, hold)) = ships.get(press.ship) else {
             continue;
         };
         if *clamp != Clamp::Open || beam.docks_with().is_some() {
@@ -110,6 +113,18 @@ fn explain_refused_attaching(
             Ok(_) => continue,
             Err(refusal) => refusal_text(refusal),
         };
+        match machine_to_pack(beam, hold, &hold_config, |entity| machines.get(entity).ok()) {
+            Ok(_) => continue,
+            Err(PackRefusal::NoRoom(kind)) => {
+                notices.write(HudNotice {
+                    ship: press.ship,
+                    text: no_room_text(kind),
+                    color: colors::REFUSAL,
+                });
+                continue;
+            }
+            Err(PackRefusal::NoMachineOnBeam) => {}
+        }
         let own_transport_waits = || {
             transports.iter().any(|transport| {
                 transport.caller == press.ship
@@ -269,7 +284,7 @@ fn add_rig_visuals(add: On<Add<MiningRig>>, models: Res<Models>, mut commands: C
 fn run_rig_lights(
     time: Res<Time>,
     models: Res<Models>,
-    rigs: Query<(&MiningRig, &Children)>,
+    rigs: Query<(&Machine, &Children), With<MiningRig>>,
     deposits: Query<&CrystalDeposit>,
     mut beacons: Query<(&mut Transform, &Children), With<RigBeacon>>,
     mut lamps: Query<(
@@ -282,11 +297,11 @@ fn run_rig_lights(
     let beacon_angle = time.elapsed_secs() * BEACON_SPIN;
     for (rig, children) in &rigs {
         let (drilling, crystals) = match rig.state {
-            RigState::Drilling { weld, .. } => (
+            MachineState::Working { weld, .. } => (
                 true,
                 deposits.get(weld.asteroid).ok().map(|deposit| deposit.kind),
             ),
-            RigState::Loose => (false, None),
+            MachineState::Loose => (false, None),
         };
         let hopper = crystals.and_then(|kind| models.rig_hopper(kind));
         switch_rig_lamps(&mut lamps, children, drilling, hopper);
@@ -361,11 +376,7 @@ fn switch_rig_lamps(
 fn run_rig_bits(
     time: Res<Time>,
     hit_assets: Res<HitAssets>,
-    rigs: Query<(
-        &MiningRig,
-        &GlobalTransform,
-        Option<&Propagate<RenderLayers>>,
-    )>,
+    rigs: Query<(&Machine, &GlobalTransform, Option<&Propagate<RenderLayers>>), With<MiningRig>>,
     mut bits: Query<(&mut RigBit, &ChildOf, &mut Transform)>,
     mut commands: Commands,
 ) {
@@ -374,11 +385,7 @@ fn run_rig_bits(
         let Ok((rig, rig_transform, layers)) = rigs.get(child_of.parent()) else {
             continue;
         };
-        let drilling = match rig.state {
-            RigState::Drilling { .. } => true,
-            RigState::Loose => false,
-        };
-        if !drilling {
+        if !rig.is_working() {
             transform.translation.y = RIG_BIT_SEAT;
             continue;
         }

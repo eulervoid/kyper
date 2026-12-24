@@ -15,7 +15,7 @@ use lightyear_replication::control::ControlledByRemote;
 
 use crate::contacts::{self, ContactsOwner, ServerContacts};
 use crate::iroh::IrohHost;
-use crate::protocol::{PlayerId, ServerMatch, ServerRoster, ServerSettings};
+use crate::protocol::{MachineAlarmChannel, PlayerId, ServerMatch, ServerRoster, ServerSettings};
 use crate::shared::{self, ServerTransport, ServerUnlinkReason, TurnedAway};
 use crate::shots;
 use crate::{drift, interest};
@@ -45,7 +45,7 @@ impl Plugin for NetServerPlugin {
         .add_systems(
             Update,
             // Every frame, so a new session starts out right; only changes replicate.
-            (publish_match, publish_settings).run_if(is_authoritative),
+            (publish_match, publish_settings, send_machine_alarms).run_if(is_authoritative),
         )
         .add_observer(on_new_link)
         .add_observer(on_client_connected)
@@ -55,7 +55,7 @@ impl Plugin for NetServerPlugin {
         .add_observer(replicate_predicted::<Asteroid>)
         .add_observer(replicate_predicted::<Pickup>)
         .add_observer(replicate_predicted::<Canister>)
-        .add_observer(replicate_predicted::<MiningRig>)
+        .add_observer(replicate_predicted::<Machine>)
         .add_observer(replicate_predicted::<Transport>)
         .add_observer(replicate_predicted::<Mine>)
         .add_observer(replicate_predicted::<Seeker>)
@@ -146,6 +146,23 @@ fn publish_match(
 fn publish_settings(settings: Res<MatchSettings>, mut sessions: Query<&mut ServerSettings>) {
     for mut session in &mut sessions {
         session.set_if_neq(ServerSettings(settings.clone()));
+    }
+}
+
+/// Tells each player who joined of trouble with their machines, wherever their ship is and
+/// also once it is out.
+fn send_machine_alarms(
+    mut alarms: MessageReader<MachineAlarm>,
+    ships: Query<(&Name, &ControlledBy), With<Ship>>,
+    mut senders: Query<&mut MessageSender<MachineAlarm>>,
+) {
+    for alarm in alarms.read() {
+        let owners = ships.iter().filter(|(name, _)| **name == alarm.owner);
+        for (_, controlled_by) in owners {
+            if let Ok(mut sender) = senders.get_mut(controlled_by.owner) {
+                sender.send::<MachineAlarmChannel>(alarm.clone());
+            }
+        }
     }
 }
 

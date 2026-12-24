@@ -666,7 +666,7 @@ struct LoopSource {
     input: Option<&'static ShipInput>,
     seeker: Option<&'static Seeker>,
     clamp: Option<&'static Clamp>,
-    rig: Option<&'static MiningRig>,
+    machine: Option<&'static Machine>,
     inactive: Has<ShipInactive>,
 }
 
@@ -691,9 +691,9 @@ impl LoopSourceItem<'_, '_> {
                 })
             }
             LoopSound::Sampled(SampledLoop::SeekerWhine) => self.seeker.map(seeker_intensity),
-            LoopSound::Sampled(SampledLoop::Drill) => match (self.clamp, self.rig) {
+            LoopSound::Sampled(SampledLoop::Drill) => match (self.clamp, self.machine) {
                 (Some(clamp), _) => Some(drill_intensity(clamp.drill())),
-                (None, Some(rig)) => Some(rig_intensity(rig)),
+                (None, Some(machine)) => Some(machine_intensity(machine)),
                 (None, None) => None,
             },
         }?;
@@ -764,13 +764,13 @@ fn drill_intensity(drill: Drill) -> Intensity {
 }
 
 /// A rig grinds slower and deeper than a ship's drill.
-fn rig_intensity(rig: &MiningRig) -> Intensity {
-    match rig.state {
-        RigState::Drilling { .. } => Intensity {
+fn machine_intensity(machine: &Machine) -> Intensity {
+    match (machine.kind, machine.state) {
+        (MachineKind::MiningRig, MachineState::Working { .. }) => Intensity {
             level: 0.8,
             speed: 0.8,
         },
-        RigState::Loose => Intensity::SILENT,
+        (MachineKind::MiningRig, MachineState::Loose) => Intensity::SILENT,
     }
 }
 

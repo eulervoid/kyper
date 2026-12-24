@@ -1608,6 +1608,7 @@ pub struct InventoryWorld<'w, 's> {
     sections: Query<'w, 's, (), With<CrossSection>>,
     rocks: Query<'w, 's, (), With<Asteroid>>,
     transports: Query<'w, 's, &'static Transport>,
+    machines: Query<'w, 's, (), With<Machine>>,
 }
 
 impl InventoryWorld<'_, '_> {
@@ -1679,7 +1680,7 @@ impl InventoryWorld<'_, '_> {
     /// lets go, as on the keyboard, it does the first of these that applies:
     /// 1. takes what the beam holds, if it can be taken;
     /// 2. lets go of the rock or the transport the ship is on, or on its way to;
-    /// 3. clamps onto the rock or docks with the transport the beam holds;
+    /// 3. clamps onto the rock, docks with the transport or packs up the machine the beam holds;
     /// 4. takes the nearest pickup in reach;
     /// 5. says what it takes to drill or dock.
     pub fn take_button_takes(
@@ -1702,10 +1703,11 @@ impl InventoryWorld<'_, '_> {
         }
     }
 
-    /// Whether the attach button is about `body` while the beam holds it: a rock, or a
-    /// transport that takes its caller in.
+    /// Whether the attach button is about `body` while the beam holds it: a rock, a
+    /// machine, or a transport that takes its caller in.
     fn can_attach_to(&self, body: Entity) -> bool {
         self.rocks.contains(body)
+            || self.machines.contains(body)
             || self.transports.get(body).is_ok_and(|transport| {
                 matches!(
                     transport.state,

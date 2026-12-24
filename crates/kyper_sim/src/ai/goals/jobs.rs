@@ -30,7 +30,7 @@ impl Job {
     /// Expected credits per second: if an enemy gets the pilot, it earns nothing and loses
     /// the cargo it has, so the fuller the hold, the more a risk costs. The pilot's
     /// temperament makes some jobs count for more and a risk for less, or the other way round.
-    fn pay(&self, situation: &Situation, world: &GoalWorld) -> f32 {
+    pub(super) fn pay(&self, situation: &Situation, world: &GoalWorld) -> f32 {
         let leanings = situation.leanings;
         let risk = (risk(situation, world, self.site) + self.noise_risk(situation, world))
             * leanings.job_risk;
@@ -44,7 +44,10 @@ impl Job {
     /// the same.
     fn worth(&self, leanings: &Leanings) -> f32 {
         match self.goal {
-            AiGoal::Mine { .. } | AiGoal::SetRig { .. } | AiGoal::TendRig { .. } => leanings.mining,
+            AiGoal::Mine { .. }
+            | AiGoal::SetRig { .. }
+            | AiGoal::TendRig { .. }
+            | AiGoal::PackRig { .. } => leanings.mining,
             AiGoal::Salvage { .. } | AiGoal::Collect { .. } => leanings.salvaging,
             AiGoal::Raid { .. } => leanings.raiding,
             AiGoal::Bank { .. }
@@ -87,7 +90,8 @@ impl Job {
             | AiGoal::Salvage { .. }
             | AiGoal::Mine { .. }
             | AiGoal::SetRig { .. }
-            | AiGoal::TendRig { .. } => true,
+            | AiGoal::TendRig { .. }
+            | AiGoal::PackRig { .. } => true,
             AiGoal::Collect { .. }
             | AiGoal::Idle
             | AiGoal::ShootSeeker { .. }
@@ -145,7 +149,7 @@ fn reach(range: f32, worth: f32) -> f32 {
 /// Whether the pilot can take a job: it hasn't just given up on it, no sentry it knows of
 /// covers the place where it would hold still for it, and it didn't just flee a stronger rival
 /// there.
-fn is_open(job: &Job, situation: &Situation, world: &GoalWorld) -> bool {
+pub(super) fn is_open(job: &Job, situation: &Situation, world: &GoalWorld) -> bool {
     let gave_up = job
         .goal
         .errand()
@@ -154,9 +158,10 @@ fn is_open(job: &Job, situation: &Situation, world: &GoalWorld) -> bool {
         AiGoal::Mine { asteroid: rock } | AiGoal::SetRig { rock } => {
             !situation.has_safe_surface(world, rock)
         }
-        AiGoal::Collect { .. } | AiGoal::Salvage { .. } | AiGoal::TendRig { .. } => {
-            situation.is_covered(world, job.site)
-        }
+        AiGoal::Collect { .. }
+        | AiGoal::Salvage { .. }
+        | AiGoal::TendRig { .. }
+        | AiGoal::PackRig { .. } => situation.is_covered(world, job.site),
         AiGoal::Raid { .. } | AiGoal::Bank { .. } => false,
         AiGoal::Idle
         | AiGoal::ShootSeeker { .. }
@@ -198,6 +203,7 @@ pub(super) fn work_begun(situation: &Situation) -> bool {
         | AiGoal::Stash { .. }
         | AiGoal::SetRig { .. }
         | AiGoal::TendRig { .. }
+        | AiGoal::PackRig { .. }
         | AiGoal::Raid { .. }
         | AiGoal::Bank { .. }
         | AiGoal::Collect { .. }

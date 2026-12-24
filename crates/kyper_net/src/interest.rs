@@ -144,7 +144,7 @@ struct Noise {
     sentry: Option<&'static Sentry>,
     clamp: Option<&'static Clamp>,
     item_use: Option<&'static ItemUse>,
-    rig: Option<&'static MiningRig>,
+    machine: Option<&'static Machine>,
     scout: Option<&'static GuardScout>,
     explosion: Has<Explosion>,
     breakup: Has<Breakup>,
@@ -181,9 +181,7 @@ impl NoiseItem<'_, '_> {
         )
         .then_some(NoiseKind::Shot.hearing_range());
         let drilling = (self.clamp.is_some_and(|clamp| clamp.drill() != Drill::Idle)
-            || self
-                .rig
-                .is_some_and(|rig| matches!(rig.state, RigState::Drilling { .. })))
+            || self.machine.is_some_and(Machine::is_working))
         .then_some(NoiseKind::Drill.hearing_range());
         let signal = self
             .scout

@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::clamp::Clamp;
 use crate::crystal::{CrystalDeposit, CrystalKind, Crystals};
 use crate::hold::{Hold, HoldConfig};
+use crate::machine::Machine;
 use crate::rig::{MiningRig, RigConfig};
 use crate::ship::{Ship, ShipInactive};
 use crate::tally::Tally;
@@ -147,7 +148,7 @@ fn drill_deposits(
         (&Clamp, &mut Hold, &mut Tally, &mut UnitProgress),
         (With<Ship>, Without<ShipInactive>),
     >,
-    mut rigs: Query<(&mut MiningRig, &mut UnitProgress), Without<Ship>>,
+    mut rigs: Query<(&Machine, &mut MiningRig, &mut UnitProgress), Without<Ship>>,
 ) {
     let ship_drills = |clamp: &Clamp| {
         clamp
@@ -160,7 +161,7 @@ fn drill_deposits(
         .filter_map(|(clamp, ..)| Some((ship_drills(clamp)?, 1.0)));
     let rigs_rocks = rigs
         .iter()
-        .filter_map(|(rig, _)| Some((rig.rock()?, rig_config.speed)));
+        .filter_map(|(machine, ..)| Some((machine.rock()?, rig_config.speed)));
     for (rock, speed) in ships_rocks.chain(rigs_rocks) {
         if let Ok(deposit) = deposits.get(rock) {
             *total_rates.entry(rock).or_default() += speed * config.rate(deposit.kind);
@@ -185,8 +186,10 @@ fn drill_deposits(
             tally.drilled.add(hold.add_crystals(crystals, &hold_config));
         }
     }
-    for (mut rig, mut progress) in &mut rigs {
-        let Some((kind, units)) = rig.rock().and_then(|rock| drilled(rock, rig_config.speed))
+    for (machine, mut rig, mut progress) in &mut rigs {
+        let Some((kind, units)) = machine
+            .rock()
+            .and_then(|rock| drilled(rock, rig_config.speed))
         else {
             continue;
         };

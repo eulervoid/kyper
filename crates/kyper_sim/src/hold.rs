@@ -368,6 +368,11 @@ impl Hold {
         &self.damaged_parts
     }
 
+    /// The valuables it carries.
+    pub fn valuables(&self) -> &[Valuable] {
+        &self.valuables
+    }
+
     /// Everything in it.
     pub fn gear(&self) -> Gear {
         Gear {

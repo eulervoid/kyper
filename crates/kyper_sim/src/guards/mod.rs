@@ -27,9 +27,12 @@ use crate::hold::Hold;
 use crate::item::ItemKind;
 use crate::loadout::Gear;
 use crate::match_loop::{MatchState, RunningMatch};
+use crate::material::{MaterialKind, Materials};
 use crate::part_damage::PartConditions;
+use crate::rarity::Rarity;
 use crate::rng::SimRng;
 use crate::ship::{Ship, ShipConfig, ShipInactive, spawn_ship};
+use crate::valuable::Valuable;
 use crate::{SimSet, SimTick, TICK_HZ, is_authoritative};
 
 mod alert;
@@ -78,8 +81,11 @@ pub struct GuardConfig {
     pub warp_in_speed: f32,
     /// A GuardShip's shield and the strength of its parts, as a share of a ship's.
     pub toughness: f32,
-    /// What a destroyed GuardShip drops: a few common crystals, and now and then an item.
+    /// What a GuardShip carries, to be left as any ship's hold is ([`crate::ship_end`]): a few
+    /// common crystals, a little scrap, and now and then an item. A data core goes by the
+    /// stage ([`GuardStageConfig::data_core`]).
     pub drop_crystals: u32,
+    pub drop_scrap: u32,
     pub drop_item_chance: f32,
     pub drop_items: Vec<ItemKind>,
     /// A destroyed GuardShip, out of play, is cleared after this long (ticks), once its end
@@ -142,6 +148,7 @@ impl Default for GuardConfig {
                 squads: 1,
                 squad_size: 2..=2,
                 firepower: 0.5,
+                data_core: DataCoreOdds::NONE,
                 probes: 0,
                 scouts: 2,
             },
@@ -149,6 +156,11 @@ impl Default for GuardConfig {
                 squads: 2,
                 squad_size: 2..=3,
                 firepower: 0.75,
+                // About one in a squad.
+                data_core: DataCoreOdds {
+                    rare: 0.35,
+                    ..DataCoreOdds::NONE
+                },
                 probes: 4,
                 scouts: 4,
             },
@@ -156,6 +168,11 @@ impl Default for GuardConfig {
                 squads: 3,
                 squad_size: 3..=4,
                 firepower: 1.0,
+                data_core: DataCoreOdds {
+                    rare: 0.15,
+                    exotic: 0.3,
+                    legendary: 0.05,
+                },
                 probes: 10,
                 scouts: 6,
             },
@@ -165,6 +182,7 @@ impl Default for GuardConfig {
             warp_in_speed: 6.0,
             toughness: 0.5,
             drop_crystals: 3,
+            drop_scrap: 2,
             drop_item_chance: 0.25,
             drop_items: vec![ItemKind::RepairKit, ItemKind::ShieldCharge, ItemKind::Smoke],
             wreck_ticks: 3 * TICK_HZ as u32,
@@ -209,10 +227,44 @@ pub struct GuardStageConfig {
     pub squad_size: RangeInclusive<usize>,
     /// Share of a ship's weapon damage a squad's shots deal ([`GuardShip::firepower`]).
     pub firepower: f32,
+    /// What data core each ship has aboard.
+    pub data_core: DataCoreOdds,
     /// Most GuardProbes in the arena at once.
     pub probes: usize,
     /// Most scouts in the arena at once.
     pub scouts: usize,
+}
+
+/// The chance (0..=1) of a GuardShip to come in with a data core of each class aboard. It has
+/// one at most; the rest of the odds is none.
+#[derive(Reflect, Debug, Clone, Copy, PartialEq)]
+pub struct DataCoreOdds {
+    pub rare: f32,
+    pub exotic: f32,
+    pub legendary: f32,
+}
+
+impl DataCoreOdds {
+    pub const NONE: DataCoreOdds = DataCoreOdds {
+        rare: 0.0,
+        exotic: 0.0,
+        legendary: 0.0,
+    };
+
+    pub fn roll(&self, rng: &mut SimRng) -> Option<Valuable> {
+        let mut roll = rng.random_range(0.0..1.0);
+        for (chance, class) in [
+            (self.legendary, Rarity::Legendary),
+            (self.exotic, Rarity::Exotic),
+            (self.rare, Rarity::Rare),
+        ] {
+            if roll < chance {
+                return Some(Valuable::DataCore(class));
+            }
+            roll -= chance;
+        }
+        None
+    }
 }
 
 /// A ship of the Guards. Never on the roster or in the results, never respawns.
@@ -505,7 +557,7 @@ pub fn spawn_squad_at(
         .id()
 }
 
-/// One GuardShip of `stage` at `position`, facing and moving `inward`, with what it drops.
+/// One GuardShip of `stage` at `position`, facing and moving `inward`, with what it carries.
 pub fn spawn_guard_ship(
     commands: &mut Commands,
     rng: &mut SimRng,
@@ -517,7 +569,11 @@ pub fn spawn_guard_ship(
 ) -> Entity {
     let ship = spawn_ship(commands, ship_config, position);
     let crystals = Crystals::of(CrystalKind::Common, config.drop_crystals);
-    let mut gear = Gear::default();
+    let mut gear = Gear {
+        materials: Materials::of(MaterialKind::Scrap, config.drop_scrap),
+        valuables: stage.data_core.roll(rng).into_iter().collect(),
+        ..default()
+    };
     if rng.random_bool(config.drop_item_chance.clamp(0.0, 1.0) as f64)
         && let Some(&item) = config.drop_items.choose(&mut **rng)
     {

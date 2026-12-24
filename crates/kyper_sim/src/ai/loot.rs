@@ -12,8 +12,7 @@ use crate::salvage::{DerelictKind, HatchPart, Loot, SalvageConfig, Stowage};
 use crate::weapon::{WeaponKind, Weapons};
 
 /// What a thing is worth to a pilot (credits, about its base-station price), `None` for what
-/// it can't use: modules and valuables (it keeps no stash), and compressing rigs, which pilots
-/// don't set.
+/// it can't use: modules (it keeps no stash), and compressing rigs, which pilots don't set.
 fn worth(thing: Thing) -> Option<u32> {
     match thing {
         Thing::Item(ItemKind::ShieldCharge) => Some(50),
@@ -37,10 +36,8 @@ fn worth(thing: Thing) -> Option<u32> {
         Thing::Weapon(WeaponKind::IonCannon) => Some(500),
         Thing::Crystal(kind) => Some(kind.credits()),
         Thing::Material(kind) => Some(kind.credits()),
-        Thing::Item(ItemKind::CompressingRig)
-        | Thing::Module(_)
-        | Thing::DamagedPart(_)
-        | Thing::Valuable(_) => None,
+        Thing::Valuable(kind) => Some(kind.credits()),
+        Thing::Item(ItemKind::CompressingRig) | Thing::Module(_) | Thing::DamagedPart(_) => None,
     }
 }
 
@@ -182,19 +179,18 @@ impl LootSense<'_> {
         }
     }
 
-    /// What taking `thing` counts for (credits): `gear_worth` of its worth, or all of it for a
-    /// material, which is only good for being sold, as crystals are. Nothing if the pilot
+    /// What taking `thing` counts for (credits): `gear_worth` of its worth, or all of it for
+    /// materials and valuables, which are only good for being sold, as crystals are. Nothing if the pilot
     /// wouldn't take it.
     pub fn gain_of(&self, thing: Thing) -> f32 {
         match self.room_for(thing) {
             Room::Fits | Room::Drop(_) => {
                 let share = match thing {
-                    Thing::Material(_) | Thing::Crystal(_) => 1.0,
+                    Thing::Material(_) | Thing::Valuable(_) | Thing::Crystal(_) => 1.0,
                     Thing::Item(_)
                     | Thing::Weapon(_)
                     | Thing::Module(_)
-                    | Thing::DamagedPart(_)
-                    | Thing::Valuable(_) => self.gear_worth,
+                    | Thing::DamagedPart(_) => self.gear_worth,
                 };
                 self.wanted_worth(thing).unwrap_or(0) as f32 * share
             }

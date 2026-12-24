@@ -5,8 +5,6 @@ use crate::fitting::{Bow, Core, Engine, Jets, Module};
 use crate::hold::Thing;
 use crate::item::ItemKind;
 use crate::part_damage::DamagedPart;
-use crate::rarity::Rarity;
-use crate::valuable::Valuable;
 use crate::weapon::WeaponKind;
 
 /// What a thing costs at the base station, if that sells it
@@ -37,23 +35,11 @@ pub fn price(thing: Thing) -> u64 {
         Thing::Module(module) => module_price(module),
         // What it takes to have one like it.
         Thing::DamagedPart(part) => module_price(part.module) - repair_cost(part),
-        Thing::Valuable(kind) => valuable_price(kind),
-        // So that they sell for their credits.
+        // So that these sell for their credits. A data core is worth more to who can decode it
+        // than to the trader.
+        Thing::Valuable(kind) => 2 * u64::from(kind.credits()),
         Thing::Material(kind) => 2 * u64::from(kind.credits()),
         Thing::Crystal(kind) => 2 * u64::from(kind.credits()),
-    }
-}
-
-/// Twice what they sell for: a relic is all about its credits, while a data core is worth more
-/// to who can decode it than to the trader.
-fn valuable_price(kind: Valuable) -> u64 {
-    match kind {
-        Valuable::Relic => 1000,
-        // There is none; it would hold what everybody knows.
-        Valuable::DataCore(Rarity::Common) => 0,
-        Valuable::DataCore(Rarity::Rare) => 300,
-        Valuable::DataCore(Rarity::Exotic) => 700,
-        Valuable::DataCore(Rarity::Legendary) => 1500,
     }
 }
 

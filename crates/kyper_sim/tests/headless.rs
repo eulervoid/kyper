@@ -15327,6 +15327,93 @@ fn destroyed_guard_ship_drops_a_little_and_is_cleared() {
     );
 }
 
+/// The data cores aboard the ships of `squads` squads of `alert` with `size` ships each.
+fn data_cores_of_squads(app: &mut App, alert: GuardAlert, squads: usize, size: usize) -> Vec<u32> {
+    let slots: Vec<Vec2> = (0..size)
+        .map(|index| Vec2::X * index as f32 * 9.0)
+        .collect();
+    let mut credits = Vec::new();
+    for _ in 0..squads {
+        for guard in spawn_test_squad(app, alert, &slots, Vec2::Y) {
+            let hold = app.world().get::<Hold>(guard).unwrap();
+            assert!(hold.valuables().len() <= 1);
+            credits.extend(hold.valuables().iter().map(|kind| kind.credits()));
+            app.world_mut().despawn(guard);
+        }
+    }
+    credits
+}
+
+/// A Search squad has about one data core among its two or three ships, a Lockdown one more and
+/// better ones, and a Patrol none.
+#[test]
+fn guards_carry_data_cores_from_search_on() {
+    const SQUADS: usize = 100;
+    let mut app = empty_app();
+    let mut cores = |alert, size| data_cores_of_squads(&mut app, alert, SQUADS, size);
+    assert!(cores(GuardAlert::Patrol, 2).is_empty());
+    let search: Vec<u32> = [2, 3]
+        .into_iter()
+        .flat_map(|size| cores(GuardAlert::Search, size))
+        .collect();
+    let per_squad = search.len() as f32 / (2 * SQUADS) as f32;
+    assert!((0.7..1.1).contains(&per_squad), "{per_squad} in a squad");
+    let lockdown = cores(GuardAlert::Lockdown, 3);
+    let per_ship = |cores: usize, ships: usize| cores as f32 / ships as f32;
+    assert!(per_ship(lockdown.len(), 3 * SQUADS) > per_ship(search.len(), 5 * SQUADS));
+    let mean = |cores: &[u32]| cores.iter().sum::<u32>() as f32 / cores.len() as f32;
+    assert!(mean(&lockdown) > 1.5 * mean(&search), "of a better class");
+}
+
+/// Puts a data core of `class` aboard `guard` instead of what it came in with.
+fn give_data_core(app: &mut App, guard: Entity, class: Rarity) {
+    let mut hold = app.world_mut().get_mut::<Hold>(guard).unwrap();
+    for held in hold.valuables().to_vec() {
+        hold.take(Thing::Valuable(held), 1);
+    }
+    hold.put_gear(&Gear {
+        valuables: vec![Valuable::DataCore(class)],
+        ..default()
+    });
+}
+
+/// A data core and the scrap go by the rule for every ship: a derelict keeps them, an explosion
+/// spares each only by chance.
+#[test]
+fn a_guard_ships_data_core_is_left_like_any_ships_cargo() {
+    use kyper_sim::material::MaterialKind;
+    use kyper_sim::salvage::Loot;
+    let core = Valuable::DataCore(Rarity::Rare);
+    let mut app = empty_app();
+    let guard = spawn_test_squad(&mut app, GuardAlert::Search, &[Vec2::ZERO], Vec2::Y)[0];
+    app.update();
+    give_data_core(&mut app, guard, Rarity::Rare);
+    bring_down(&mut app, guard);
+    assert!(sealed_loot(&mut app).contains(&Loot::Valuable(core)));
+    let scrap: u32 = sealed_stowage(&mut app)
+        .iter()
+        .map(|stowage| stowage.materials.units_of(MaterialKind::Scrap))
+        .sum();
+    assert!(scrap >= app.world().resource::<GuardConfig>().drop_scrap);
+
+    for (survival_chance, survivors) in [(0.0, 0), (1.0, 1)] {
+        let mut app = empty_app();
+        app.world_mut()
+            .resource_mut::<ShipEndConfig>()
+            .survival_chance = survival_chance;
+        let guard = spawn_test_squad(&mut app, GuardAlert::Search, &[Vec2::ZERO], Vec2::Y)[0];
+        app.update();
+        give_data_core(&mut app, guard, Rarity::Rare);
+        destroy_ship(&mut app, guard);
+        assert_eq!(ship_end(&app, guard), Some(ShipEnd::Explosion));
+        let left = pickups(&mut app);
+        let cores = left
+            .iter()
+            .filter(|&pickup| *pickup == Pickup::Valuable(core));
+        assert_eq!(cores.count(), survivors, "{left:?}");
+    }
+}
+
 // --- GuardProbes -----------------------------------------------------------------------
 
 fn spawn_test_guard_probe(app: &mut App, position: Vec2) -> Entity {
@@ -18317,6 +18404,51 @@ fn ai_judges_a_rival_by_what_shows() {
     let mut hold = app.world_mut().get_mut::<Hold>(rival).unwrap();
     assert!(hold.add(relic, &config));
     assert_eq!(finish_chosen(&mut app, pilot), Finish::Sure, "a relic");
+}
+
+/// The data core that shows on a Guard is worth bringing it down with care; without one it gets
+/// all the pilot has.
+#[test]
+fn ai_spares_the_data_core_of_a_guard() {
+    let careful = Finish::Careful {
+        weapon: WeaponKind::Cannon,
+    };
+    for (has_core, expected) in [(true, careful), (false, Finish::Sure)] {
+        let (mut app, pilot, rival) =
+            finish_scene(WeaponKind::GrenadeLauncher, StockFitting::Medium, 0);
+        app.world_mut().despawn(rival);
+        let slot = [Vec2::new(0.0, 18.0)];
+        let guard = spawn_test_squad(&mut app, GuardAlert::Patrol, &slot, Vec2::NEG_Y)[0];
+        if has_core {
+            give_data_core(&mut app, guard, Rarity::Rare);
+        }
+        assert_eq!(finish_chosen(&mut app, pilot), expected, "{has_core}");
+    }
+}
+
+/// A pilot goes for a lone Guard that shows a data core, but not for one without, nor for one
+/// with its squad about it.
+#[test]
+fn ai_stalks_a_guard_for_its_data_core_but_not_in_a_squad() {
+    for (has_core, size, stalks) in [(true, 1, true), (false, 1, false), (true, 4, false)] {
+        let (mut app, pilot, rival) = ambush_scene();
+        app.world_mut().despawn(rival);
+        let slots: Vec<Vec2> = (0..size)
+            .map(|index| Vec2::new(3.0 + 4.0 * index as f32, 50.0))
+            .collect();
+        let guards = spawn_test_squad(&mut app, GuardAlert::Lockdown, &slots, Vec2::NEG_Y);
+        for &guard in &guards {
+            give_data_core(&mut app, guard, Rarity::Exotic);
+            if !has_core {
+                let core = Thing::Valuable(Valuable::DataCore(Rarity::Exotic));
+                let mut hold = app.world_mut().get_mut::<Hold>(guard).unwrap();
+                hold.take(core, 1);
+            }
+        }
+        let is_stalking = |app: &mut App| matches!(ai_goal(app, pilot), AiGoal::Ambush { .. });
+        run_until(&mut app, 64, is_stalking);
+        assert_eq!(is_stalking(&mut app), stalks, "{has_core}, {size} Guards");
+    }
 }
 
 /// Full pods or a full canister on a mount make a rival worth an ambush from farther off.

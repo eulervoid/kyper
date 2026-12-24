@@ -186,11 +186,13 @@ pub(super) fn leave(
 }
 
 /// A ship that leaves by permadeath rules saves itself and its gear; one that stays behind
-/// only banks its crystals.
+/// only banks its crystals and valuables.
 fn has_something_to_save(situation: &Situation, world: &GoalWorld) -> bool {
     match world.settings.death_rule {
         DeathRule::Permadeath => true,
-        DeathRule::Respawn => !situation.hold.crystals().is_empty(),
+        DeathRule::Respawn => {
+            !situation.hold.crystals().is_empty() || !situation.hold.valuables().is_empty()
+        }
     }
 }
 

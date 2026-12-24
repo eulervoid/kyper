@@ -1,5 +1,6 @@
 //! Valuables (`docs/PLAN.md` §12.2): things that are good for nothing in a match, only worth
-//! carrying out. Found in the hatches of wrecks, seldom ([`crate::salvage`]).
+//! carrying out. Found in the hatches of wrecks, seldom ([`crate::salvage`]), and data cores also
+//! aboard the Guards' ships ([`crate::guards::DataCoreOdds`]).
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -24,4 +25,17 @@ impl Valuable {
         Valuable::Relic,
         Valuable::DataCore(Rarity::Legendary),
     ];
+
+    /// Credits one sells for at the base station: the one source of its value, which
+    /// [`price`](crate::price::price) follows.
+    pub fn credits(self) -> u32 {
+        match self {
+            Valuable::Relic => 500,
+            // There is none; it would hold what everybody knows.
+            Valuable::DataCore(Rarity::Common) => 0,
+            Valuable::DataCore(Rarity::Rare) => 150,
+            Valuable::DataCore(Rarity::Exotic) => 350,
+            Valuable::DataCore(Rarity::Legendary) => 750,
+        }
+    }
 }

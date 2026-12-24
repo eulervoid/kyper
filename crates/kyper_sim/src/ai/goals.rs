@@ -110,6 +110,7 @@ pub(crate) struct GoalWorld<'w, 's> {
             &'static Weapons,
             &'static Hold,
             &'static CanisterMounts,
+            Has<GuardShip>,
         ),
         With<Ship>,
     >,
@@ -228,7 +229,8 @@ struct Situation<'a> {
     evacuate_fill: f32,
     /// How many more crystals it can take.
     crystal_room: u32,
-    /// Credits of the crystals it carries, in the hold and on its mounts, and of the materials.
+    /// Credits of the crystals it carries, in the hold and on its mounts, and of the
+    /// materials and valuables.
     cargo_credits: f32,
     clamp: &'a Clamp,
     salvage: &'a Salvage,
@@ -543,13 +545,14 @@ fn fill_without_rig(hold: &Hold, config: &HoldConfig) -> f32 {
     (load as f32 / hold.capacity_grams().max(1) as f32).min(1.0)
 }
 
-/// Credits of the crystals and materials in `hold` and of the canisters on `mounts`.
+/// Credits of the crystals, materials and valuables in `hold` and of the canisters on `mounts`.
 fn cargo_credits(hold: &Hold, mounts: &CanisterMounts) -> f32 {
     let mounted: u32 = mounts
         .mounted()
         .map(|(_, canister)| canister.crystals.credits())
         .sum();
-    (hold.crystals().credits() + hold.materials().credits() + mounted) as f32
+    let valuables: u32 = hold.valuables().iter().map(|kind| kind.credits()).sum();
+    (hold.crystals().credits() + hold.materials().credits() + valuables + mounted) as f32
 }
 
 /// Where the ships in sight are, and where it expects those it lost sight of.
@@ -582,7 +585,7 @@ fn target_enemy(
         .filter_map(|&e| {
             let (p, _, enemy_shield, enemy_health, guard) = world.ships.get(e).ok()?;
             let reach = match guard {
-                // Nothing to gain from those.
+                // Seldom anything to gain from those, and they come in squads.
                 Some(_) => world.config.engage_range,
                 None => rival_range(leanings, &world.config),
             };

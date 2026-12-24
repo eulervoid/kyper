@@ -304,7 +304,7 @@ impl Default for AiConfig {
             }),
             travel_speed: 10.0,
             docking_secs: 7.0,
-            // An average wreck hatch counts for about 48 credits.
+            // An average wreck hatch counts for about 48 credits, and valuables for 19 more.
             gear_worth: 0.45,
             job_stickiness: 1.5,
             danger_range: 50.0,

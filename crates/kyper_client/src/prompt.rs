@@ -169,7 +169,15 @@ fn build_prompts(
             continue;
         }
         let scale = target.scale_factor();
+        let has_text = |part: &PromptPart| matches!(part, PromptPart::Text(_));
+        let only_caps = !prompt.0.iter().any(has_text);
         node.with_children(|parts| {
+            // Only text gives a line its height and the place of its letters: a space without a
+            // width does. At the end the layout would leave it out.
+            if only_caps && let FontSize::Px(font_size) = font.font_size {
+                let spacing = LetterSpacing::Px(-font_size * SPACE_WIDTH);
+                parts.spawn((TextSpan::new("\u{a0}"), font.clone(), spacing));
+            }
             for part in rest {
                 match part {
                     PromptPart::Text(text) => {
@@ -195,15 +203,6 @@ fn build_prompts(
                             },
                         ));
                     }
-                }
-            }
-            let has_text = |part: &PromptPart| matches!(part, PromptPart::Text(_));
-            if !prompt.0.iter().any(has_text) {
-                // Only text gives the line its height: a space without a width.
-                if let FontSize::Px(font_size) = font.font_size {
-                    let advance = font_size * SPACE_WIDTH;
-                    let spacing = LetterSpacing::Px(-advance);
-                    parts.spawn((TextSpan::new("\u{a0}"), font.clone(), spacing));
                 }
             }
         });

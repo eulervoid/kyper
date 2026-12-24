@@ -16,6 +16,9 @@ pub const CAP_BASELINE: f32 = 12.0;
 const HEIGHT: f32 = 16.0;
 /// The middle of the font's capitals, which are 8 px high.
 const MIDDLE: f32 = CAP_BASELINE - 4.0;
+/// The middle of the d-pad and the sticks, which are an odd number of px high: so their lines
+/// lie on whole pixels too.
+const STICK_MIDDLE: f32 = 8.5;
 /// How far the font's letters are apart: they all are as wide.
 const LETTER_WIDTH: f32 = 7.0;
 /// How strong a shape is beside what is printed on it.
@@ -40,7 +43,8 @@ pub(super) fn size(cap: ButtonCap) -> Vec2 {
         | ButtonCap::DPad(_)
         | ButtonCap::Stick(_)
         | ButtonCap::StickClick(_)
-        | ButtonCap::System(SystemCap::Plus | SystemCap::Minus | SystemCap::Home) => 15.0,
+        | ButtonCap::System(SystemCap::Home) => 15.0,
+        ButtonCap::System(SystemCap::Plus | SystemCap::Minus) => 16.0,
         ButtonCap::System(
             SystemCap::Menu | SystemCap::View | SystemCap::Options | SystemCap::Create,
         ) => 17.0,
@@ -83,12 +87,14 @@ pub(super) fn draw(sketch: &mut Sketch, cap: ButtonCap) {
         }
         ButtonCap::DPad(part) => d_pad(sketch, part),
         ButtonCap::StickClick(side) => {
+            let center = (center.0, STICK_MIDDLE);
             sketch.circle(center, 6.5);
             sketch.circle(center, 4.4);
             sketch.ink = 1.0;
             side_letter(sketch, side, center);
         }
         ButtonCap::Stick(side) => {
+            let center = (center.0, STICK_MIDDLE);
             sketch.circle(center, 4.4);
             for (x, y) in [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)] {
                 let at = |out: f32, across: f32| {
@@ -98,7 +104,7 @@ pub(super) fn draw(sketch: &mut Sketch, cap: ButtonCap) {
                     )
                 };
                 sketch.ink = 1.0;
-                sketch.fill_polygon(&[at(7.5, 0.0), at(5.6, 2.0), at(5.6, -2.0)]);
+                sketch.fill_polygon(&[at(7.5, 0.0), at(6.0, 1.5), at(6.0, -1.5)]);
             }
             side_letter(sketch, side, center);
         }
@@ -288,37 +294,38 @@ fn system(sketch: &mut Sketch, button: SystemCap, (x, y): Point) {
         }
         SystemCap::Menu | SystemCap::Options => {
             pill(sketch);
-            for line in [-2.5, 0.5, 3.5] {
-                sketch.line((x - 3.5, y + line - 0.5), (x + 3.5, y + line - 0.5));
+            for line in [5.5, 8.5, 11.5] {
+                sketch.line((x - 3.5, line), (x + 3.5, line));
             }
         }
         SystemCap::View => {
             pill(sketch);
             sketch.polygon(&[
-                (x - 3.0, y - 2.5),
-                (x + 1.0, y - 2.5),
-                (x + 1.0, y + 0.5),
-                (x - 3.0, y + 0.5),
+                (x - 3.0, 5.5),
+                (x + 1.0, 5.5),
+                (x + 1.0, 8.5),
+                (x - 3.0, 8.5),
             ]);
             sketch.polyline(&[
-                (x + 3.0, y - 0.5),
-                (x + 3.0, y + 2.5),
-                (x - 1.0, y + 2.5),
-                (x - 1.0, y + 0.5),
+                (x + 1.0, 7.5),
+                (x + 3.0, 7.5),
+                (x + 3.0, 11.5),
+                (x - 1.0, 11.5),
+                (x - 1.0, 8.5),
             ]);
         }
         SystemCap::Create => {
             pill(sketch);
-            sketch.line((x, y - 3.0), (x, y + 2.5));
-            sketch.line((x - 4.0, y - 2.0), (x - 2.0, y + 2.5));
-            sketch.line((x + 4.0, y - 2.0), (x + 2.0, y + 2.5));
+            sketch.line((x, 5.5), (x, 11.5));
+            sketch.line((x - 4.0, 6.5), (x - 2.0, 11.5));
+            sketch.line((x + 4.0, 6.5), (x + 2.0, 11.5));
         }
     }
 }
 
 /// The outline of Start and Select; what is on it comes at full strength.
 fn pill(sketch: &mut Sketch) {
-    let (left, right, top, bottom, radius) = (0.5, 16.5, 2.5, 13.5, 5.5);
+    let (left, right, top, bottom, radius) = (0.5, 16.5, 2.5, 14.5, 6.0);
     let mut outline = super::arc_points(
         (right - radius, top + radius),
         radius,

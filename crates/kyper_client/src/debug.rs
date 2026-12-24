@@ -185,13 +185,16 @@ use lightyear::prelude::{LocalId, MessageSender};
 
 use crate::base_station::{ServerProfile, Tab};
 use crate::bindings::{self, BindingSet, BoundInput, SavedControls};
-use crate::button_labels::{ButtonLayout, ButtonLayouts, LayoutChoice, PadButton};
+use crate::button_labels::{
+    ButtonCap, ButtonLayout, ButtonLayouts, LayoutChoice, PadButton, SystemCap,
+};
 use crate::camera::{CompositeCamera, FollowCamera, PlayerView};
 use crate::device_takeover::DeviceTakeover;
 use crate::hud::{HudNotice, HudPrompts};
 use crate::input::{ControlledShip, HeldInput, HeldPress, PlayerController};
 use crate::livery;
 use crate::match_menu::MENU_BUTTON;
+use crate::prompt::prompt;
 use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster};
 use crate::ui::{self, UiFont, colors};
 use crate::{GameState, LocalShip, LocalShips, net};
@@ -1194,11 +1197,16 @@ fn show_longest_prompts(
 ) {
     for slot in &slots {
         for text in [
-            "LT TO SALVAGE",
-            "CANISTER 00/20 / HOLD DOWN EMPTY / TOW IT TO A TRANSPORT",
+            prompt![ButtonCap::Trigger("LT"), " TO SALVAGE"],
+            prompt![
+                "CANISTER 00/20 / ",
+                ButtonCap::System(SystemCap::View),
+                " TO EMPTY / TOW IT TO A TRANSPORT"
+            ],
         ] {
             commands.spawn((
-                font.text(text, ui::TEXT_SIZE, colors::HUD_HIGHLIGHT),
+                text,
+                font.text("", ui::TEXT_SIZE, colors::HUD_HIGHLIGHT),
                 ChildOf(slot),
             ));
         }

@@ -13714,6 +13714,7 @@ fn a_destroyed_ship_drops_the_modules_it_found_for_others() {
 #[test]
 fn crystals_taken_in_are_in_the_hold_and_lost_with_the_ship() {
     let mut app = empty_app();
+    spare_what_is_aboard(&mut app);
     let mut loadout = test_loadout();
     loadout.carried.crystals = common(20);
     app.world_mut()

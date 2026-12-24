@@ -9694,6 +9694,17 @@ fn ai_scorecard() {
     per_rig("  fetched by its pilot", |rig| rig.fetched);
     per_rig("  fetched by others", |rig| rig.fetched_by_others);
     per_rig("credits fetched per rig", |rig| rig.credits_fetched);
+    row(
+        "mining operations",
+        count(|s| s.operations.seen_by.len() as u32),
+        "",
+    );
+    row(
+        "  pilots who saw another's",
+        share(|s| s.operations.pilots_who_saw_one()),
+        "%",
+    );
+    row("  machines stolen", count(|s| s.operations.stolen), "");
     row("match length (s)", count(|s| s.ticks / 64), "");
     row("in play at 1/4", count(|s| s.in_play[0]), "");
     row("in play at 1/2", count(|s| s.in_play[1]), "");
@@ -9898,6 +9909,7 @@ struct MatchScore {
     kills: u32,
     /// The mining rigs the AI ships set, and what became of their canisters.
     rigs: Vec<RigRecord>,
+    operations: OperationLog,
     /// Pilots in play a quarter, half and three quarters of the way into the match's length.
     in_play: [u32; 3],
     /// Ticks each pilot in play spent on each goal, all pilots together.
@@ -9905,6 +9917,70 @@ struct MatchScore {
     by_pilot: Vec<PilotScore>,
     trouble: PilotTrouble,
     elapsed: Duration,
+}
+
+/// The mining operations of a scored match: whose machines stood together, two or more with a
+/// rig among them, and which other ships came across them.
+#[derive(Debug, Default)]
+struct OperationLog {
+    /// By owner, which others had a machine of it in sight while it ran.
+    seen_by: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    /// Machines packed up by someone else.
+    stolen: u32,
+}
+
+impl OperationLog {
+    fn count_thefts(&mut self, app: &App) {
+        self.stolen += app
+            .world()
+            .resource::<Messages<MachineAlarm>>()
+            .iter_current_update_messages()
+            .filter(|alarm| alarm.trouble == MachineTrouble::Stolen)
+            .count() as u32;
+    }
+
+    fn look(&mut self, app: &mut App) {
+        let mut machines: std::collections::BTreeMap<String, Vec<(Entity, MachineKind)>> =
+            Default::default();
+        let mut q = app.world_mut().query::<(Entity, &Machine)>();
+        for (entity, machine) in q.iter(app.world()) {
+            if let Some(owner) = machine.owner.ship().filter(|_| machine.is_working()) {
+                let of_owner = machines.entry(owner.to_string()).or_default();
+                of_owner.push((entity, machine.kind));
+            }
+        }
+        machines.retain(|_, of_owner| {
+            of_owner.len() >= 2
+                && of_owner
+                    .iter()
+                    .any(|(_, kind)| matches!(kind, MachineKind::Rig(_)))
+        });
+        let mut q = app
+            .world_mut()
+            .query_filtered::<(&Name, &Sight), (With<AiPilot>, Without<ShipInactive>)>();
+        for (owner, of_owner) in machines {
+            let seen_by = self.seen_by.entry(owner.clone()).or_default();
+            seen_by.extend(
+                q.iter(app.world())
+                    .filter(|(name, _)| name.as_str() != owner)
+                    .filter(|(_, sight)| {
+                        of_owner
+                            .iter()
+                            .any(|(machine, _)| sight.visible.contains(machine))
+                    })
+                    .map(|(name, _)| name.to_string()),
+            );
+        }
+    }
+
+    /// How many pilots of the match came across an operation that wasn't their own.
+    fn pilots_who_saw_one(&self) -> u32 {
+        self.seen_by
+            .values()
+            .flatten()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len() as u32
+    }
 }
 
 /// What hit a pilot's ship.
@@ -10385,6 +10461,7 @@ fn play_scored_match(seed: u64) -> MatchScore {
     > = Default::default();
     let mut looks_by_pilot: std::collections::HashMap<String, Vec<PilotLook>> = Default::default();
     let mut rigs = RigLog::default();
+    let mut operations = OperationLog::default();
     let mut in_play = [0; 3];
     let quarter = (length_secs * 64.0 / 4.0) as u32;
     for _ in 0..most_ticks as u32 {
@@ -10411,7 +10488,9 @@ fn play_scored_match(seed: u64) -> MatchScore {
             *ticks.entry(goal).or_default() += 1;
         }
         rigs.update(&mut app, ticks);
+        operations.count_thefts(&app);
         if ticks % 32 == 0 {
+            operations.look(&mut app);
             for (name, look) in look_at_pilots(&mut app) {
                 looks_by_pilot.entry(name).or_default().push(look);
             }
@@ -10434,6 +10513,7 @@ fn play_scored_match(seed: u64) -> MatchScore {
         stranded: 0,
         kills: 0,
         rigs: rigs.records,
+        operations,
         in_play,
         goal_ticks,
         by_pilot: Vec::new(),

@@ -93,7 +93,10 @@ pub(super) fn is_charging(weapon: &Weapon, tick: SimTick, after_ticks: u32) -> b
             Charge::Charging { since_tick } => tick.0 >= since_tick + after_ticks as u64,
             Charge::Idle => false,
         },
-        Weapon::MiningLaser(_) | Weapon::Cannon(_) | Weapon::GrenadeLauncher(_) => false,
+        Weapon::MiningLaser(_)
+        | Weapon::Cannon(_)
+        | Weapon::GrenadeLauncher(_)
+        | Weapon::IonCannon(_) => false,
     }
 }
 
@@ -117,7 +120,7 @@ pub(crate) fn fight_trigger(
             (reacted || is_charging(weapon, tick, 0))
                 && configs.sustained_trigger(weapon, reacted && on_target, tick.0)
         }
-        Weapon::Cannon(_) | Weapon::GrenadeLauncher(_) => {
+        Weapon::Cannon(_) | Weapon::GrenadeLauncher(_) | Weapon::IonCannon(_) => {
             let burst_cycle = (config.burst_ticks + config.burst_pause_ticks).max(1) as u64;
             on_target && since.is_some_and(|since| since % burst_cycle < config.burst_ticks as u64)
         }
@@ -137,7 +140,10 @@ pub(super) fn careful_damage_rate(
     configs: &WeaponConfigs,
 ) -> Option<f32> {
     match weapon {
-        WeaponKind::MiningLaser => Some(configs.sustained_damage_rate(weapon, HitSurface::Hull)),
+        // An ion shot never blows a ship up.
+        WeaponKind::MiningLaser | WeaponKind::IonCannon => {
+            Some(configs.sustained_damage_rate(weapon, HitSurface::Hull))
+        }
         WeaponKind::Cannon => (configs.cannon.damage <= careful_damage)
             .then(|| configs.sustained_damage_rate(weapon, HitSurface::Hull)),
         WeaponKind::ChargeCannon => {
@@ -164,7 +170,7 @@ pub(super) fn careful_trigger(
     ship_ends: &ShipEndConfig,
 ) -> bool {
     match weapon {
-        Weapon::MiningLaser(_) | Weapon::Cannon(_) => {
+        Weapon::MiningLaser(_) | Weapon::Cannon(_) | Weapon::IonCannon(_) => {
             fight_trigger(weapon, on_target, fire_from_tick, tick, configs, config)
         }
         Weapon::ChargeCannon(charge_cannon) => match charge_cannon.charge {
@@ -200,7 +206,7 @@ fn is_vulnerable(
             }
             Charge::Idle => false,
         },
-        Weapon::MiningLaser(_) | Weapon::GrenadeLauncher(_) => false,
+        Weapon::MiningLaser(_) | Weapon::GrenadeLauncher(_) | Weapon::IonCannon(_) => false,
     };
     shield.is_broken() || harmless || !weapons.is_ready()
 }
@@ -222,7 +228,10 @@ pub(super) fn preferred_distance(
     match weapon {
         // Only burns hard up close.
         WeaponKind::MiningLaser => return laser.full_strength_range * 0.75,
-        WeaponKind::Cannon | WeaponKind::ChargeCannon | WeaponKind::GrenadeLauncher => {}
+        WeaponKind::Cannon
+        | WeaponKind::ChargeCannon
+        | WeaponKind::GrenadeLauncher
+        | WeaponKind::IonCannon => {}
     }
     if enemy_runs || is_vulnerable(enemy_shield, enemy_weapons, tick, configs) {
         return config.press_range.max(min_fire_distance + 2.0);
@@ -232,7 +241,10 @@ pub(super) fn preferred_distance(
         // Where its beam has lost half its strength.
         WeaponKind::MiningLaser => medium.max((laser.full_strength_range + laser.range) / 2.0),
         // Well outside a shell's blast, with time to dodge it.
-        WeaponKind::Cannon | WeaponKind::ChargeCannon | WeaponKind::GrenadeLauncher => medium,
+        WeaponKind::Cannon
+        | WeaponKind::ChargeCannon
+        | WeaponKind::GrenadeLauncher
+        | WeaponKind::IonCannon => medium,
     }
 }
 
@@ -245,9 +257,10 @@ pub(super) fn medium_distance(
     let reach = match weapon {
         // The laser only hits hard up close.
         WeaponKind::MiningLaser => configs.mining_laser.full_strength_range,
-        WeaponKind::Cannon | WeaponKind::ChargeCannon | WeaponKind::GrenadeLauncher => {
-            configs.range(weapon) * 0.75
-        }
+        WeaponKind::Cannon
+        | WeaponKind::ChargeCannon
+        | WeaponKind::GrenadeLauncher
+        | WeaponKind::IonCannon => configs.range(weapon) * 0.75,
     };
     (config.engage_range * 0.6).min(reach)
 }
@@ -356,9 +369,10 @@ pub(super) fn dodge(
         ProjectileKind::Rocket | ProjectileKind::EmpRocket => {
             relative.length().max(rockets.top_speed * 0.5)
         }
-        ProjectileKind::Bolt | ProjectileKind::Charged { .. } | ProjectileKind::Shell => {
-            relative.length()
-        }
+        ProjectileKind::Bolt
+        | ProjectileKind::Charged { .. }
+        | ProjectileKind::Shell
+        | ProjectileKind::Ion => relative.length(),
     };
     if ahead < 0.0 || ahead > speed * config.dodge_secs {
         return None;

@@ -59,6 +59,8 @@ pub struct HoldConfig {
     /// what it weighs fitted to a ship (`ModuleSpec::mass`), so a hold takes a few of them.
     pub basic_bow_grams: u32,
     pub ram_bow_grams: u32,
+    pub scanner_bow_grams: u32,
+    pub salvage_bow_grams: u32,
     pub basic_core_grams: u32,
     pub large_core_grams: u32,
     pub fusion_core_grams: u32,
@@ -100,6 +102,8 @@ impl Default for HoldConfig {
             weapon_grams: 32_000,
             basic_bow_grams: 25_600,
             ram_bow_grams: 64_000,
+            scanner_bow_grams: 38_400,
+            salvage_bow_grams: 51_200,
             basic_core_grams: 51_200,
             large_core_grams: 102_400,
             fusion_core_grams: 153_600,
@@ -161,6 +165,8 @@ impl HoldConfig {
         match module {
             Module::Bow(Bow::Basic) => self.basic_bow_grams,
             Module::Bow(Bow::Ram) => self.ram_bow_grams,
+            Module::Bow(Bow::Scanner) => self.scanner_bow_grams,
+            Module::Bow(Bow::Salvage) => self.salvage_bow_grams,
             Module::Core(Core::Basic) => self.basic_core_grams,
             Module::Core(Core::Large) => self.large_core_grams,
             Module::Core(Core::Fusion) => self.fusion_core_grams,

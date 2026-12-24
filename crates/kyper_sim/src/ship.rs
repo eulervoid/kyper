@@ -21,6 +21,7 @@ use crate::guards::GuardShip;
 use crate::health::{Health, Shield};
 use crate::hold::{Hold, HoldConfig, kilograms};
 use crate::input::{PointHeading, PreviousShipInput, ShipInput, Steering};
+use crate::ionization::Ionization;
 use crate::item::ItemUse;
 use crate::light::{Exposure, Observable, Sight};
 use crate::loadout::{Haul, Loadout, TakenIn};
@@ -30,6 +31,7 @@ use crate::obstacle::Obstacles;
 use crate::part_damage::PartConditions;
 use crate::rng::SimRng;
 use crate::salvage::Salvage;
+use crate::scan::{CargoScan, LastScanned};
 use crate::ship_color::ShipColor;
 use crate::ship_end::ShipEnd;
 use crate::ship_stats::{DirectionalThrust, ModuleConfig, ShipOutput, ShipStats};
@@ -74,6 +76,8 @@ use crate::{
     ItemUse,
     Salvage,
     Packing,
+    CargoScan,
+    LastScanned,
     Loadout,
     TakenIn,
     Haul,
@@ -85,7 +89,8 @@ use crate::{
     Exposure,
     Sight,
     PartConditions,
-    Survey
+    Survey,
+    Ionization
 )]
 pub struct Ship;
 

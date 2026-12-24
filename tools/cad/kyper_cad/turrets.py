@@ -10,7 +10,9 @@ the housing up, so a rival's gun reads from its outline:
   barrel jacket and a broad muzzle brake,
 - the charge cannon: a railgun, twin rails with an open gap between coil blocks, fed by
   capacitor banks splayed out at the back,
-- the grenade launcher: a six-chambered revolver drum behind a fat, short barrel.
+- the grenade launcher: a six-chambered revolver drum behind a fat, short barrel,
+- the ion cannon: a spindle through four fat rings, each smaller than the one behind it, like
+  a fir tree from above, with a glowing ball at its tip.
 
 The barrels are in team paint: the client uses a light tint of the player's colour there,
 and makes it glow with the gun's heat or charge. It spawns shots just past each barrel's
@@ -20,7 +22,7 @@ its middle (`kyper_client/src/gun.rs`).
 
 import math
 
-from build123d import Axis, Box, Compound, Pos, Rot, chamfer
+from build123d import Axis, Box, Compound, Pos, Rot, Sphere, Torus, chamfer
 
 from . import style
 from .common import (
@@ -222,3 +224,37 @@ def grenade_launcher_turret():
     pieces.append(paint(rod((0, LAUNCHER_END - 40, z), (0, LAUNCHER_END, z), 172) - bore, style.PLATE, "muzzle_ring"))
     pieces.append(cylinder_y(0, LAUNCHER_END - 220, LAUNCHER_END - 205, z, 108, style.DARK, "bore"))
     return Compound(children=pieces, label="grenade_launcher_turret")
+
+
+# The ion cannon's electrode ends here (mm forward of the mount), on this axis.
+ION_END = 1500
+ION_AXIS = 250
+
+
+def ion_cannon_turret():
+    z = ION_AXIS
+    pieces = _base()
+    # A round-shouldered housing between two insulator stacks.
+    housing = [(-150, -300), (150, -300), (220, -180), (220, 120), (130, 260), (-130, 260), (-220, 120), (-220, -180)]
+    pieces.append(paint(slab(housing, 34, 190, 30), style.HULL, "housing"))
+    pieces.append(block(0, -60, 188, 190, 300, 26, style.PANEL, "transformer", 10))
+    pieces += grille(0, -60, 212, 130, 220, 7)
+    for side in (-1, 1):
+        x = side * 268
+        for i in range(5):
+            pieces.append(cylinder_y(x, -250 + i * 62, -212 + i * 62, 116, 58 if i % 2 == 0 else 40, style.PLATE if i % 2 == 0 else style.DARK, "insulator"))
+        pieces += pipes([(x, 40, 116), (side * 220, 190, 150), (side * 90, 300, z)], 16)
+    pieces += _sight(-150, 176, 180)
+    # The spindle in team paint, and the rings round it.
+    pieces.append(cylinder_y(0, 240, ION_END - 90, z, 58, style.TEAM, "spindle"))
+    for y, radius in ((420, 200), (660, 168), (880, 136), (1080, 104)):
+        pieces.append(paint(Pos(0, y, z) * Rot(90, 0, 0) * Torus(radius, 44), style.COPPER, "accelerator_ring"))
+        pieces.append(cylinder_y(0, y - 26, y + 26, z, 84, style.DARK, "ring_hub"))
+        for angle in (0, 90, 180, 270):
+            spoke = math.radians(angle)
+            tip = (radius * math.cos(spoke), y, z + radius * math.sin(spoke))
+            pieces.append(paint(rod((0, y, z), tip, 16), style.DARK, "ring_spoke"))
+    # The electrode: a glowing ball in a dark cup.
+    pieces.append(cylinder_y(0, ION_END - 240, ION_END - 110, z, 78, style.DARK, "electrode_cup"))
+    pieces.append(paint(Pos(0, ION_END - 70, z) * Sphere(70), style.GLOW, "electrode"))
+    return Compound(children=pieces, label="ion_cannon_turret")

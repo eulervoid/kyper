@@ -93,11 +93,34 @@ impl HitZones {
 #[derive(Message, Clone, Copy, Debug)]
 pub struct Damage {
     pub target: Entity,
+    /// To a shield with charge left; past it, [`Damage::past_shield`].
     pub amount: f32,
+    pub kind: DamageKind,
     pub point: Vec2,
     pub direction: Vec2,
     pub area: HitArea,
     pub source: Option<Entity>,
+}
+
+impl Damage {
+    /// What it does to whatever isn't a shield: parts, hulls, rocks, canisters.
+    pub fn past_shield(&self) -> f32 {
+        match self.kind {
+            DamageKind::Force => self.amount,
+            DamageKind::Ion { hull_damage } => hull_damage,
+        }
+    }
+}
+
+/// What a hit is made of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DamageKind {
+    /// Shots, blasts, rams: as hard on a shield as past it.
+    Force,
+    /// An ion cannon's shot: made for shields, past them it does only `hull_damage`, slows the
+    /// ship's engines ([`EnginesStruck`]) and never blows it up
+    /// ([`ShipEndConfig::end`](crate::ship_end::ShipEndConfig::end)).
+    Ion { hull_damage: f32 },
 }
 
 /// How much of a ship a hit lands on.
@@ -115,6 +138,7 @@ pub struct Destroyed {
     pub entity: Entity,
     /// All the damage of the hit, more than was left to destroy.
     pub damage: f32,
+    pub kind: DamageKind,
     pub area: HitArea,
     pub point: Vec2,
     pub direction: Vec2,
@@ -146,6 +170,12 @@ pub struct ShieldBroken {
     pub entity: Entity,
 }
 
+/// Sent when an ion shot reaches the hull of a ship, past its shield.
+#[derive(Message, Clone, Copy, Debug)]
+pub(crate) struct EnginesStruck {
+    pub ship: Entity,
+}
+
 pub(crate) fn plugin(app: &mut App) {
     app.register_type::<Health>()
         .register_type::<Shield>()
@@ -154,6 +184,7 @@ pub(crate) fn plugin(app: &mut App) {
         .add_message::<HitZoneDestroyed>()
         .add_message::<PartBroken>()
         .add_message::<ShieldBroken>()
+        .add_message::<EnginesStruck>()
         .add_message::<Destroyed>()
         .add_systems(FixedUpdate, apply_damage.in_set(SimSet::Damage));
 }
@@ -179,6 +210,7 @@ pub(crate) fn apply_damage(
         )>,
     )>,
     mut shield_broken: MessageWriter<ShieldBroken>,
+    mut engines_struck: MessageWriter<EnginesStruck>,
     mut zone_destroyed: MessageWriter<HitZoneDestroyed>,
     mut part_broken: MessageWriter<PartBroken>,
     mut knocked_loose: MessageWriter<CanisterKnockedLoose>,
@@ -197,7 +229,7 @@ pub(crate) fn apply_damage(
             if let Some(mount) = mounts.struck(stats, &canister_config, local)
                 && let Some(mut canister) = mounts.release(mount)
             {
-                canister.health.current = (canister.health.current - hit.amount).max(0.0);
+                canister.health.current = (canister.health.current - hit.past_shield()).max(0.0);
                 let centre =
                     stats.canister_mounts[mount].canister_centre(canister_config.half_size);
                 knocked_loose.write(CanisterKnockedLoose {
@@ -223,7 +255,7 @@ pub(crate) fn apply_damage(
             && let Some(index) = zones.struck(rotation.inverse() * (hit.point - position.0))
         {
             let zone = &mut zones.0[index];
-            zone.health.current -= hit.amount;
+            zone.health.current -= hit.past_shield();
             if zone.health.current <= 0.0 {
                 zone.health.current = 0.0;
                 zone_destroyed.write(HitZoneDestroyed {
@@ -237,6 +269,12 @@ pub(crate) fn apply_damage(
             continue;
         }
         if let Some((_, mut conditions, stats, position, rotation)) = ship {
+            match hit.kind {
+                DamageKind::Ion { .. } => {
+                    engines_struck.write(EnginesStruck { ship: hit.target });
+                }
+                DamageKind::Force => {}
+            }
             let hit = ShipHit::new(hit, position, rotation);
             for part in damage_parts(&hit, stats, &modules, &mut conditions, &mut hp) {
                 part_broken.write(PartBroken {
@@ -245,12 +283,13 @@ pub(crate) fn apply_damage(
                 });
             }
         } else {
-            hp.current -= hit.amount;
+            hp.current -= hit.past_shield();
         }
         if hp.current <= 0.0 {
             destroyed.write(Destroyed {
                 entity: hit.target,
-                damage: hit.amount,
+                damage: hit.past_shield(),
+                kind: hit.kind,
                 area: hit.area,
                 point: hit.point,
                 direction: hit.direction,

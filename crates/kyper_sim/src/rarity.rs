@@ -65,6 +65,7 @@ fn weapon_rarity(kind: WeaponKind) -> Rarity {
     match kind {
         WeaponKind::MiningLaser | WeaponKind::Cannon => Rarity::Common,
         WeaponKind::GrenadeLauncher | WeaponKind::ChargeCannon => Rarity::Rare,
+        WeaponKind::IonCannon => Rarity::Exotic,
     }
 }
 
@@ -77,10 +78,11 @@ fn module_rarity(module: Module) -> Rarity {
         | Module::Stern
         | Module::Engine(Engine::Small | Engine::Large)
         | Module::Jets(Jets::Basic) => Rarity::Common,
-        Module::Bow(Bow::Ram) | Module::Engine(Engine::Double) | Module::Jets(Jets::Strong) => {
-            Rarity::Rare
-        }
-        Module::Core(Core::Large)
+        Module::Bow(Bow::Ram | Bow::Salvage)
+        | Module::Engine(Engine::Double)
+        | Module::Jets(Jets::Strong) => Rarity::Rare,
+        Module::Bow(Bow::Scanner)
+        | Module::Core(Core::Large)
         | Module::Engine(Engine::Vectored)
         | Module::Jets(Jets::Vectored) => Rarity::Exotic,
         Module::Core(Core::Fusion) => Rarity::Legendary,

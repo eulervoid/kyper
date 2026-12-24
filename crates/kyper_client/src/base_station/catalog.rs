@@ -156,12 +156,19 @@ pub(super) fn description(
         Thing::Weapon(WeaponKind::GrenadeLauncher) => {
             "LOBS A SLOW SHELL THAT EXPLODES WHERE IT HITS OR RUNS OUT. THE BLAST HURTS YOU TOO, UP CLOSE."
         }
+        Thing::Weapon(WeaponKind::IonCannon) => {
+            "TEARS SHIELDS DOWN, HARDLY SCRATCHES A HULL. A SHIP WITHOUT A SHIELD HAS WEAK ENGINES FOR A MOMENT, AND IS NEVER BLOWN UP."
+        }
         Thing::Module(Module::Bow(Bow::Basic)) => {
             "THE FRONT OF THE SHIP: CARRIES THE RETROS AND A PAIR OF JETS."
         }
         Thing::Module(Module::Bow(Bow::Ram)) => {
             "A BOW REINFORCED FOR RAMMING: HEAVIER, TAKES LESS FROM WHAT IT HITS AND DEALS MORE."
         }
+        Thing::Module(Module::Bow(Bow::Scanner)) => {
+            "HOLD THE TURRET ON A SHIP IN SIGHT: IT SHOWS THE RAREST THING ABOARD AND ROUGHLY WHAT THE CARGO IS WORTH. ITS PILOT NOTICES."
+        }
+        Thing::Module(Module::Bow(Bow::Salvage)) => "JAWS THAT OPEN HATCHES TWICE AS FAST.",
         Thing::Module(Module::Core(Core::Basic)) => {
             "SUPPLIES THE POWER VECTORED MODULES DRAW: ENOUGH FOR ONE ENGINE AND ONE PAIR OF JETS."
         }

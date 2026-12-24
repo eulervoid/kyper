@@ -1584,7 +1584,7 @@ fn fill_search_bars(
     tick: Res<SimTick>,
     config: Res<SalvageConfig>,
     views: Query<&PlayerView>,
-    ships: Query<&Salvage>,
+    ships: Query<(&Salvage, &Fitting)>,
     derelicts: Query<&Derelict>,
     mut fills: Query<(&mut Node, &ViewUi), With<SearchFill>>,
 ) {
@@ -1593,8 +1593,8 @@ fn fill_search_bars(
             .get(camera.0)
             .ok()
             .and_then(|view| ships.get(view.ship).ok())
-            .and_then(|salvage| {
-                crate::salvage::search_progress(salvage, *tick, &config, &derelicts)
+            .and_then(|(salvage, fitting)| {
+                crate::salvage::search_progress(salvage, fitting, *tick, &config, &derelicts)
             })
             .unwrap_or(0.0);
         let width = percent(progress * 100.0);

@@ -1,6 +1,7 @@
 //! What an EMP looks like (PLAN §3.4): the lightning of its pulse, which `crate::explosion`
 //! shows like any explosion, and the arcs that crackle over a ship while its controls are
-//! disabled, with a notice for its pilot.
+//! disabled, with a notice for its pilot. A ship whose engines an ion shot slowed (PLAN §4)
+//! has the same arcs, in the ion cannon's colour and fainter.
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -15,35 +16,32 @@ use crate::hud::HudNotice;
 use crate::lighting::{
     LightPool, SceneBuffers, SceneMaterial, SightFog, additive_glow, scene_material,
 };
-use crate::render::EMP_COLOR;
+use crate::render::{EMP_COLOR, ION_CANNON_COLOR};
 
-/// How often (Hz) the arcs over a disabled ship jump.
+/// How often (Hz) the arcs over a ship jump.
 const ARC_HZ: f32 = 14.0;
 /// Height (m) of the arcs, over the ship's models.
 const ARC_Z: f32 = 1.4;
-const ARC_BRIGHTNESS: f32 = 3.0;
 /// How many shapes the arcs jump between.
 const ARC_SHAPES: u32 = 4;
-const ARC_LIGHT: LightPool = LightPool {
-    radius: 5.0,
-    brightness: 1.2,
-    color: LinearRgba::rgb(0.3, 1.4, 1.8),
-};
 
 pub fn plugin(app: &mut App) {
-    app.init_resource::<ArcAssets>().add_systems(
-        Update,
-        (show_disabled_ships, crackle)
-            .chain()
-            .run_if(in_state(GameState::Match)),
-    );
+    app.init_resource::<ArcAssets>()
+        .add_message::<EnginesSlowed>()
+        .add_systems(
+            Update,
+            (show_ship_faults, crackle)
+                .chain()
+                .run_if(in_state(GameState::Match)),
+        );
 }
 
 #[derive(Resource)]
 struct ArcAssets {
     /// Arcs over a ship whose hull reaches 1 m.
     shapes: Vec<Handle<Mesh>>,
-    material: Handle<SceneMaterial>,
+    controls_disabled: Handle<SceneMaterial>,
+    engines_slowed: Handle<SceneMaterial>,
 }
 
 impl FromWorld for ArcAssets {
@@ -53,56 +51,148 @@ impl FromWorld for ArcAssets {
         let shapes = (1..=ARC_SHAPES)
             .map(|seed| meshes.add(hull_arcs(seed)))
             .collect();
-        let material = world
-            .resource_mut::<Assets<SceneMaterial>>()
-            .add(scene_material(
+        let mut materials = world.resource_mut::<Assets<SceneMaterial>>();
+        let mut glowing = |fault: ShipFault| {
+            materials.add(scene_material(
                 &scene_buffers,
-                additive_glow(EMP_COLOR.to_linear() * ARC_BRIGHTNESS),
+                additive_glow(fault.color().to_linear() * fault.arc_brightness()),
                 SightFog::Fogged,
-            ));
-        Self { shapes, material }
+            ))
+        };
+        Self {
+            shapes,
+            controls_disabled: glowing(ShipFault::ControlsDisabled),
+            engines_slowed: glowing(ShipFault::EnginesSlowed),
+        }
     }
 }
 
-/// The arcs over a disabled ship, a child of it.
-#[derive(Component)]
-struct DisabledArcs;
+/// What a ship's electrics suffer from for a moment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShipFault {
+    /// By an EMP.
+    ControlsDisabled,
+    /// By an ion shot.
+    EnginesSlowed,
+}
 
-/// Disabled ships get arcs, and their pilots a notice; the arcs go when the controls are
-/// back.
-fn show_disabled_ships(
-    ships: Query<(Entity, &ShipControls, &ShipStats, Has<ShipInactive>), With<Ship>>,
-    arcs: Query<(Entity, &ChildOf), With<DisabledArcs>>,
+impl ShipFault {
+    const ALL: [Self; 2] = [Self::ControlsDisabled, Self::EnginesSlowed];
+
+    fn color(self) -> Color {
+        match self {
+            Self::ControlsDisabled => EMP_COLOR,
+            Self::EnginesSlowed => ION_CANNON_COLOR,
+        }
+    }
+
+    fn arc_brightness(self) -> f32 {
+        match self {
+            Self::ControlsDisabled => 3.0,
+            Self::EnginesSlowed => 2.0,
+        }
+    }
+
+    /// The light of the arcs at its brightest.
+    fn light(self) -> LightPool {
+        match self {
+            Self::ControlsDisabled => LightPool {
+                radius: 5.0,
+                brightness: 1.2,
+                color: LinearRgba::rgb(0.3, 1.4, 1.8),
+            },
+            Self::EnginesSlowed => LightPool {
+                radius: 4.0,
+                brightness: 0.8,
+                color: LinearRgba::rgb(0.5, 0.9, 2.0),
+            },
+        }
+    }
+
+    fn notice(self) -> &'static str {
+        match self {
+            Self::ControlsDisabled => "EMP: CONTROLS DISABLED",
+            Self::EnginesSlowed => "ION HIT: ENGINES WEAKENED",
+        }
+    }
+}
+
+/// An ion shot slowed the engines of a ship at `at`.
+#[derive(Message, Debug, Clone, Copy)]
+pub struct EnginesSlowed {
+    pub ship: Entity,
+    pub at: Vec2,
+}
+
+/// The arcs over a ship with this fault, a child of it.
+#[derive(Component)]
+struct FaultArcs(ShipFault);
+
+/// Ships with a fault get arcs, and their pilots a notice; the arcs go with the fault.
+fn show_ship_faults(
+    ships: Query<
+        (
+            Entity,
+            &ShipControls,
+            &Ionization,
+            &ShipStats,
+            &Transform,
+            Has<ShipInactive>,
+        ),
+        With<Ship>,
+    >,
+    arcs: Query<(Entity, &FaultArcs, &ChildOf)>,
     assets: Res<ArcAssets>,
     mut notices: MessageWriter<HudNotice>,
+    mut slowed: MessageWriter<EnginesSlowed>,
     mut commands: Commands,
 ) {
-    for (ship, controls, stats, inactive) in &ships {
-        let shown = arcs.iter().find(|(_, parent)| parent.0 == ship);
-        let disabled = !inactive && matches!(controls, ShipControls::Disabled { .. });
-        match (disabled, shown) {
-            (true, None) => {
-                notices.write(HudNotice {
-                    ship,
-                    text: "EMP: CONTROLS DISABLED".into(),
-                    color: EMP_COLOR,
-                });
-                commands.spawn((
-                    Name::new("Disabled arcs"),
-                    DisabledArcs,
-                    Mesh3d(assets.shapes[0].clone()),
-                    MeshMaterial3d(assets.material.clone()),
-                    Transform::from_xyz(0.0, 0.0, ARC_Z).with_scale(Vec3::new(
-                        stats.hull_reach(),
-                        stats.hull_reach(),
-                        1.0,
-                    )),
-                    ARC_LIGHT,
-                    ChildOf(ship),
-                ));
+    for (ship, controls, ionization, stats, transform, inactive) in &ships {
+        for fault in ShipFault::ALL {
+            let shown = arcs
+                .iter()
+                .find(|(_, arcs, parent)| parent.0 == ship && arcs.0 == fault);
+            let has_fault = !inactive
+                && match fault {
+                    ShipFault::ControlsDisabled => {
+                        matches!(controls, ShipControls::Disabled { .. })
+                    }
+                    ShipFault::EnginesSlowed => matches!(ionization, Ionization::Slowed { .. }),
+                };
+            match (has_fault, shown) {
+                (true, None) => {
+                    notices.write(HudNotice {
+                        ship,
+                        text: fault.notice().into(),
+                        color: fault.color(),
+                    });
+                    let material = match fault {
+                        ShipFault::ControlsDisabled => &assets.controls_disabled,
+                        ShipFault::EnginesSlowed => {
+                            slowed.write(EnginesSlowed {
+                                ship,
+                                at: transform.translation.truncate(),
+                            });
+                            &assets.engines_slowed
+                        }
+                    };
+                    commands.spawn((
+                        Name::new("Fault arcs"),
+                        FaultArcs(fault),
+                        Mesh3d(assets.shapes[0].clone()),
+                        MeshMaterial3d(material.clone()),
+                        Transform::from_xyz(0.0, 0.0, ARC_Z).with_scale(Vec3::new(
+                            stats.hull_reach(),
+                            stats.hull_reach(),
+                            1.0,
+                        )),
+                        fault.light(),
+                        ChildOf(ship),
+                    ));
+                }
+                (false, Some((arcs, ..))) => commands.entity(arcs).despawn(),
+                (true, Some(_)) | (false, None) => {}
             }
-            (false, Some((arcs, _))) => commands.entity(arcs).despawn(),
-            (true, Some(_)) | (false, None) => {}
         }
     }
 }
@@ -111,16 +201,16 @@ fn show_disabled_ships(
 fn crackle(
     time: Res<Time>,
     assets: Res<ArcAssets>,
-    mut arcs: Query<(Entity, &mut Mesh3d, &mut LightPool), With<DisabledArcs>>,
+    mut arcs: Query<(Entity, &FaultArcs, &mut Mesh3d, &mut LightPool)>,
 ) {
     let step = (time.elapsed_secs() * ARC_HZ) as u32;
-    for (entity, mut mesh, mut light) in &mut arcs {
+    for (entity, FaultArcs(fault), mut mesh, mut light) in &mut arcs {
         let mut random = xorshift(entity.index_u32() ^ step.wrapping_mul(0x2545_F491) | 1);
         let shape = &assets.shapes[(random() * ARC_SHAPES as f32) as usize % assets.shapes.len()];
         if mesh.0 != *shape {
             mesh.0 = shape.clone();
         }
-        light.brightness = ARC_LIGHT.brightness * (0.3 + 0.7 * random());
+        light.brightness = fault.light().brightness * (0.3 + 0.7 * random());
     }
 }
 

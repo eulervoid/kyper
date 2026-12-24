@@ -45,9 +45,11 @@ use lightyear::prelude::ConfirmedHistory;
 use crate::{
     GameState, LocalShip,
     camera::PlayerView,
+    cargo_scan::ScanNews,
     confirmed::confirmed_state,
     discovery::{HatchDiscovered, detect_discoveries},
     docking::{DockingStep, DockingStepped},
+    emp::EnginesSlowed,
     hit::{DamageLayer, ShotLanded, UnseenBoltDamage, detect_landed_shots},
     prospecting::{ProspectorFound, tell_finds},
     ram::RamHit,
@@ -102,6 +104,7 @@ pub fn plugin(app: &mut App) {
                 ),
                 play_scavenger_spotting,
                 play_track_chirps,
+                (play_scan_news, play_slowed_engines),
                 (
                     play_guard_flankers,
                     play_guard_probe_finds,
@@ -248,6 +251,14 @@ enum SoundFile {
     ChargedShot,
     /// A grenade launcher's shell leaving the barrel.
     LauncherShot,
+    /// An ion cannon's shot.
+    IonShot,
+    /// The engines of a ship losing power to an ion shot.
+    EnginesSlowed,
+    /// A local ship's cargo scan is done.
+    ScanFinished,
+    /// A local ship's cargo was scanned.
+    CargoScanned,
     /// A cannon's bolt landing on a shield, a hull and rock.
     ShieldImpact,
     HullImpact,
@@ -284,10 +295,14 @@ enum SoundFile {
 }
 
 impl SoundFile {
-    const ALL: [Self; 22] = [
+    const ALL: [Self; 26] = [
         Self::Shot,
         Self::ChargedShot,
         Self::LauncherShot,
+        Self::IonShot,
+        Self::EnginesSlowed,
+        Self::ScanFinished,
+        Self::CargoScanned,
         Self::ShieldImpact,
         Self::HullImpact,
         Self::RockImpact,
@@ -333,6 +348,10 @@ impl SoundFile {
             Self::MineArmed => ("sonniss/mine_armed", 1),
             Self::ScavengerSpots => ("sonniss/scavenger_spots", 1),
             // `tools/sound/one_shots.py` makes these.
+            Self::IonShot => ("kyper/ion_shot", 1),
+            Self::EnginesSlowed => ("kyper/engines_slowed", 1),
+            Self::ScanFinished => ("kyper/scan_finished", 1),
+            Self::CargoScanned => ("kyper/cargo_scanned", 1),
             Self::SpaceGathering => ("kyper/warp_gather", 1),
             Self::SpaceTearing => ("kyper/warp_tear", 1),
             Self::DockingArms => ("kyper/arms_move", 1),
@@ -356,6 +375,19 @@ impl SoundFile {
             Self::LauncherShot => Mix {
                 volume: 0.9,
                 hearing_range: NoiseKind::Shot.hearing_range(),
+            },
+            Self::IonShot => Mix {
+                volume: 0.4,
+                hearing_range: NoiseKind::Shot.hearing_range(),
+            },
+            Self::EnginesSlowed => Mix {
+                volume: 0.5,
+                hearing_range: 45.0,
+            },
+            // For the ear of its own pilot.
+            Self::ScanFinished | Self::CargoScanned => Mix {
+                volume: 0.4,
+                hearing_range: 15.0,
             },
             // At the source all three about as loud as a shot or a little louder, so that the
             // shooter hears them land at a distance; the recordings of rocks are quiet.
@@ -1038,6 +1070,10 @@ fn play_shot(
                 .speed(1.15 - 0.3 * charge as f64 + wobble(seed));
             (SoundFile::ChargedShot, playing)
         }
+        ProjectileKind::Ion => (
+            SoundFile::IonShot,
+            Playing::new(seed).speed(0.95 + wobble(seed)),
+        ),
         ProjectileKind::Shell => (
             SoundFile::LauncherShot,
             Playing::new(seed).speed(0.55 + wobble(seed)),
@@ -1148,7 +1184,7 @@ fn play_crumbling_rocks(mut crumbled: MessageReader<CrumbledRock>, mut sounds: O
 fn play_landed_shots(mut landed: MessageReader<ShotLanded>, mut sounds: OneShots) {
     for shot in landed.read() {
         let charge = match shot.kind {
-            ProjectileKind::Bolt => 0.0,
+            ProjectileKind::Bolt | ProjectileKind::Ion => 0.0,
             ProjectileKind::Charged { charge } => charge,
             ProjectileKind::Shell | ProjectileKind::Rocket | ProjectileKind::EmpRocket => continue,
         };
@@ -1464,6 +1500,25 @@ fn play_track_chirps(
             track.observer_position,
             Playing::new(0).speed(1.35),
         );
+    }
+}
+
+/// Two rising blips once a local ship's scan is done; falling ones, twice, once it was scanned.
+fn play_scan_news(mut news: MessageReader<ScanNews>, mut sounds: OneShots) {
+    for &news in news.read() {
+        let (file, at) = match news {
+            ScanNews::Finished { at } => (SoundFile::ScanFinished, at),
+            ScanNews::Scanned { at } => (SoundFile::CargoScanned, at),
+        };
+        sounds.play(file, at, Playing::new(0));
+    }
+}
+
+fn play_slowed_engines(mut slowed: MessageReader<EnginesSlowed>, mut sounds: OneShots) {
+    for slowed in slowed.read() {
+        let seed = slowed.ship.to_bits();
+        let playing = Playing::new(seed).speed(0.95 + wobble(seed));
+        sounds.play(SoundFile::EnginesSlowed, slowed.at, playing);
     }
 }
 

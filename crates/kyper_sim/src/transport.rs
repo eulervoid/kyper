@@ -47,7 +47,7 @@ use crate::docking::{
 };
 use crate::extraction_zone::{ExtractionZone, zone_at};
 use crate::health::{
-    Damage, Destroyed, Health, HitArea, HitZone, HitZoneDestroyed, HitZones, Shield,
+    Damage, DamageKind, Destroyed, Health, HitArea, HitZone, HitZoneDestroyed, HitZones, Shield,
 };
 use crate::hold::Hold;
 use crate::input::ShipInput;
@@ -882,6 +882,7 @@ pub(crate) fn warp_in_transports(
                         damage.write(Damage {
                             target: body,
                             amount: config.warp_in_damage,
+                            kind: DamageKind::Force,
                             point: position.0,
                             direction: aside,
                             area: HitArea::Point,

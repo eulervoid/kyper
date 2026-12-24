@@ -30,7 +30,7 @@ use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::beam::TractorBeam;
 use crate::crystal::CrystalKind;
 use crate::extraction_zone::ExtractionZone;
-use crate::fitting::{Core, Engine, Fitting, Jets, Module};
+use crate::fitting::{Bow, Core, Engine, Fitting, Jets, Module};
 use crate::hold::{Hold, Thing};
 use crate::item::ItemKind;
 use crate::light::{Exposure, LightConfig};
@@ -63,6 +63,8 @@ pub struct SalvageConfig {
     pub wreck_ticks: u32,
     pub satellite_ticks: u32,
     pub ship_ticks: u32,
+    /// How many times as fast a salvage bow opens them.
+    pub salvage_bow_speed: f32,
     pub wreck_loot: LootTable,
     pub satellite_loot: LootTable,
     /// What lies in each hatch beside that.
@@ -86,6 +88,7 @@ impl Default for SalvageConfig {
             wreck_ticks: 192,
             satellite_ticks: 128,
             ship_ticks: 128,
+            salvage_bow_speed: 2.0,
             // Two hatches in five hold a weapon: one in five a mining laser, the tool ships
             // don't start with. About one in ten holds a module, so a player who
             // salvages a wreck or two per raid finds one every two or three raids; a large
@@ -111,6 +114,7 @@ impl Default for SalvageConfig {
                 mining_laser: 0.20,
                 charge_cannon: 0.14,
                 grenade_launcher: 0.07,
+                ion_cannon: 0.02,
                 large_engine: 0.04,
                 large_core: 0.01,
                 fusion_core: 0.005,
@@ -119,6 +123,8 @@ impl Default for SalvageConfig {
                 strong_jets: 0.01,
                 vectored_jets: 0.005,
                 cargo_pod: 0.05,
+                scanner_bow: 0.01,
+                salvage_bow: 0.02,
                 relic: 0.03,
                 rare_data_core: 0.03,
                 exotic_data_core: 0.012,
@@ -145,6 +151,7 @@ impl Default for SalvageConfig {
                 mining_laser: 0.0,
                 charge_cannon: 0.0,
                 grenade_launcher: 0.0,
+                ion_cannon: 0.0,
                 large_engine: 0.0,
                 large_core: 0.0,
                 fusion_core: 0.0,
@@ -153,6 +160,8 @@ impl Default for SalvageConfig {
                 strong_jets: 0.0,
                 vectored_jets: 0.0,
                 cargo_pod: 0.0,
+                scanner_bow: 0.0,
+                salvage_bow: 0.0,
                 relic: 0.0,
                 rare_data_core: 0.0,
                 exotic_data_core: 0.0,
@@ -204,11 +213,16 @@ impl Default for SalvageConfig {
 }
 
 impl SalvageConfig {
-    pub fn salvage_ticks(&self, kind: &DerelictKind) -> u32 {
-        match kind {
+    /// How long (ticks) a ship with `bow` takes to open a hatch of a `kind`.
+    pub fn salvage_ticks(&self, kind: &DerelictKind, bow: Bow) -> u32 {
+        let ticks = match kind {
             DerelictKind::Wreck => self.wreck_ticks,
             DerelictKind::Satellite => self.satellite_ticks,
             DerelictKind::Ship(_) | DerelictKind::GuardShip(_) => self.ship_ticks,
+        };
+        match bow {
+            Bow::Salvage => (ticks as f32 / self.salvage_bow_speed.max(1e-3)).round() as u32,
+            Bow::Basic | Bow::Ram | Bow::Scanner => ticks,
         }
     }
 
@@ -253,6 +267,7 @@ pub struct LootTable {
     pub mining_laser: f32,
     pub charge_cannon: f32,
     pub grenade_launcher: f32,
+    pub ion_cannon: f32,
     /// Modules (`docs/PLAN.md` §11.4), until crafting makes them: a ship carries them out to
     /// the stash. They are cargo, never fitted to the wreck, so they are whole.
     pub large_engine: f32,
@@ -263,6 +278,8 @@ pub struct LootTable {
     pub strong_jets: f32,
     pub vectored_jets: f32,
     pub cargo_pod: f32,
+    pub scanner_bow: f32,
+    pub salvage_bow: f32,
     pub relic: f32,
     pub rare_data_core: f32,
     pub exotic_data_core: f32,
@@ -312,6 +329,7 @@ impl LootTable {
                 self.grenade_launcher,
                 Loot::Weapon(WeaponKind::GrenadeLauncher),
             ),
+            (self.ion_cannon, Loot::Weapon(WeaponKind::IonCannon)),
             (
                 self.large_engine,
                 Loot::Module(Module::Engine(Engine::Large)),
@@ -332,6 +350,8 @@ impl LootTable {
                 Loot::Module(Module::Jets(Jets::Vectored)),
             ),
             (self.cargo_pod, Loot::Module(Module::CargoPod)),
+            (self.scanner_bow, Loot::Module(Module::Bow(Bow::Scanner))),
+            (self.salvage_bow, Loot::Module(Module::Bow(Bow::Salvage))),
             (self.relic, Loot::Valuable(Valuable::Relic)),
             (
                 self.rare_data_core,
@@ -1073,7 +1093,16 @@ pub(crate) fn salvage(
     config: Res<SalvageConfig>,
     light: Res<LightConfig>,
     mut salvaged: MessageWriter<Salvaged>,
-    mut ships: Query<(&TractorBeam, &mut Salvage, &mut Exposure, Has<ShipInactive>), With<Ship>>,
+    mut ships: Query<
+        (
+            &TractorBeam,
+            &Fitting,
+            &mut Salvage,
+            &mut Exposure,
+            Has<ShipInactive>,
+        ),
+        With<Ship>,
+    >,
     mut derelicts: Query<&mut Derelict>,
 ) {
     // Hatches being worked, so a second beam on the same derelict goes for another one.
@@ -1081,7 +1110,7 @@ pub(crate) fn salvage(
         .iter()
         .filter_map(|(.., salvage, _, _)| salvage.hatch())
         .collect();
-    for (beam, mut salvage, mut exposure, inactive) in &mut ships {
+    for (beam, fitting, mut salvage, mut exposure, inactive) in &mut ships {
         let attached = match *beam {
             TractorBeam::Attached { target, .. } if !inactive => Some(target),
             TractorBeam::Idle
@@ -1127,7 +1156,8 @@ pub(crate) fn salvage(
                 next = Salvage::Working {
                     body,
                     spot,
-                    done_tick: tick.0 + config.salvage_ticks(&derelict.kind) as u64,
+                    done_tick: tick.0
+                        + config.salvage_ticks(&derelict.kind, fitting.spine().bow) as u64,
                 };
             }
         }

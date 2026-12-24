@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use bevy::{app::Propagate, camera::visibility::RenderLayers, prelude::*};
 use kyper_sim::TICK_HZ;
-use kyper_sim::prelude::*;
 use kyper_sim::salvage::HatchContents;
+use kyper_sim::{fitting::Bow, prelude::*};
 use lightyear::prelude::ConfirmedHistory;
 
 use crate::camera::PlayerView;
@@ -84,10 +84,10 @@ struct WorkedHatch {
 }
 
 /// How long after a ship was last seen working on a hatch it is the one that opened it: far
-/// longer than the contents take to arrive, but less than any other ship needs, which would have
-/// to start over.
+/// longer than the contents take to arrive, but less than any other ship needs, even with a
+/// salvage bow, which would have to start over.
 fn opener_window(derelict: &Derelict, config: &SalvageConfig) -> Duration {
-    let opening_secs = config.salvage_ticks(&derelict.kind) as f32 / TICK_HZ as f32;
+    let opening_secs = config.salvage_ticks(&derelict.kind, Bow::Salvage) as f32 / TICK_HZ as f32;
     Duration::from_secs_f32(opening_secs / 2.0)
 }
 

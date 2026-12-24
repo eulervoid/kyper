@@ -25,6 +25,7 @@
 
 mod callouts;
 mod plane_labels;
+mod scan_readout;
 mod ship_plan;
 mod take_marks;
 
@@ -45,8 +46,9 @@ use crate::item_menu::{ReadyItem, ready_item};
 use crate::prompt::{PromptText, prompt};
 use crate::render::{
     CHARGE_CANNON_COLOR, DECOY_COLOR, DROPPED_MINE_COLOR, EMP_COLOR, FLARE_COLOR,
-    GRENADE_LAUNCHER_COLOR, MINING_LASER_COLOR, MINING_RIG_COLOR, PROBE_COLOR, REPAIR_KIT_COLOR,
-    ROCKET_COLOR, SHIELD_CHARGE_COLOR, SMOKE_COLOR, WARP_BEACON_COLOR, crystal_color, evac_color,
+    GRENADE_LAUNCHER_COLOR, ION_CANNON_COLOR, MINING_LASER_COLOR, MINING_RIG_COLOR, PROBE_COLOR,
+    REPAIR_KIT_COLOR, ROCKET_COLOR, SHIELD_CHARGE_COLOR, SMOKE_COLOR, WARP_BEACON_COLOR,
+    crystal_color, evac_color,
 };
 use crate::roster::InputDevice;
 use crate::shield::ShieldImpact;
@@ -109,6 +111,7 @@ pub fn plugin(app: &mut App) {
     app.add_plugins((
         callouts::plugin,
         plane_labels::plugin,
+        scan_readout::plugin,
         ship_plan::plugin,
         take_marks::plugin,
     ))
@@ -900,6 +903,7 @@ fn update_weapon(
     config: Res<CannonConfig>,
     charge_config: Res<ChargeCannonConfig>,
     launcher_config: Res<GrenadeLauncherConfig>,
+    ion_config: Res<IonCannonConfig>,
     inventory_config: Res<InventoryConfig>,
     views: Query<&PlayerView>,
     ships: Query<(&Weapons, &ShipInput, &Hold)>,
@@ -964,6 +968,16 @@ fn update_weapon(
                     GRENADE_LAUNCHER_COLOR,
                     left.clamp(0.0, 1.0),
                     GRENADE_LAUNCHER_COLOR,
+                )
+            }
+            // The bar fills up for the next shot, as the spindle glows.
+            Weapon::IonCannon(IonCannon { next_fire_tick }) => {
+                let left = next_fire_tick.saturating_sub(tick.0) as f32
+                    / ion_config.cooldown_ticks.max(1) as f32;
+                (
+                    ION_CANNON_COLOR,
+                    1.0 - left.clamp(0.0, 1.0),
+                    ION_CANNON_COLOR,
                 )
             }
         },

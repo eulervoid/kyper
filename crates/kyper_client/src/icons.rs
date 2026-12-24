@@ -24,7 +24,7 @@ use crate::button_labels::ButtonCap;
 use crate::hud::item_color;
 use crate::render::{
     CANNON_COLOR, CHARGE_CANNON_COLOR, DRONE_CORE_COLOR, ELECTRONICS_COLOR, GRENADE_LAUNCHER_COLOR,
-    MINING_LASER_COLOR, SCRAP_COLOR, crystal_color,
+    ION_CANNON_COLOR, MINING_LASER_COLOR, SCRAP_COLOR, crystal_color,
 };
 use crate::ship_model::CORE_GLOW_COLOR;
 use crate::ui::colors;
@@ -511,6 +511,22 @@ fn weapon(sketch: &mut Sketch, kind: WeaponKind) {
             }
             sketch.line((4.6, 3.6), (9.4, 3.6));
         }
+        // A spindle through rings that shrink towards the ball at its tip.
+        WeaponKind::IonCannon => {
+            sketch.polygon(&[
+                (4.4, 9.6),
+                (9.6, 9.6),
+                (10.8, 11.4),
+                (9.6, 13.5),
+                (4.4, 13.5),
+                (3.2, 11.4),
+            ]);
+            sketch.line((7.0, 9.6), (7.0, 2.6));
+            for (y, half) in [(8.0, 4.6), (5.9, 3.4), (3.9, 2.2)] {
+                sketch.line((7.0 - half, y), (7.0 + half, y));
+            }
+            sketch.fill_circle((7.0, 1.6), 1.3);
+        }
         // A round optics drum, a thin emitter and the wide focusing hoop on its rods.
         WeaponKind::MiningLaser => {
             let drum = (7.0, 10.2);
@@ -698,6 +714,32 @@ fn module_icon(sketch: &mut Sketch, module: Module) {
             for x in [3.0, 5.5, 8.0] {
                 sketch.line((x, 4.5), (x + 2.3, 1.0));
             }
+        }
+        // A shallow dish across the nose, its feed in the middle.
+        Module::Bow(Bow::Scanner) => {
+            sketch.arc((7.0, 0.2), 5.6, 0.68 * PI, 1.32 * PI);
+            sketch.line((2.2, 3.1), (11.8, 3.1));
+            sketch.line((7.0, 3.1), (7.0, 1.2));
+            sketch.fill_circle((7.0, 1.2), 0.8);
+            sketch.polygon(&[(4.0, 7.4), (10.0, 7.4), (10.5, 12.5), (3.5, 12.5)]);
+            jet_nozzles(sketch, 10.0, 1.5);
+        }
+        // Two open jaws, as wide as the ship.
+        Module::Bow(Bow::Salvage) => {
+            for side in [-1.0, 1.0] {
+                let at = |x: f32, y: f32| (7.0 + side * x, y);
+                sketch.polygon(&[
+                    at(3.4, 7.2),
+                    at(6.2, 5.0),
+                    at(5.2, 1.0),
+                    at(1.6, 0.6),
+                    at(3.6, 2.6),
+                    at(3.8, 4.6),
+                    at(1.4, 7.2),
+                ]);
+            }
+            sketch.polygon(&[(3.0, 7.2), (11.0, 7.2), (10.5, 12.5), (3.5, 12.5)]);
+            jet_nozzles(sketch, 10.0, 1.5);
         }
         Module::Core(core) => {
             let center = (7.0, 7.0);
@@ -904,6 +946,7 @@ pub fn accent_color(thing: Thing, livery: Color) -> Color {
         Thing::Weapon(WeaponKind::Cannon) => CANNON_COLOR,
         Thing::Weapon(WeaponKind::ChargeCannon) => CHARGE_CANNON_COLOR,
         Thing::Weapon(WeaponKind::GrenadeLauncher) => GRENADE_LAUNCHER_COLOR,
+        Thing::Weapon(WeaponKind::IonCannon) => ION_CANNON_COLOR,
         Thing::Module(Module::Core(_)) => CORE_GLOW_COLOR,
         Thing::Module(Module::Engine(_) | Module::Jets(_)) => FLAME_COLOR,
         Thing::Module(Module::Bow(_) | Module::Frame | Module::CargoPod | Module::Stern) => livery,
@@ -1260,11 +1303,11 @@ mod tests {
                 .into_iter()
                 .chain([Icon::NoItem])
                 .collect(),
-            Module::ALL[..7]
+            Module::ALL[..9]
                 .iter()
                 .map(|&module| Icon::Thing(Thing::Module(module)))
                 .collect(),
-            Module::ALL[7..]
+            Module::ALL[9..]
                 .iter()
                 .map(|&module| Icon::Thing(Thing::Module(module)))
                 .collect(),

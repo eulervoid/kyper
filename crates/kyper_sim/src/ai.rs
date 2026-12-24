@@ -300,15 +300,19 @@ pub enum Finish {
 impl AiGoal {
     /// Whether the pilot fights for this goal, with the best weapon aboard.
     fn fights(self) -> bool {
+        self.opponent().is_some()
+    }
+
+    /// What it fights for this goal, if it does.
+    fn opponent(self) -> Option<Entity> {
         match self {
-            AiGoal::ShootSeeker { .. }
-            | AiGoal::ShootScout { .. }
-            | AiGoal::ShootDrone { .. }
-            | AiGoal::Flee { .. }
-            | AiGoal::Engage { .. }
-            | AiGoal::TakeCover { .. }
-            | AiGoal::Ambush { .. }
-            | AiGoal::Raid { .. } => true,
+            AiGoal::ShootSeeker { seeker } => Some(seeker),
+            AiGoal::ShootScout { scout, .. } => Some(scout),
+            AiGoal::ShootDrone { drone, .. } => Some(drone),
+            AiGoal::Flee { threat, .. } => Some(threat),
+            AiGoal::Engage { enemy, .. } | AiGoal::TakeCover { enemy, .. } => Some(enemy),
+            AiGoal::Ambush { prey, .. } => Some(prey),
+            AiGoal::Raid { transport } => Some(transport),
             AiGoal::Idle
             | AiGoal::Search { .. }
             | AiGoal::CallTransport { .. }
@@ -321,7 +325,7 @@ impl AiGoal {
             | AiGoal::Collect { .. }
             | AiGoal::Salvage { .. }
             | AiGoal::Mine { .. }
-            | AiGoal::Wander { .. } => false,
+            | AiGoal::Wander { .. } => None,
         }
     }
 

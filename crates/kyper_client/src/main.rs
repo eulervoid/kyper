@@ -10,6 +10,7 @@ mod breakup;
 mod button_labels;
 mod camera;
 mod canister;
+mod cargo_scan;
 mod child_server;
 mod confirmed;
 mod crystals;
@@ -161,7 +162,12 @@ fn main() -> AppExit {
             hud::plugin,
             (item_menu::plugin, inventory_overlay::plugin),
             glimpse::plugin,
-            (tracking::plugin, prospecting::plugin, guards::plugin),
+            (
+                tracking::plugin,
+                prospecting::plugin,
+                cargo_scan::plugin,
+                guards::plugin,
+            ),
         ))
         .add_plugins((
             ui::plugin,

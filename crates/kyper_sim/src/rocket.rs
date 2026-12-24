@@ -164,9 +164,10 @@ fn accelerate_rockets(
     for (projectile, mut velocity) in &mut rockets {
         match projectile.kind {
             ProjectileKind::Rocket | ProjectileKind::EmpRocket => {}
-            ProjectileKind::Bolt | ProjectileKind::Charged { .. } | ProjectileKind::Shell => {
-                continue;
-            }
+            ProjectileKind::Bolt
+            | ProjectileKind::Charged { .. }
+            | ProjectileKind::Shell
+            | ProjectileKind::Ion => continue,
         }
         let speed = velocity.length();
         if speed >= config.top_speed {

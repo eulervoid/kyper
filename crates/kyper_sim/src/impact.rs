@@ -15,7 +15,7 @@ use bevy::{ecs::query::QueryData, prelude::*};
 use crate::SimTick;
 use crate::beam::ThrownBy;
 use crate::fitting::Bow;
-use crate::health::{Damage, Health, HitArea};
+use crate::health::{Damage, DamageKind, Health, HitArea};
 use crate::pickup::Pickup;
 use crate::ship_stats::ShipStats;
 
@@ -88,7 +88,7 @@ impl ImpactConfig {
 
     pub fn bow_impact(&self, bow: Bow) -> BowImpact {
         match bow {
-            Bow::Basic => BowImpact::PLAIN,
+            Bow::Basic | Bow::Scanner | Bow::Salvage => BowImpact::PLAIN,
             Bow::Ram => self.ram_bow,
         }
     }
@@ -239,6 +239,7 @@ fn impact_damage(
             damage.write(Damage {
                 target: target.entity,
                 amount: config.damage(closing_speed, other.mass()) * taken.taken * dealt.dealt,
+                kind: DamageKind::Force,
                 point: contact.point,
                 direction,
                 area: HitArea::Point,

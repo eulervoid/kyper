@@ -10,7 +10,7 @@ use super::combat::{
     StationaryFighter, Weave, careful_trigger, circle, dodge, face, fight_trigger, medium_distance,
     preferred_distance, strafe_direction,
 };
-use super::goals::combat_weapon;
+use super::goals::Arsenal;
 use super::hiding::HidingPlaces;
 use super::loot::{LootSense, Room};
 use super::progress::{GivenUp, Outcome, Progress};
@@ -69,6 +69,7 @@ pub(super) struct FlightWorld<'w, 's> {
     bodies: Query<'w, 's, (&'static Position, Option<&'static LinearVelocity>)>,
     ships: Query<'w, 's, (&'static Shield, &'static Weapons), With<Ship>>,
     healths: Query<'w, 's, &'static Health>,
+    shields: Query<'w, 's, &'static Shield>,
     projectiles: Query<
         'w,
         's,
@@ -368,7 +369,10 @@ pub(super) fn fly_to_goals(
                 WeaponKind::GrenadeLauncher => {
                     world.weapon_configs.grenade_launcher.blast.radius + config.blast_margin
                 }
-                WeaponKind::MiningLaser | WeaponKind::Cannon | WeaponKind::ChargeCannon => 0.0,
+                WeaponKind::MiningLaser
+                | WeaponKind::Cannon
+                | WeaponKind::ChargeCannon
+                | WeaponKind::IonCannon => 0.0,
             },
         };
         let mut next = ShipInput {
@@ -380,9 +384,16 @@ pub(super) fn fly_to_goals(
                     finish: Finish::Careful { weapon },
                     ..
                 } if world.has_broken_shield(enemy) => Some(weapon),
-                goal => goal
-                    .fights()
-                    .then(|| combat_weapon(weapons, hold, &world.weapon_configs)),
+                goal => goal.opponent().map(|opponent| {
+                    let configs = &world.weapon_configs;
+                    // Seekers and scouts have none.
+                    let shield = world
+                        .shields
+                        .get(opponent)
+                        .map_or(0.0, |shield| shield.charge);
+                    let equip_secs = world.inventory_config.equip_ticks as f32 / TICK_HZ as f32;
+                    Arsenal::of(weapons, hold, configs).choose(shield, weapon, equip_secs, configs)
+                }),
             }
             .filter(|&wanted| wanted != weapons.fitted())
             .map(InventoryAction::Equip),
@@ -696,13 +707,14 @@ fn shoot_scout(
 }
 
 /// The weapon for a small thing close by: the fitted one, unless that is a grenade launcher,
-/// whose own blast would hit the ship, and there is another aboard.
+/// whose own blast would hit the ship, or an ion cannon, which would hardly hurt it, and there
+/// is another aboard.
 fn drone_weapon(weapons: &Weapons, hold: &Hold) -> WeaponKind {
     std::iter::once(weapons.fitted())
         .chain(hold.weapons().iter().copied())
         .find(|kind| match kind {
             WeaponKind::MiningLaser | WeaponKind::Cannon | WeaponKind::ChargeCannon => true,
-            WeaponKind::GrenadeLauncher => false,
+            WeaponKind::GrenadeLauncher | WeaponKind::IonCannon => false,
         })
         .unwrap_or(weapons.fitted())
 }

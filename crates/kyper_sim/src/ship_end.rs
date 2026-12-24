@@ -22,7 +22,7 @@ use crate::canister::{CanisterConfig, canister_loads, spawn_thrown_canister};
 use crate::crystal::Crystals;
 use crate::fitting::Fitting;
 use crate::guards::GuardShip;
-use crate::health::{Destroyed, HitArea};
+use crate::health::{DamageKind, Destroyed, HitArea};
 use crate::hold::{Hold, Thing};
 use crate::item::ItemKind;
 use crate::loadout::{Gear, Loadout};
@@ -79,12 +79,15 @@ impl Default for ShipEndConfig {
 
 impl ShipEndConfig {
     /// How a ship with `hold` ends that a hit of `damage` on `area` destroyed. The only place
-    /// that decides it.
-    pub fn end(&self, damage: f32, area: HitArea, hold: &Hold) -> ShipEnd {
-        match area {
-            HitArea::Blast { .. } => ShipEnd::Explosion,
-            HitArea::Point if damage >= self.explosive_damage_of(hold) => ShipEnd::Explosion,
-            HitArea::Point => ShipEnd::Derelict,
+    /// that decides it. An ion shot only shuts it down, whatever it carries.
+    pub fn end(&self, damage: f32, kind: DamageKind, area: HitArea, hold: &Hold) -> ShipEnd {
+        match (kind, area) {
+            (DamageKind::Ion { .. }, _) => ShipEnd::Derelict,
+            (DamageKind::Force, HitArea::Blast { .. }) => ShipEnd::Explosion,
+            (DamageKind::Force, HitArea::Point) if damage >= self.explosive_damage_of(hold) => {
+                ShipEnd::Explosion
+            }
+            (DamageKind::Force, HitArea::Point) => ShipEnd::Derelict,
         }
     }
 
@@ -207,7 +210,7 @@ pub(crate) fn destroy_ships(
         else {
             continue;
         };
-        let end = config.end(event.damage, event.area, &hold);
+        let end = config.end(event.damage, event.kind, event.area, &hold);
         let gear = loadout.strip(&mut hold, &mut weapons, conditions);
         match end {
             ShipEnd::Explosion => {
@@ -347,16 +350,27 @@ mod tests {
             centre: Vec2::ZERO,
             radius: 5.0,
         };
-        assert_eq!(config.end(1.0, blast, &hold), ShipEnd::Explosion);
-        assert_eq!(config.end(40.0, HitArea::Point, &hold), ShipEnd::Explosion);
-        assert_eq!(config.end(39.0, HitArea::Point, &hold), ShipEnd::Derelict);
+        assert_eq!(
+            config.end(1.0, DamageKind::Force, blast, &hold),
+            ShipEnd::Explosion
+        );
+        assert_eq!(
+            config.end(40.0, DamageKind::Force, HitArea::Point, &hold),
+            ShipEnd::Explosion
+        );
+        assert_eq!(
+            config.end(39.0, DamageKind::Force, HitArea::Point, &hold),
+            ShipEnd::Derelict
+        );
     }
 
     #[test]
     fn rockets_and_mines_aboard_lower_the_limit() {
         use ItemKind::{EmpMine, EmpRocket, Mine, Rocket};
         let config = ShipEndConfig::default();
-        let end = |damage, items: &[_]| config.end(damage, HitArea::Point, &hold_with(items));
+        let end = |damage, items: &[_]| {
+            config.end(damage, DamageKind::Force, HitArea::Point, &hold_with(items))
+        };
         assert_eq!(end(32.0, &[Rocket]), ShipEnd::Explosion);
         assert_eq!(end(31.0, &[Rocket]), ShipEnd::Derelict);
         assert_eq!(end(24.0, &[Rocket, Mine]), ShipEnd::Explosion);
@@ -365,6 +379,18 @@ mod tests {
         assert_eq!(end(0.3, &[Mine; 8]), ShipEnd::Explosion);
         // An EMP does no damage.
         assert_eq!(end(39.0, &[EmpRocket, EmpMine]), ShipEnd::Derelict);
+    }
+
+    /// Whatever is aboard, and however hard it hits.
+    #[test]
+    fn an_ion_shot_never_blows_a_ship_up() {
+        let config = ShipEndConfig::default();
+        let ion = DamageKind::Ion { hull_damage: 2.0 };
+        let hold = hold_with(&[ItemKind::Rocket; 8]);
+        for damage in [2.0, 100.0] {
+            let end = config.end(damage, ion, HitArea::Point, &hold);
+            assert_eq!(end, ShipEnd::Derelict);
+        }
     }
 
     /// Four in ten things and crystals, none of them made up.

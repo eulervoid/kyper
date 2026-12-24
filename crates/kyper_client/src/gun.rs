@@ -53,6 +53,11 @@ const SHELL_FLASH_LIGHT: LightPool = LightPool {
     brightness: 4.0,
     color: LinearRgba::rgb(1.9, 1.0, 0.3),
 };
+const ION_FLASH_LIGHT: LightPool = LightPool {
+    radius: 5.5,
+    brightness: 3.5,
+    color: LinearRgba::rgb(0.5, 0.9, 2.0),
+};
 /// How much bigger a shell's flash star is than a bolt's.
 const SHELL_FLASH_SIZE: f32 = 2.4;
 /// Just above a sentry's barrel, in its head's frame.
@@ -79,6 +84,8 @@ const HOT_METAL_COLOR: LinearRgba = LinearRgba::rgb(0.04, 0.035, 0.03);
 const LASER_GLOW: LinearRgba = LinearRgba::rgb(2.2, 0.35, 0.2);
 /// The charge cannon's barrel at a full charge.
 const CHARGE_GLOW: LinearRgba = LinearRgba::rgb(1.6, 0.8, 3.0);
+/// The ion cannon's spindle once it is ready to fire.
+const ION_GLOW: LinearRgba = LinearRgba::rgb(0.5, 0.9, 2.4);
 /// The pool of light at a red-hot barrel, at its hottest.
 const HEAT_LIGHT: LightPool = LightPool {
     radius: 2.2,
@@ -112,6 +119,10 @@ fn barrel_layout(weapon: WeaponKind) -> BarrelLayout {
             flash_z: 0.4,
             heat_light_at: Vec3::new(0.0, 0.6, 0.42),
         },
+        WeaponKind::IonCannon => BarrelLayout {
+            flash_z: 0.42,
+            heat_light_at: Vec3::new(0.0, 0.9, 0.42),
+        },
     }
 }
 
@@ -141,6 +152,7 @@ struct FlashAssets {
     bolt: Handle<SceneMaterial>,
     charged: Handle<SceneMaterial>,
     shell: Handle<SceneMaterial>,
+    ion: Handle<SceneMaterial>,
 }
 
 impl FromWorld for FlashAssets {
@@ -163,6 +175,7 @@ impl FromWorld for FlashAssets {
             bolt: glowing(LinearRgba::rgb(9.0, 5.5, 1.4)),
             charged: glowing(LinearRgba::rgb(5.0, 2.8, 9.0)),
             shell: glowing(LinearRgba::rgb(10.0, 4.0, 0.8)),
+            ion: glowing(LinearRgba::rgb(2.0, 4.5, 11.0)),
         }
     }
 }
@@ -262,6 +275,7 @@ fn flash_muzzle(
             };
             (assets.charged.clone(), light, 1.3 + 1.2 * charge)
         }
+        ProjectileKind::Ion => (assets.ion.clone(), ION_FLASH_LIGHT, 1.6),
         // Both blow smoke out of the tube.
         ProjectileKind::Shell | ProjectileKind::Rocket | ProjectileKind::EmpRocket => {
             let direction = (transform.rotation * Vec3::Y).truncate();
@@ -395,6 +409,13 @@ fn heat_barrels(
             Weapon::GrenadeLauncher(GrenadeLauncher { next_fire_tick }) => {
                 let heat = launcher_heat(next_fire_tick, *tick, &configs.grenade_launcher);
                 (heat_glow(heat), heat)
+            }
+            // Builds up for the next shot.
+            Weapon::IonCannon(IonCannon { next_fire_tick }) => {
+                let left = next_fire_tick.saturating_sub(tick.0) as f32
+                    / configs.ion_cannon.cooldown_ticks.max(1) as f32;
+                let ready = 1.0 - left.clamp(0.0, 1.0);
+                (ION_GLOW * ready.powi(2), 0.0)
             }
         };
         let emissive = barrel.cold_emissive + glow;

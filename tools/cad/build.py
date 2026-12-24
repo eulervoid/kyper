@@ -30,6 +30,7 @@ MODELS = {
     "cannon_turret": turrets.cannon_turret,
     "charge_cannon_turret": turrets.charge_cannon_turret,
     "grenade_launcher_turret": turrets.grenade_launcher_turret,
+    "ion_cannon_turret": turrets.ion_cannon_turret,
     "sentry_base": sentry.base,
     "sentry_head": sentry.head,
     "wreck": derelicts.wreck,
@@ -71,6 +72,8 @@ MODELS = {
     # The ship's modules.
     "bow_basic": modules.basic_bow,
     "bow_ram": bow.ram_bow,
+    "bow_scanner": bow.scanner_bow,
+    "bow_salvage": bow.salvage_bow,
     "core_basic": modules.basic_core,
     "core_large": modules.large_core,
     "core_fusion": modules.fusion_core,

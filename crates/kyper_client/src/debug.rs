@@ -33,7 +33,7 @@
 //! holds the station beside the panel still, turned that far.
 //!
 //! `KYPER_SHIP=light|medium|heavy` sets the stock fitting of a local quickstart match's
-//! players (the base station fits the others), `KYPER_BOW=basic|ram` its bow,
+//! players (the base station fits the others), `KYPER_BOW=basic|ram|scanner|salvage` its bow,
 //! `KYPER_CORE=basic|large|fusion` its core, `KYPER_STERN=small|large|double|vectored` its stern engine
 //! `KYPER_JETS=basic|strong|vectored` the jets on both its mounts and
 //! `KYPER_SIDE_ENGINES=small|large|double|vectored` the engines on its first frame's flanks.
@@ -67,7 +67,7 @@
 //! (`shield_charge`, `repair_kit`, `probe`, `drone_probe`, `prospector`, `rocket`, `mine`, `emp_rocket`,
 //! `emp_mine`, `flare`, `smoke`, `decoy`, `mining_rig`, `warp_beacon`), the first of them ready to use
 //! (`KYPER_HOLD=item@1-1.05`), and `KYPER_WEAPON=cannon` fits that
-//! weapon (`mining_laser`, `cannon`, `charge_cannon`, `grenade_launcher`).
+//! weapon (`mining_laser`, `cannon`, `charge_cannon`, `grenade_launcher`, `ion_cannon`).
 //!
 //! `KYPER_LOOT=relic|rare|exotic|legendary` puts a relic or a data core of that class into every
 //! hatch, to look at a discovery, and `KYPER_LOOT=materials` a repair kit, scrap and electronics.
@@ -1037,10 +1037,11 @@ fn weapon_from_env() -> Option<WeaponKind> {
         "cannon" => Some(WeaponKind::Cannon),
         "charge_cannon" => Some(WeaponKind::ChargeCannon),
         "grenade_launcher" => Some(WeaponKind::GrenadeLauncher),
+        "ion_cannon" => Some(WeaponKind::IonCannon),
         other => {
             warn!(
                 "KYPER_WEAPON: no weapon {other:?} (mining_laser, cannon, charge_cannon, \
-                 grenade_launcher)"
+                 grenade_launcher, ion_cannon)"
             );
             None
         }
@@ -1075,8 +1076,10 @@ fn fitting_from_env() -> Option<Fitting> {
     let bow = match bow.as_deref() {
         None | Some("basic") => Bow::Basic,
         Some("ram") => Bow::Ram,
+        Some("scanner") => Bow::Scanner,
+        Some("salvage") => Bow::Salvage,
         Some(other) => {
-            warn!("KYPER_BOW: no bow named {other:?} (basic, ram)");
+            warn!("KYPER_BOW: no bow named {other:?} (basic, ram, scanner, salvage)");
             Bow::Basic
         }
     };
@@ -1608,6 +1611,7 @@ fn show_ship_ends(
                     point: position.0,
                     direction: Vec2::X,
                     area: HitArea::Point,
+                    kind: kyper_sim::health::DamageKind::Force,
                     source: None,
                 });
             }
@@ -1824,6 +1828,7 @@ fn drop_items(
             Vec2::new(1.5, 4.5),
         ),
         (Pickup::Weapon(WeaponKind::Cannon), Vec2::new(0.0, 6.0)),
+        (Pickup::Weapon(WeaponKind::IonCannon), Vec2::new(3.0, 4.5)),
         (Pickup::Item(ItemKind::BasicProbe), Vec2::new(-1.5, 7.5)),
         (Pickup::Item(ItemKind::DroneProbe), Vec2::new(1.5, 7.5)),
         (Pickup::Item(ItemKind::Rocket), Vec2::new(0.0, 9.0)),

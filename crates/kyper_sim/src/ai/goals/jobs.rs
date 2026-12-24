@@ -266,7 +266,7 @@ fn raids(situation: &Situation, world: &GoalWorld) -> impl Iterator<Item = Job> 
     let damage_rate = |surface| {
         (world
             .weapon_configs
-            .sustained_damage_rate(situation.weapon, surface)
+            .sustained_damage_rate(situation.arsenal.against(surface), surface)
             * config.raid_hit_fraction)
             .max(1e-3)
     };
@@ -473,7 +473,8 @@ fn hatches(
         .flatten()
         .map(|&stowage| situation.sense.gain_from_hatch(stowage))
         .sum();
-    let hatch_ticks = salvage_config.salvage_ticks(&derelict.kind) as f32;
+    let hatch_ticks =
+        salvage_config.salvage_ticks(&derelict.kind, situation.fitting.spine().bow) as f32;
     // What is already done of the hatch it is opening.
     let done_ticks = match *situation.salvage {
         Salvage::Working {

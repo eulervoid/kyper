@@ -7040,8 +7040,9 @@ fn a_prospector_finds_crystals_for_its_owner_and_comes_back() {
     let mut pickups = app.world_mut().query_filtered::<Entity, With<Pickup>>();
     let pickup = pickups.single(app.world()).expect("it switched off");
     let gap = pos(&app, pickup).distance(pos(&app, ship));
-    let take_radius = app.world().resource::<InventoryConfig>().take_radius;
-    assert!(gap <= take_radius, "{gap} m off");
+    let stow_radius = app.world().resource::<InventoryConfig>().stow_radius;
+    assert!(gap <= stow_radius, "{gap} m off");
+    beam_pickup(&mut app, ship, pickup);
     tap_take(&mut app, ship, pickup);
     run_ticks(&mut app, 4);
     assert_eq!(item_count(&app, ship, ItemKind::Prospector), 1);
@@ -12145,7 +12146,8 @@ fn using_an_item_that_cannot_help_costs_nothing() {
     }
 }
 
-/// Items don't go into the hold on contact: a press takes one, and only if it fits.
+/// Items don't go into the hold on contact: a press takes the one on the beam, and only if it
+/// fits.
 #[test]
 fn taking_is_deliberate_and_needs_room() {
     let mut app = empty_app();
@@ -12159,8 +12161,8 @@ fn taking_is_deliberate_and_needs_room() {
         .get_mut::<Hold>(ship)
         .unwrap()
         .set_crystals(common(capacity - item_units));
-    let pickups = [ItemKind::ShieldCharge, ItemKind::RepairKit]
-        .map(|kind| spawn_test_pickup(&mut app, Vec2::new(1.0, 0.0), Pickup::Item(kind)));
+    let pickups = [(ItemKind::ShieldCharge, 1.0), (ItemKind::RepairKit, -1.0)]
+        .map(|(kind, x)| spawn_test_pickup(&mut app, Vec2::new(x, 0.0), Pickup::Item(kind)));
     for _ in 0..32 {
         app.update();
     }
@@ -12171,6 +12173,7 @@ fn taking_is_deliberate_and_needs_room() {
         "touching the ship takes nothing"
     );
     for pickup in pickups {
+        beam_pickup(&mut app, ship, pickup);
         press_inventory(&mut app, ship, InventoryAction::Take(pickup));
     }
     let left = pickups
@@ -12183,16 +12186,26 @@ fn taking_is_deliberate_and_needs_room() {
     assert_eq!(carried, 1);
 }
 
-/// The ship's beam latches onto `pickup`, straight ahead (+Y or -Y of it), and stays on.
+/// The ship's beam lets go, latches onto `pickup` once the turret points at it, and stays on.
 fn beam_pickup(app: &mut App, ship: Entity, pickup: Entity) {
-    let aim = pos(app, pickup) - pos(app, ship);
-    app.world_mut().entity_mut(ship).insert(ShipInput {
-        beam: true,
-        aim,
-        ..default()
-    });
-    run_until(app, 8, |app| beam_target(app, ship) == Some(pickup));
-    assert_eq!(beam_target(app, ship), Some(pickup));
+    app.world_mut()
+        .entity_mut(ship)
+        .insert(ShipInput::default());
+    app.update();
+    // It may drift.
+    for _ in 0..64 {
+        if beam_target(app, ship) == Some(pickup) {
+            return;
+        }
+        let aim = pos(app, pickup) - pos(app, ship);
+        app.world_mut().entity_mut(ship).insert(ShipInput {
+            beam: true,
+            aim,
+            ..default()
+        });
+        app.update();
+    }
+    panic!("the beam holds {:?}", beam_target(app, ship));
 }
 
 fn beam_target(app: &App, ship: Entity) -> Option<Entity> {
@@ -12299,8 +12312,8 @@ fn a_pickup_being_taken_in_is_dropped_when_cut_off() {
     }
 }
 
-/// Two beams on one pickup: the first press gets it, the other's beam breaks. A third ship
-/// it passes close by may snatch it. Either way it ends up in one hold.
+/// Two beams on one pickup: the first press gets it, the other's beam breaks. A ship right
+/// beside it that doesn't beam it gets nothing.
 #[test]
 fn a_contested_pickup_ends_up_in_one_hold() {
     let mut app = empty_app();
@@ -12321,15 +12334,15 @@ fn a_contested_pickup_ends_up_in_one_hold() {
     assert_eq!(beam_target(&app, second), None);
 
     let kit = spawn_test_pickup(&mut app, Vec2::ZERO, Pickup::Item(ItemKind::RepairKit));
-    let thief = spawn_test_ship(&mut app, Vec2::new(3.0, 0.0));
+    let bystander = spawn_test_ship(&mut app, Vec2::new(3.0, 0.0));
     app.update();
     beam_pickup(&mut app, first, kit);
     tap_take(&mut app, first, kit);
-    tap_take(&mut app, thief, kit);
+    tap_take(&mut app, bystander, kit);
     for _ in 0..64 {
         app.update();
     }
-    assert_eq!(kits(&app, [first, thief]), [1, 1]);
+    assert_eq!(kits(&app, [first, bystander]), [2, 0]);
     assert!(app.world().get_entity(kit).is_err());
 }
 
@@ -12438,6 +12451,7 @@ fn a_found_weapon_goes_into_the_hold_swaps_in_and_drops_on_death() {
         Vec2::new(1.0, 0.0),
         Pickup::Weapon(WeaponKind::ChargeCannon),
     );
+    beam_pickup(&mut app, ship, pickup);
     press_inventory(&mut app, ship, InventoryAction::Take(pickup));
     assert!(app.world().get_entity(pickup).is_err(), "the ship takes it");
     assert_eq!(active_weapon(&app, ship), Loadout::FREE_WEAPON);
@@ -12482,12 +12496,12 @@ fn a_found_weapon_goes_into_the_hold_swaps_in_and_drops_on_death() {
         panic!("the fitted charge cannon drops, but not the free ship's cannon: {dropped:?}")
     };
 
-    // The rival flies over it and takes it.
+    // The rival flies up to it and takes it.
     let at = pos(&app, cannon);
     app.world_mut()
         .entity_mut(rival)
-        .insert(avian2d::prelude::Position(at));
-    app.update();
+        .insert(avian2d::prelude::Position(at + at.normalize() * 3.0));
+    beam_pickup(&mut app, rival, cannon);
     press_inventory(&mut app, rival, InventoryAction::Take(cannon));
     assert!(spare_weapons(&app, rival).contains(&WeaponKind::ChargeCannon));
 }
@@ -12510,6 +12524,7 @@ fn weapons_and_items_take_room_in_the_hold() {
         Vec2::new(1.0, 0.0),
         Pickup::Weapon(WeaponKind::Cannon),
     );
+    beam_pickup(&mut app, ship, pickup);
     press_inventory(&mut app, ship, InventoryAction::Take(pickup));
     assert!(app.world().get_entity(pickup).is_ok(), "no room for it");
     app.world_mut()
@@ -12965,6 +12980,7 @@ fn materials_are_thrown_out_and_taken_like_items() {
     );
     let mut loose = app.world_mut().query_filtered::<Entity, With<Pickup>>();
     let nearest = loose.iter(app.world()).min().unwrap();
+    beam_pickup(&mut app, ship, nearest);
     press_inventory(&mut app, ship, InventoryAction::Take(nearest));
     assert_eq!(held(&app), 2);
     assert_eq!(pickups(&mut app).len(), 1);
@@ -16507,14 +16523,14 @@ fn a_destroyed_ship_drops_the_modules_it_found_for_others() {
         panic!("one pod dropped: {pods:?}")
     };
 
-    // A rival flies over it and takes it.
+    // A rival flies up to it and takes it.
     let rival = spawn_test_ship(&mut app, Vec2::new(30.0, 0.0));
     app.update();
     let at = pos(&app, pod);
     app.world_mut()
         .entity_mut(rival)
-        .insert(avian2d::prelude::Position(at));
-    app.update();
+        .insert(avian2d::prelude::Position(at + at.normalize() * 3.0));
+    beam_pickup(&mut app, rival, pod);
     press_inventory(&mut app, rival, InventoryAction::Take(pod));
     assert!(app.world().get_entity(pod).is_err());
     assert!(
@@ -17500,33 +17516,66 @@ fn lockdown_brings_in_scouts_up_to_its_cap() {
 
 // --- Inventory ---------------------------------------------------------------------------
 
-/// A pickup out of reach can't be taken, unless the beam holds it.
+/// However near, a pickup is taken only while the ship's beam holds it.
 #[test]
-fn taking_needs_reach_or_the_beam() {
-    let mut app = empty_app();
-    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
-    let reach = app.world().resource::<InventoryConfig>().take_radius;
-    let flare = spawn_test_pickup(
-        &mut app,
-        Vec2::new(0.0, reach + 3.0),
-        Pickup::Item(ItemKind::Flare),
-    );
-    app.update();
-    press_inventory(&mut app, ship, InventoryAction::Take(flare));
-    assert_eq!(item_count(&app, ship, ItemKind::Flare), 0, "out of reach");
+fn taking_needs_the_beam() {
+    let stow_radius = InventoryConfig::default().stow_radius;
+    for distance in [stow_radius - 1.0, stow_radius + 3.0] {
+        let mut app = empty_app();
+        let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+        let flare = spawn_test_pickup(
+            &mut app,
+            Vec2::new(0.0, distance),
+            Pickup::Item(ItemKind::Flare),
+        );
+        app.update();
+        press_inventory(&mut app, ship, InventoryAction::Take(flare));
+        assert_eq!(item_count(&app, ship, ItemKind::Flare), 0, "no beam");
 
-    hold_beam(&mut app, ship, Vec2::Y, true);
-    run_until(&mut app, 32, |app| {
-        app.world().get::<TractorBeam>(ship).unwrap().target() == Some(flare)
-    });
-    press_inventory(&mut app, ship, InventoryAction::Take(flare));
-    run_until(&mut app, 32, |app| app.world().get_entity(flare).is_err());
-    assert_eq!(
-        item_count(&app, ship, ItemKind::Flare),
-        1,
-        "the beam holds it"
-    );
-    assert!(app.world().get_entity(flare).is_err());
+        beam_pickup(&mut app, ship, flare);
+        press_inventory(&mut app, ship, InventoryAction::Take(flare));
+        run_until(&mut app, 32, |app| app.world().get_entity(flare).is_err());
+        assert_eq!(item_count(&app, ship, ItemKind::Flare), 1, "on the beam");
+        assert!(app.world().get_entity(flare).is_err());
+    }
+}
+
+/// Making room for a pickup that the beam holds behind the ship: what goes out of the back flies
+/// past it, so it neither cuts the beam nor blocks the way in.
+#[test]
+fn throwing_out_to_make_room_keeps_the_pickup_on_the_beam() {
+    let spare = Thing::Item(ItemKind::ShieldCharge);
+    let crystals = Thing::Crystal(CrystalKind::Common);
+    for (thrown, count) in [(spare, 1), (crystals, 60)] {
+        let mut app = empty_app();
+        let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+        let kit = spawn_test_pickup(
+            &mut app,
+            Vec2::new(0.0, -12.0),
+            Pickup::Item(ItemKind::RepairKit),
+        );
+        app.update();
+        let config = HoldConfig::default();
+        let mut hold = Hold::with_capacity(count * config.grams(thrown));
+        assert_eq!(hold.add_up_to(thrown, count, &config), count);
+        let kit_fits_after =
+            hold.capacity_grams() >= config.grams(Thing::Item(ItemKind::RepairKit));
+        assert!(kit_fits_after, "{thrown:?}");
+        app.world_mut().entity_mut(ship).insert(hold);
+        beam_pickup(&mut app, ship, kit);
+        press_inventory(
+            &mut app,
+            ship,
+            InventoryAction::Drop {
+                thing: thrown,
+                count,
+            },
+        );
+        assert_eq!(beam_target(&app, ship), Some(kit), "{thrown:?}");
+        press_inventory(&mut app, ship, InventoryAction::Take(kit));
+        run_until(&mut app, 96, |app| app.world().get_entity(kit).is_err());
+        assert_eq!(item_count(&app, ship, ItemKind::RepairKit), 1, "{thrown:?}");
+    }
 }
 
 /// Throwing a thing out of the back: it leaves the hold and floats off behind the ship,
@@ -17756,6 +17805,7 @@ fn a_client_predicts_inventory_actions_in_the_hold() {
         &HoldConfig::default(),
     );
 
+    beam_pickup(&mut app, ship, flare);
     press_inventory(&mut app, ship, InventoryAction::Take(flare));
     assert_eq!(item_count(&app, ship, ItemKind::Flare), 1, "predicted");
     assert!(

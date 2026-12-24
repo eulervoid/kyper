@@ -5,9 +5,9 @@
 //! opens by itself when the beam catches a derelict with something left in it.
 //!
 //! - **Two columns:** HOLD, what the ship carries by kind (crystals, items, weapons,
-//!   modules), under the hold's weight bar; and NEARBY, the pickups within reach, what the
-//!   derelict the beam holds has inside (placeholders until the beam has searched them, one
-//!   after the other), and the crystals of the canister or synthesizer it holds.
+//!   modules), under the hold's weight bar; and NEARBY, what the beam holds: a pickup, what a
+//!   derelict has inside (placeholders until the beam has searched them, one after the
+//!   other), or the crystals of a canister or synthesizer.
 //! - **Swapping is one step:** focusing a nearby thing that doesn't fit marks the hold rows
 //!   whose throwing out would make room; a press on one throws it out of the back and takes
 //!   the new one (two actions on consecutive ticks, `crate::input`).
@@ -82,7 +82,7 @@ pub enum HoldRow {
 /// A row of the NEARBY column, by where its contents are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NearbyRow {
-    /// A loose item, weapon or module within reach.
+    /// The loose item, weapon or module the beam holds.
     Pickup(Entity),
     /// Part of what a hatch of the derelict the beam holds has in it; all of it while it is
     /// sealed ([`HatchPart::Loot`]).
@@ -243,8 +243,9 @@ pub struct Listing {
     pub mount_with_room: Option<usize>,
 }
 
-/// What [`Listing::new`] lists in the NEARBY column besides the pickups.
+/// What [`Listing::new`] lists in the NEARBY column: what the ship's beam holds.
 pub struct Beamed<'a> {
+    pub pickup: Option<(Entity, Thing)>,
     pub derelict: Option<(Entity, &'a Derelict, &'a HatchContents)>,
     /// What the ship's beam is searching.
     pub salvage: Salvage,
@@ -252,15 +253,14 @@ pub struct Beamed<'a> {
 }
 
 impl Listing {
-    /// The rows for a ship with `hold`, canisters of `canister_capacity` on `mounts`,
-    /// `pickups` within its reach (nearest first) and what its beam holds.
+    /// The rows for a ship with `hold`, canisters of `canister_capacity` on `mounts`
+    /// and what its beam holds.
     pub fn new(
         hold: &Hold,
         hold_config: &HoldConfig,
         batch_units: u32,
         canister_capacity: u32,
         mounts: &CanisterMounts,
-        pickups: impl IntoIterator<Item = (Entity, Thing)>,
         beamed: Beamed,
     ) -> Self {
         let thing_row = |key: RowKey, thing: Thing, count: u32| Row {
@@ -297,7 +297,8 @@ impl Listing {
         }
         let hold_rows = rows;
 
-        let mut nearby: Vec<Row> = pickups
+        let mut nearby: Vec<Row> = beamed
+            .pickup
             .into_iter()
             .map(|(pickup, thing)| thing_row(RowKey::Nearby(NearbyRow::Pickup(pickup)), thing, 1))
             .collect();
@@ -564,7 +565,7 @@ impl InventoryOverlay {
         }
     }
 
-    /// Opens on the NEARBY column if there is anything in reach, else on the HOLD column.
+    /// Opens on the NEARBY column if the beam holds anything to list there, else on the HOLD column.
     fn open(listing: &Listing) -> Self {
         let column = if listing.nearby.is_empty() {
             Column::Hold
@@ -1469,7 +1470,7 @@ fn panel_look(
     let mut group = None;
     for row in &listing.nearby {
         let heading = match row.key {
-            RowKey::Nearby(NearbyRow::Pickup(_)) | RowKey::Hold(_) => "IN REACH".to_string(),
+            RowKey::Nearby(NearbyRow::Pickup(_)) | RowKey::Hold(_) => "ON THE BEAM".to_string(),
             RowKey::Nearby(NearbyRow::Hatch { .. }) => {
                 listing.derelict.unwrap_or("DERELICT").to_string()
             }
@@ -1492,7 +1493,7 @@ fn panel_look(
         nearby_lines.push(Line::Note("EMPTY"));
     }
     if nearby_lines.is_empty() {
-        nearby_lines.push(Line::Note("NOTHING IN REACH"));
+        nearby_lines.push(Line::Note("NOTHING ON THE BEAM"));
     }
 
     PanelLook {
@@ -1536,14 +1537,7 @@ fn update_panels(
     views: Query<(&PlayerView, &ViewArea)>,
     controllers: Query<(&InputDevice, &ControlledShip, &InventoryOverlay, &BeamLock)>,
     ships: Query<
-        (
-            &GlobalTransform,
-            &TractorBeam,
-            &Hold,
-            &CanisterMounts,
-            &Salvage,
-            &ShipColor,
-        ),
+        (&TractorBeam, &Hold, &CanisterMounts, &Salvage, &ShipColor),
         Without<ShipInactive>,
     >,
     mut panels: Query<(&mut OverlayPanel, &mut Node, &ViewUi)>,
@@ -1557,14 +1551,8 @@ fn update_panels(
             let InventoryOverlay::Open(open) = overlay else {
                 return None;
             };
-            let (transform, beam, hold, mounts, salvage, &color) = ships.get(view.ship).ok()?;
-            let listing = world.listing(
-                transform.translation().truncate(),
-                beam,
-                hold,
-                mounts,
-                *salvage,
-            );
+            let (beam, hold, mounts, salvage, &color) = ships.get(view.ship).ok()?;
+            let listing = world.listing(beam, hold, mounts, *salvage);
             focus = open.focus.map(|row| FocusedRow {
                 row,
                 index: open.index,
@@ -2120,15 +2108,15 @@ mod tests {
         hold
     }
 
-    fn listing(hold: &Hold, pickups: &[(Entity, Thing)]) -> Listing {
+    fn listing(hold: &Hold, pickup: Option<(Entity, Thing)>) -> Listing {
         Listing::new(
             hold,
             &HoldConfig::default(),
             BATCH,
             CAPACITY,
             &CanisterMounts::default(),
-            pickups.iter().copied(),
             Beamed {
+                pickup,
                 derelict: None,
                 salvage: Salvage::Idle,
                 store: None,
@@ -2153,7 +2141,7 @@ mod tests {
         let mut crystals = Crystals::of(CrystalKind::Common, 5);
         crystals.add(Crystals::of(CrystalKind::Exotic, 2));
         let hold = hold_with(480_000, crystals, &[laser, rocket, rocket]);
-        let listing = listing(&hold, &[]);
+        let listing = listing(&hold, None);
         let contents: Vec<Contents> = listing.hold.iter().map(|row| row.contents).collect();
         assert_eq!(
             contents,
@@ -2195,7 +2183,7 @@ mod tests {
             &[rig, flare],
         );
         let pickup = entity(7);
-        let listing = listing(&hold, &[(pickup, laser)]);
+        let listing = listing(&hold, Some((pickup, laser)));
         let wanted = listing
             .wanted(RowKey::Nearby(NearbyRow::Pickup(pickup)))
             .expect("no room for the laser");
@@ -2281,7 +2269,7 @@ mod tests {
     #[test]
     fn crystals_go_out_a_batch_a_press_and_all_while_held() {
         let hold = hold_with(480_000, Crystals::of(CrystalKind::Rare, 40), &[]);
-        let listing = listing(&hold, &[]);
+        let listing = listing(&hold, None);
         let mut overlay = InventoryOverlay::open(&listing);
         let throw = OverlayControls {
             throw: true,
@@ -2310,7 +2298,7 @@ mod tests {
             Crystals::of(CrystalKind::Common, 3),
             &[rocket, laser],
         );
-        let full = listing(&hold, &[]);
+        let full = listing(&hold, None);
         let mut overlay = InventoryOverlay::open(&full);
         let down = OverlayControls {
             down: true,
@@ -2328,7 +2316,7 @@ mod tests {
         );
         overlay.step(&controls(), 0.0, &full);
         overlay.step(&down, 0.0, &full);
-        let no_crystals = listing(&hold_with(480_000, Crystals::NONE, &[rocket, laser]), &[]);
+        let no_crystals = listing(&hold_with(480_000, Crystals::NONE, &[rocket, laser]), None);
         assert_eq!(
             overlay.step(&confirm, 0.0, &no_crystals),
             OverlayCommand::Press(InventoryAction::Equip(WeaponKind::MiningLaser))
@@ -2358,8 +2346,8 @@ mod tests {
             BATCH,
             CAPACITY,
             &mounts,
-            [],
             Beamed {
+                pickup: None,
                 derelict: None,
                 salvage: Salvage::Idle,
                 store: None,
@@ -2437,8 +2425,8 @@ mod tests {
                 BATCH,
                 CAPACITY,
                 &CanisterMounts::default(),
-                [],
                 Beamed {
+                    pickup: None,
                     derelict: Some((derelict, &body, contents)),
                     salvage: Salvage::Working {
                         body: derelict,
@@ -2524,8 +2512,8 @@ mod tests {
                 BATCH,
                 CAPACITY,
                 &CanisterMounts::default(),
-                [],
                 Beamed {
+                    pickup: None,
                     derelict: Some((derelict, &body, &contents)),
                     salvage: Salvage::Idle,
                     store: None,

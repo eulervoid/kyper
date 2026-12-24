@@ -173,9 +173,7 @@ fn explain_refused_attaching(
             // The prompt already says how to dock.
             Err(_) if own_transport_waits() => "NO TRANSPORT ON THE BEAM",
             Err(ClampRefusal::JetsBroken) => "JETS BROKEN: CAN'T CLAMP ONTO ROCKS",
-            Err(ClampRefusal::NoRockOnBeam) => {
-                "BEAM A ROCK TO DRILL IT, OR GO CLOSER TO TAKE THINGS"
-            }
+            Err(ClampRefusal::NoRockOnBeam) => "BEAM A ROCK TO DRILL IT, OR A THING TO TAKE IT",
         };
         notices.write(HudNotice {
             ship: press.ship,

@@ -18,7 +18,7 @@
 //!
 //! A ship taking a pickup on its beam into the hold pulls it in instead of roping it
 //! ([`BeamPull::TakeIn`], driven by [`crate::inventory`]); from the press on, that needs
-//! neither the beam button nor the take button. So does one docking with its transport, which
+//! neither the beam button nor the one that takes. So does one docking with its transport, which
 //! reels it in ([`BeamPull::Dock`], [`crate::docking`]).
 
 use std::f32::consts::TAU;

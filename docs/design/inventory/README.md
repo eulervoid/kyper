@@ -17,8 +17,11 @@ match (`KYPER_QUICKSTART=1 KYPER_SEED=7 KYPER_NO_AI=1`, quantised to 256 colours
   marked rig, the large engine is marked as what room is made for, and the hint says the
   next South swaps them.
 - `canister.png`: towing `KYPER_DROP`'s canister (`KYPER_AIM=-1,0.2
-  KYPER_HOLD=beam@1,inventory@3-3.1`, `KYPER_SCREENSHOT_SECS=9`): its rare crystals in
-  NEARBY, under the pickups in reach.
+  KYPER_HOLD=beam@1,inventory@3-3.1`, `KYPER_SCREENSHOT_SECS=5`): its rare crystals in
+  NEARBY, which lists only what the beam holds.
+- `take.png`, `pickup.png`: the beam on one of `KYPER_DROP`'s pickups (`KYPER_CONTROLLER=xbox
+  KYPER_AIM=-0.5,1 KYPER_HOLD=beam@1`): its callout names the button that takes it, the others
+  only what they are; and with the overlay open (`inventory@3-3.1`), the pickup in NEARBY.
 - `split.png`: split-screen (`KYPER_QUICKSTART_PLAYERS=2`): the left view's overlay on its
   left edge, the columns stacked to keep clear of the ship.
 - `mounted.png`: `KYPER_DROP`'s canister reeled onto the hull (`KYPER_SEED=3 KYPER_AIM=-1,0.2

@@ -1,10 +1,10 @@
 //! Choosing what to carry during the raid (`docs/PLAN.md` §6.9). Everything goes through
 //! [`ShipInput::inventory`] ([`InventoryAction`]), so it is predicted like any other input:
 //!
-//! - **Taking:** items, weapons and modules don't go into the hold on contact. A pickup
-//!   within reach ([`within_reach`]: `take_radius`, or the beam holds it) goes in on a press,
-//!   if it fits; one the beam holds beyond `take_radius` is pulled in first and goes in when
-//!   it reaches the hull ([`BeamPull::TakeIn`]). Loose crystals are still drawn in and collected on contact
+//! - **Taking:** items, weapons and modules don't go into the hold on contact. The pickup the
+//!   ship's beam holds goes in on a press, if it fits ([`can_take`]): at once within
+//!   `stow_radius`; one further off is pulled in first and goes in when it reaches the hull
+//!   ([`BeamPull::TakeIn`]). Loose crystals are drawn in and collected on contact
 //!   ([`crate::pickup`]).
 //! - **Salvage:** an open hatch keeps what it holds ([`HatchContents`]); while the beam holds
 //!   the derelict, a ship takes from it what it wants, and the rest stays for anyone.
@@ -35,13 +35,16 @@ use crate::ship_stats::ShipStats;
 use crate::weapon::Weapons;
 use crate::{SimRole, SimSet, SimTick, is_authoritative};
 
+/// Things thrown out keep this angle (rad) from the ship's beam.
+const THROW_CLEARANCE: f32 = std::f32::consts::FRAC_PI_4;
+
 #[derive(Resource, Reflect, Debug, Clone)]
 #[reflect(Resource)]
 pub struct InventoryConfig {
-    /// Distance (m) from a ship's centre within which it can take a pickup. One its beam
-    /// holds is within reach however long the rope.
-    pub take_radius: f32,
-    /// Acceleration (m/s²) at which a beamed pickup beyond `take_radius` is pulled in, and
+    /// Distance (m) from a ship's centre within which the pickup its beam holds goes into the
+    /// hold at once. One further off is pulled in first.
+    pub stow_radius: f32,
+    /// Acceleration (m/s²) at which a beamed pickup beyond `stow_radius` is pulled in, and
     /// its top speed (m/s) relative to the ship: half a second from 20 m, 0.75 s from 40 m.
     pub take_in_acceleration: f32,
     pub take_in_speed: f32,
@@ -61,7 +64,7 @@ pub struct InventoryConfig {
 impl Default for InventoryConfig {
     fn default() -> Self {
         Self {
-            take_radius: 4.0,
+            stow_radius: 4.0,
             take_in_acceleration: 160.0,
             take_in_speed: 80.0,
             take_in_gap: 0.25,
@@ -90,59 +93,29 @@ pub(crate) fn plugin(app: &mut App) {
         );
 }
 
-/// Whether a ship at `ship_position` whose beam is `beam` can take the pickup `pickup` at
-/// `pickup_position`: it is within `take_radius`, or the beam holds it.
-pub fn within_reach(
-    config: &InventoryConfig,
-    ship_position: Vec2,
-    beam: &TractorBeam,
-    pickup: Entity,
-    pickup_position: Vec2,
-) -> bool {
-    beam.target() == Some(pickup) || ship_position.distance(pickup_position) <= config.take_radius
-}
-
-/// Whether a ship at `ship_position` with this beam and hold can take `pickup` (entity,
-/// pickup, position) now: an item, weapon or module, within reach, and it fits. One its beam
-/// is already taking in needs no other press.
+/// Whether a ship with this beam and hold can take `pickup` now: an item, weapon or module that
+/// its beam holds and that fits. One the beam is already taking in needs no other press.
 pub fn can_take(
-    config: &InventoryConfig,
     hold_config: &HoldConfig,
-    ship_position: Vec2,
     beam: &TractorBeam,
     hold: &Hold,
-    (entity, pickup, position): (Entity, &Pickup, Vec2),
+    entity: Entity,
+    pickup: &Pickup,
 ) -> bool {
-    pickup
-        .thing()
-        .is_some_and(|thing| hold.fits(thing, hold_config))
-        && within_reach(config, ship_position, beam, entity, position)
+    beam.target() == Some(entity)
         && beam.taking_in() != Some(entity)
+        && pickup
+            .thing()
+            .is_some_and(|thing| hold.fits(thing, hold_config))
 }
 
-/// Of `pickups` (entity, pickup, position), the nearest one the ship [`can_take`] now.
-pub fn nearest_takeable<'a>(
-    config: &InventoryConfig,
-    hold_config: &HoldConfig,
-    ship_position: Vec2,
-    beam: &TractorBeam,
-    hold: &Hold,
-    pickups: impl Iterator<Item = (Entity, &'a Pickup, Vec2)>,
-) -> Option<Entity> {
-    pickups
-        .filter(|pickup| can_take(config, hold_config, ship_position, beam, hold, *pickup))
-        .map(|(entity, _, position)| (entity, position.distance(ship_position)))
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(entity, _)| entity)
-}
-
-/// A press of [`InventoryAction::Take`] puts the pickup it names into the hold, if it is
-/// within `take_radius` and fits. One further off that the beam holds is taken in: it flies
-/// to the ship and goes into the hold when it reaches the hull, or stays beside it if there
-/// is no room by then. Loose crystals aren't taken this way: they are collected on contact.
+/// A press of [`InventoryAction::Take`] puts the pickup it names into the hold, if the ship
+/// [`can_take`] it: at once within `stow_radius`. One further off is taken in: it flies to the
+/// ship and goes into the hold when it reaches the hull, or stays beside it if there is no room
+/// by then. Loose crystals aren't taken this way: they are collected on contact.
 ///
-/// A pickup goes to the first ship that gets it: while one ship's beam takes it in, no
-/// other's can, but one within `take_radius` of it still snatches it.
+/// A pickup goes to the first ship that presses: while one ship's beam takes it in, no other's
+/// can.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(crate) fn take_pickups(
     tick: Res<SimTick>,
@@ -176,19 +149,15 @@ pub(crate) fn take_pickups(
             && let Ok((contents, pickup_position, mut state)) = pickups.get_mut(pickup)
             && *state == PickupState::Loose
             && let Some(thing) = contents.thing()
+            && !taken_in.contains(&pickup)
+            && can_take(&hold_config, &beam, &hold, pickup, contents)
         {
-            if position.distance(pickup_position.0) <= config.take_radius {
+            if position.distance(pickup_position.0) <= config.stow_radius {
                 if hold.add(thing, &hold_config) {
                     *state = PickupState::Stowed;
-                    if beam.target() == Some(pickup) {
-                        *beam = TractorBeam::Broken;
-                    }
+                    *beam = TractorBeam::Broken;
                 }
-            } else if hold.fits(thing, &hold_config)
-                && !taken_in.contains(&pickup)
-                && let TractorBeam::Attached { target, pull, .. } = &mut *beam
-                && *target == pickup
-            {
+            } else if let TractorBeam::Attached { pull, .. } = &mut *beam {
                 *pull = BeamPull::TakeIn {
                     until_tick: tick.0 + config.take_in_ticks as u64,
                 };
@@ -315,6 +284,23 @@ fn take_loot(hold: &mut Hold, loot: Loot, config: &HoldConfig) -> Option<Loot> {
     }
 }
 
+/// Which way (world space, a unit vector) things thrown out go from a ship turned by `rotation`
+/// whose beam holds something `to_held` away: out of the back, or past what the beam holds if
+/// that lies there, so they neither cut the beam nor block a pickup it takes in. Making room for
+/// a pickup behind the ship would lose it otherwise.
+fn throw_direction(rotation: Rotation, to_held: Option<Vec2>) -> Vec2 {
+    let backwards = rotation * Vec2::NEG_Y;
+    let Some(to_held) = to_held.and_then(Vec2::try_normalize) else {
+        return backwards;
+    };
+    let angle = to_held.angle_to(backwards);
+    if angle.abs() >= THROW_CLEARANCE {
+        backwards
+    } else {
+        Vec2::from_angle(THROW_CLEARANCE.copysign(angle)).rotate(to_held)
+    }
+}
+
 /// A press of [`InventoryAction::Drop`] throws things out of the back, crystals in canisters
 /// and anything else as pickups, and [`InventoryAction::DropCanister`] releases a canister off
 /// its mount, with the ship's velocity and `throw_speed` backwards. The free ship's cannon, if it is the
@@ -337,9 +323,11 @@ pub(crate) fn throw_out_things(
             &Loadout,
             &mut Hold,
             &mut CanisterMounts,
+            &TractorBeam,
         ),
         (With<Ship>, Without<ShipInactive>),
     >,
+    positions: Query<&Position>,
 ) {
     for (
         input,
@@ -352,10 +340,12 @@ pub(crate) fn throw_out_things(
         loadout,
         mut hold,
         mut mounts,
+        beam,
     ) in &mut ships
     {
-        let backwards = *rotation * Vec2::NEG_Y;
-        let throw_velocity = velocity.0 + backwards * config.throw_speed;
+        let held = beam.target().and_then(|held| positions.get(held).ok());
+        let outwards = throw_direction(*rotation, held.map(|held| held.0 - position.0));
+        let throw_velocity = velocity.0 + outwards * config.throw_speed;
         match input.pressed_inventory(previous) {
             Some(InventoryAction::Drop {
                 thing: Thing::Crystal(kind),
@@ -376,7 +366,7 @@ pub(crate) fn throw_out_things(
                         &mut commands,
                         &canister_config,
                         load,
-                        position.0 + backwards * distance,
+                        position.0 + outwards * distance,
                         Rot2::from(*rotation),
                         throw_velocity,
                     );
@@ -402,7 +392,7 @@ pub(crate) fn throw_out_things(
                         &mut commands,
                         &pickup_config,
                         Pickup::from(thing),
-                        position.0 + backwards * distance,
+                        position.0 + outwards * distance,
                         throw_velocity,
                     );
                 }
@@ -419,7 +409,7 @@ pub(crate) fn throw_out_things(
                     &mut commands,
                     &canister_config,
                     canister,
-                    position.0 + backwards * reach,
+                    position.0 + outwards * reach,
                     Rot2::from(*rotation),
                     throw_velocity,
                 );

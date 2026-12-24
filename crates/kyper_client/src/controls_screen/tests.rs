@@ -238,7 +238,7 @@ fn an_input_in_use_swaps_and_the_screen_says_so() {
     );
     // Old news once the focus moves on.
     tap(&mut app, gamepad, GamepadButton::DPadDown);
-    focus_on(&mut app, ShipAction::Take);
+    focus_on(&mut app, ShipAction::Attach);
     assert!(opened(&app).news.is_empty());
 }
 

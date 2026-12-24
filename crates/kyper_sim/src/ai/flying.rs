@@ -31,7 +31,7 @@ use crate::grappler::Grappler;
 use crate::health::{Health, Shield};
 use crate::hold::{Hold, HoldConfig, Thing};
 use crate::input::{CarriedCanister, InventoryAction, ShipInput, Steering};
-use crate::inventory::{InventoryConfig, within_reach};
+use crate::inventory::InventoryConfig;
 use crate::light::Sight;
 use crate::machine::{Machine, MachineBodies, MachineBody, MachineKind};
 use crate::megastructure::{MegastructureOpenings, MegastructureSegment};
@@ -1431,8 +1431,8 @@ fn bank(
     }
 }
 
-/// Crystals come in on contact; the rest it takes once within reach. While its beam takes the
-/// pickup in, it needs no other press. A beam that caught it stays on.
+/// Fly at the pickup. Crystals come in on contact; anything else it beams on the way and takes,
+/// once it has made room for it. While its beam takes the pickup in, it needs no other press.
 fn collect(
     cockpit: &Cockpit,
     world: &FlightWorld,
@@ -1443,32 +1443,31 @@ fn collect(
     let Ok((target, _)) = world.bodies.get(pickup) else {
         return FlightCourse::STOP;
     };
-    let course = cockpit.steer(
+    next.aim = target.0 - cockpit.here;
+    if let Some(thing) = world.pickups.get(pickup).ok().and_then(Pickup::thing) {
+        next.beam = beam_onto(
+            cockpit.beam,
+            pickup,
+            cockpit.barrel,
+            next.aim,
+            config.fire_tolerance,
+            world.beam_config.range * 0.5,
+        );
+        if cockpit.beam.target() == Some(pickup) && cockpit.beam.taking_in().is_none() {
+            next.inventory = cockpit.press_for(
+                world,
+                cockpit.sense.room_for(thing),
+                InventoryAction::Take(pickup),
+            );
+        }
+    }
+    cockpit.steer(
         world,
         cockpit.velocity,
         target.0,
         config.cruise_speed * 0.6,
         4.0,
-    );
-    next.aim = target.0 - cockpit.here;
-    next.beam = cockpit.beam.target() == Some(pickup);
-    if let Some(thing) = world.pickups.get(pickup).ok().and_then(Pickup::thing)
-        && within_reach(
-            &world.inventory_config,
-            cockpit.here,
-            cockpit.beam,
-            pickup,
-            target.0,
-        )
-        && cockpit.beam.taking_in() != Some(pickup)
-    {
-        next.inventory = cockpit.press_for(
-            world,
-            cockpit.sense.room_for(thing),
-            InventoryAction::Take(pickup),
-        );
-    }
-    course
+    )
 }
 
 /// Keep a standoff from the drifting hull on our side and beam the hatch nearest to us; with

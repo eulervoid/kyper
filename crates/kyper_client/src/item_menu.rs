@@ -19,6 +19,7 @@ use crate::GameState;
 use crate::button_labels::ButtonLabels;
 use crate::camera::{PlayerView, ViewUi};
 use crate::hud::{item_color, item_name};
+use crate::input::ATTACH_BUTTON;
 use crate::input::{ControlledShip, PlayerController};
 use crate::roster::InputDevice;
 use crate::ui::{self, UiFont, colors};
@@ -325,9 +326,7 @@ fn update_menus(
             if let Ok(hint_children) = hints.get(child) {
                 let use_label = match device {
                     InputDevice::KeyboardMouse => "CLICK".to_string(),
-                    InputDevice::Gamepad(_) => {
-                        labels.label(device, "", GamepadButton::South).to_string()
-                    }
+                    InputDevice::Gamepad(_) => labels.label(device, "", ATTACH_BUTTON).to_string(),
                 };
                 let release = labels.label(device, "R", GamepadButton::RightTrigger);
                 let content = format!("[{use_label}] USE   RELEASE {release}: READY");

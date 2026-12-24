@@ -65,6 +65,7 @@ mod units;
 mod warm_up;
 mod warp;
 
+use button_labels::{ButtonLayout, ButtonLayouts};
 use roster::{InputDevice, Roster, RosterSlot};
 
 fn main() -> AppExit {
@@ -212,6 +213,7 @@ pub(crate) fn start_match(
     mut commands: Commands,
     config: Res<ShipConfig>,
     roster: Res<Roster>,
+    layouts: ButtonLayouts,
     session: Res<net::Session>,
     mut local_ships: ResMut<LocalShips>,
     mut local_pilots: ResMut<LocalPilots>,
@@ -225,7 +227,14 @@ pub(crate) fn start_match(
     if let net::Session::Join { .. } = *session {
         let device = roster.first_device();
         if let Some((ship, name)) = own_ships.iter().next() {
-            add_local_player(&mut commands, 0, device, ship, Vec2::ZERO, *session_camera);
+            add_local_player(
+                &mut commands,
+                0,
+                (device, layouts.of_device(device)),
+                ship,
+                Vec2::ZERO,
+                *session_camera,
+            );
             local_ships.0.push(ship);
             local_pilots.0.push(name.to_string());
         }
@@ -245,7 +254,7 @@ pub(crate) fn start_match(
                 add_local_player(
                     &mut commands,
                     local_ships.0.len(),
-                    device,
+                    (device, layouts.of_device(device)),
                     ship,
                     spawn,
                     *session_camera,
@@ -264,7 +273,7 @@ pub(crate) fn start_match(
 fn add_local_player(
     commands: &mut Commands,
     index: usize,
-    device: InputDevice,
+    (device, layout): (InputDevice, ButtonLayout),
     ship: Entity,
     spawn: Vec2,
     session_camera: Entity,
@@ -280,7 +289,7 @@ fn add_local_player(
     };
     let view = camera::PlayerView { index, ship };
     commands.entity(camera).insert((view, view.render_layers()));
-    let controller = input::spawn_local_controller(commands, device, ship, camera);
+    let controller = input::spawn_local_controller(commands, device, layout, ship, camera);
     commands
         .entity(controller)
         .insert(DespawnOnExit(GameState::Match));

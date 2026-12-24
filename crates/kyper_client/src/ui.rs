@@ -9,7 +9,7 @@
 //! Menus have their own input context, [`MenuController`]: one per local player, bound to
 //! that player's device, so only joined devices navigate. `bevy_input_focus` directional
 //! navigation moves the focus between [`MenuItem`]s; Enter/Space (the `bevy_ui_widgets`
-//! button) or the gamepad's South button activates it. Left/right change a [`Stepper`].
+//! button) or the gamepad's confirm button activates it. Left/right change a [`Stepper`].
 //! On the base station the shoulder buttons (Q/E) [`SwitchTab`], North (P) [`SwitchPlayer`]
 //! and West (X) [`QuickMove`]s what is focused.
 
@@ -36,8 +36,10 @@ use kyper_sim::prelude::*;
 pub mod colors;
 
 use crate::GameState;
+use crate::button_labels::{ButtonLayout, ButtonLayouts, PadButton};
+use crate::device_takeover::DeviceTakeover;
 use crate::hud;
-use crate::input::gamepad_filter;
+use crate::input::{gamepad_filter, keep_own_device_bindings};
 use crate::roster::{InputDevice, Roster};
 
 /// The font size of all text but headlines ([`crate::headline`]): Departure Mono is
@@ -58,7 +60,16 @@ pub fn plugin(app: &mut App) {
                 .run_if(not(in_state(GameState::Match)))
                 .run_if(resource_changed::<Roster>),
         )
-        .add_systems(PreUpdate, navigate_menus.after(EnhancedInputSystems::Apply))
+        .add_systems(
+            PreUpdate,
+            (
+                follow_button_layout
+                    .after(DeviceTakeover)
+                    .before(EnhancedInputSystems::Prepare)
+                    .before(keep_own_device_bindings),
+                navigate_menus.after(EnhancedInputSystems::Apply),
+            ),
+        )
         .add_systems(
             Update,
             (
@@ -395,24 +406,52 @@ struct MoveQuickly;
 fn spawn_menu_controllers(
     mut commands: Commands,
     roster: Res<Roster>,
+    layouts: ButtonLayouts,
     existing: Query<Entity, With<MenuController>>,
 ) {
     for controller in &existing {
         commands.entity(controller).despawn();
     }
     for device in roster.local_devices() {
-        spawn_menu_controller(&mut commands, device).insert(DespawnOnEnter(GameState::Match));
+        spawn_menu_controller(&mut commands, device, layouts.of_device(device))
+            .insert(DespawnOnEnter(GameState::Match));
     }
 }
 
-/// A menu controller on `device`. Its actions ignore what is held when it spawns until
+/// A gamepad's layout changed: its confirm button may be another one. Like when they spawn, the
+/// actions ignore what is held until released.
+fn follow_button_layout(
+    mut commands: Commands,
+    layouts: ButtonLayouts,
+    controllers: Query<(Entity, &InputDevice, &ButtonLayout), With<MenuController>>,
+) {
+    for (controller, &device, &bound) in &controllers {
+        let layout = layouts.of_device(device);
+        if layout != bound {
+            commands
+                .entity(controller)
+                .despawn_related::<Actions<MenuController>>()
+                .insert(layout)
+                .apply_scene(menu_actions(layout));
+        }
+    }
+}
+
+/// A menu controller on `device`, bound for `layout`. Its actions ignore what is held when it spawns until
 /// released, so the press that opened a screen doesn't also press its focused button.
 pub fn spawn_menu_controller<'a>(
     commands: &'a mut Commands,
     device: InputDevice,
+    layout: ButtonLayout,
 ) -> EntityCommands<'a> {
-    let mut controller = commands.spawn_scene(bsn! {
-        MenuController
+    let mut controller = commands.spawn_scene(menu_actions(layout));
+    controller.insert((MenuController, device, layout, gamepad_filter(device)));
+    controller
+}
+
+fn menu_actions(layout: ButtonLayout) -> impl Scene {
+    let confirm = layout.position(PadButton::Confirm);
+    bsn! {
         Actions<MenuController> [
             Action::<Navigate>::new()
             ActionSettings { require_reset: true }
@@ -432,7 +471,7 @@ pub fn spawn_menu_controller<'a>(
             Action::<Confirm>::new()
             ActionSettings { require_reset: true }
             ~Press::default()
-            Bindings [ Binding(GamepadButton::South) ]
+            Bindings [ Binding({confirm}) ]
             --
             Action::<PreviousTab>::new()
             ActionSettings { require_reset: true }
@@ -454,9 +493,7 @@ pub fn spawn_menu_controller<'a>(
             ~Press::default()
             Bindings [ Binding(QUICK_MOVE_BUTTON) -- Binding(KeyCode::KeyX) ]
         ]
-    });
-    controller.insert((device, gamepad_filter(device)));
-    controller
+    }
 }
 
 fn navigate_menus(

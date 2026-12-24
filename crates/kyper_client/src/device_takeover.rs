@@ -21,6 +21,7 @@ use bevy::{
 use bevy_enhanced_input::prelude::EnhancedInputSystems;
 
 use crate::GameState;
+use crate::button_labels::{ButtonLayouts, PadButton};
 use crate::debug;
 use crate::roster::{InputDevice, LocalPlayers, Roster};
 
@@ -80,7 +81,7 @@ pub(crate) const TAKEOVER_KEYS: [KeyCode; 23] = [
 /// Stops adding a second player, on any device.
 const CANCEL_KEY: KeyCode = KeyCode::Escape;
 pub(crate) const CANCEL_KEY_LABEL: &str = "ESC";
-pub(crate) const CANCEL_BUTTON: GamepadButton = GamepadButton::East;
+pub(crate) const CANCEL_BUTTON: PadButton = PadButton::Cancel;
 
 /// How far a stick is pushed to count as used, and how far it has to come back before it
 /// counts again: one that drifts, or is held or lies pushed over, doesn't take over.
@@ -92,6 +93,7 @@ const STICK_RELEASED: f32 = 0.3;
 struct UsedDevices<'w, 's> {
     keys: Res<'w, ButtonInput<KeyCode>>,
     gamepads: Query<'w, 's, (Entity, &'static Gamepad)>,
+    layouts: ButtonLayouts<'w, 's>,
     /// The gamepads with a pushed stick.
     pushed: Local<'s, EntityHashSet>,
 }
@@ -134,10 +136,10 @@ impl UsedDevices<'_, '_> {
 
     fn cancelled(&self) -> bool {
         self.keys.just_pressed(CANCEL_KEY)
-            || self
-                .gamepads
-                .iter()
-                .any(|(_, gamepad)| gamepad.just_pressed(CANCEL_BUTTON))
+            || self.gamepads.iter().any(|(entity, gamepad)| {
+                let layout = self.layouts.of_gamepad(entity);
+                gamepad.just_pressed(layout.position(CANCEL_BUTTON))
+            })
     }
 }
 
@@ -226,6 +228,7 @@ mod tests {
     use bevy_enhanced_input::prelude::EnhancedInputPlugin;
 
     use super::*;
+    use crate::button_labels::{ButtonLayout, LayoutChoice};
     use crate::ui;
 
     const KEYBOARD: InputDevice = InputDevice::KeyboardMouse;
@@ -404,18 +407,9 @@ mod tests {
     /// focus stays.
     #[test]
     fn the_first_press_only_takes_over() {
-        let mut app = app();
-        app.init_resource::<Activations>();
-        let button = app
-            .world_mut()
-            .spawn(ui::MenuItem)
-            .observe(|_: On<Activate>, mut count: ResMut<Activations>| count.0 += 1)
-            .id();
-        app.world_mut()
-            .resource_mut::<InputFocus>()
-            .set(button, FocusCause::Navigated);
+        let mut app = app_with_counting_button();
+        let button = app.world().resource::<InputFocus>().get();
         let gamepad = connect_gamepad(&mut app);
-        let activations = |app: &App| app.world().resource::<Activations>().0;
         press_button(&mut app, gamepad, GamepadButton::South);
         assert_eq!(activations(&app), 0);
         press_button(&mut app, gamepad, GamepadButton::South);
@@ -424,7 +418,7 @@ mod tests {
         assert_eq!(activations(&app), 1);
         press_key(&mut app, KeyCode::Enter);
         assert_eq!(activations(&app), 2);
-        assert_eq!(app.world().resource::<InputFocus>().get(), Some(button));
+        assert_eq!(app.world().resource::<InputFocus>().get(), button);
     }
 
     #[test]
@@ -492,5 +486,77 @@ mod tests {
         app.update();
         app.update();
         assert_eq!(players(&app), LocalPlayers::One(KEYBOARD));
+    }
+
+    fn choose_layout(app: &mut App, gamepad: Entity, layout: ButtonLayout) {
+        app.world_mut()
+            .entity_mut(gamepad)
+            .insert(LayoutChoice::Chosen(layout));
+        app.update();
+    }
+
+    /// A menu with one focused button that counts how often it was activated.
+    fn app_with_counting_button() -> App {
+        let mut app = app();
+        app.init_resource::<Activations>();
+        let button = app
+            .world_mut()
+            .spawn(ui::MenuItem)
+            .observe(|_: On<Activate>, mut count: ResMut<Activations>| count.0 += 1)
+            .id();
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(button, FocusCause::Navigated);
+        app
+    }
+
+    fn activations(app: &App) -> usize {
+        app.world().resource::<Activations>().0
+    }
+
+    #[test]
+    fn confirm_and_cancel_act_in_a_menu_on_each_layout() {
+        for layout in [
+            ButtonLayout::Xbox,
+            ButtonLayout::Nintendo,
+            ButtonLayout::PlayStation,
+        ] {
+            let mut app = app_with_counting_button();
+            let gamepad = connect_gamepad(&mut app);
+            choose_layout(&mut app, gamepad, layout);
+            let confirm = layout.position(PadButton::Confirm);
+            let cancel = layout.position(PadButton::Cancel);
+            press_button(&mut app, gamepad, confirm);
+            assert_eq!(activations(&app), 0, "{layout:?} only takes over");
+            press_button(&mut app, gamepad, cancel);
+            assert_eq!(activations(&app), 0, "{layout:?}");
+            press_button(&mut app, gamepad, confirm);
+            assert_eq!(activations(&app), 1, "{layout:?}");
+
+            change_roster(&mut app, Roster::start_adding_second);
+            let player = InputDevice::Gamepad(gamepad);
+            press_button(&mut app, gamepad, confirm);
+            assert_eq!(
+                players(&app),
+                LocalPlayers::AddingSecond { first: player },
+                "{layout:?}"
+            );
+            press_button(&mut app, gamepad, cancel);
+            assert_eq!(players(&app), LocalPlayers::One(player), "{layout:?}");
+        }
+    }
+
+    #[test]
+    fn a_button_held_as_it_becomes_confirm_waits_for_its_release() {
+        let mut app = app_with_counting_button();
+        let gamepad = connect_gamepad(&mut app);
+        press_button(&mut app, gamepad, GamepadButton::South);
+        set_button(&mut app, gamepad, GamepadButton::East, 1.0);
+        choose_layout(&mut app, gamepad, ButtonLayout::Nintendo);
+        app.update();
+        assert_eq!(activations(&app), 0);
+        set_button(&mut app, gamepad, GamepadButton::East, 0.0);
+        press_button(&mut app, gamepad, GamepadButton::East);
+        assert_eq!(activations(&app), 1);
     }
 }

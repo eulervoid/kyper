@@ -36,7 +36,7 @@ use kyper_net::contacts::{KnownContacts, ServerContact};
 use kyper_sim::{TICK_HZ, arena::ArenaConfig, extraction_zone::zone_at, prelude::*};
 
 use crate::GameState;
-use crate::button_labels::{ButtonCap, ButtonLabels};
+use crate::button_labels::{ButtonCap, ButtonLabels, PadButton};
 use crate::camera::{PlayerView, ViewUi};
 use crate::icons::{EvacIcon, Icon, IconNode, SignalIcon};
 use crate::input::{ATTACH_BUTTON, ATTACH_KEY, ControlledShip, InventoryWorld};
@@ -185,11 +185,11 @@ enum Keycap {
 
 impl Keycap {
     /// The key and the gamepad button the action is bound to.
-    fn binding(self) -> (&'static str, GamepadButton) {
+    fn binding(self) -> (&'static str, PadButton) {
         match self {
-            Keycap::UseItem => ("R", GamepadButton::RightTrigger),
+            Keycap::UseItem => ("R", GamepadButton::RightTrigger.into()),
             Keycap::Attach => (ATTACH_KEY, ATTACH_BUTTON),
-            Keycap::Beacon => ("X", GamepadButton::West),
+            Keycap::Beacon => ("X", GamepadButton::West.into()),
         }
     }
 }

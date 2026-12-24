@@ -1,9 +1,9 @@
 //! What the base station's settings tab and the in-match menu share: how the local players
-//! steer and how the game draws, as steppers, and the list of the ship's controls.
+//! steer, what type their controllers are and how the game draws, as steppers, and the list of the ship's controls.
 
 use bevy::prelude::*;
 
-use crate::button_labels::ButtonLabels;
+use crate::button_labels::{ButtonLabels, ButtonLayout, ButtonLayouts, LayoutChoice, PadButton};
 use crate::graphics::{GraphicsMode, RenderScale};
 use crate::input::{
     Control, ControlGroup, HOLD_HEADING_BUTTON, HOLD_HEADING_KEY_LABEL, ShipControls,
@@ -24,30 +24,60 @@ pub enum Preference {
     KeyboardSteering,
     /// How the players on gamepads steer.
     GamepadSteering,
+    /// Which type of controller this device is, if it is one: what its buttons are called, and
+    /// which of them confirms and cancels. Each controller has its own.
+    ControllerType(InputDevice),
     /// Full graphics, or eco for weaker devices.
     Graphics,
     /// How many pixels the views are drawn with.
     RenderScale,
 }
 
-/// Shows a preference's value.
+/// Shows the value of the preference whose row it is in.
 #[derive(Component)]
-struct PreferenceValue(Preference);
+struct PreferenceValue;
 
 impl Preference {
-    const ALL: [Preference; 4] = [
-        Preference::KeyboardSteering,
-        Preference::GamepadSteering,
-        Preference::Graphics,
-        Preference::RenderScale,
-    ];
+    /// The rows for the player on `device`.
+    fn all(device: InputDevice) -> [Preference; 5] {
+        [
+            Preference::KeyboardSteering,
+            Preference::GamepadSteering,
+            Preference::ControllerType(device),
+            Preference::Graphics,
+            Preference::RenderScale,
+        ]
+    }
+
+    /// The player goes on with `device`.
+    pub fn show_device(&mut self, device: InputDevice) {
+        match self {
+            Preference::ControllerType(shown) => *shown = device,
+            Preference::KeyboardSteering
+            | Preference::GamepadSteering
+            | Preference::Graphics
+            | Preference::RenderScale => {}
+        }
+    }
 
     fn caption(self) -> &'static str {
         match self {
             Preference::KeyboardSteering => "KEYBOARD STEERING",
             Preference::GamepadSteering => "GAMEPAD STEERING",
+            Preference::ControllerType(_) => "CONTROLLER",
             Preference::Graphics => "GRAPHICS",
             Preference::RenderScale => "RENDER SCALE",
+        }
+    }
+
+    /// Room (px) for the longest value.
+    fn value_width(self) -> f32 {
+        match self {
+            Preference::KeyboardSteering
+            | Preference::GamepadSteering
+            | Preference::Graphics
+            | Preference::RenderScale => 88.0,
+            Preference::ControllerType(_) => 126.0,
         }
     }
 
@@ -56,12 +86,21 @@ impl Preference {
         steering: SteeringByDevice,
         graphics: GraphicsMode,
         render_scale: RenderScale,
-    ) -> &'static str {
+        layouts: &ButtonLayouts,
+    ) -> String {
         match self {
-            Preference::KeyboardSteering => scheme_name(steering.keyboard_mouse),
-            Preference::GamepadSteering => scheme_name(steering.gamepad),
-            Preference::Graphics => graphics.label(),
-            Preference::RenderScale => render_scale.label(),
+            Preference::KeyboardSteering => scheme_name(steering.keyboard_mouse).into(),
+            Preference::GamepadSteering => scheme_name(steering.gamepad).into(),
+            Preference::ControllerType(InputDevice::KeyboardMouse) => "-".into(),
+            Preference::ControllerType(InputDevice::Gamepad(gamepad)) => {
+                let name = layouts.of_gamepad(gamepad).name();
+                match layouts.choice(gamepad) {
+                    LayoutChoice::Detected => format!("AUTO: {name}"),
+                    LayoutChoice::Chosen(_) => name.into(),
+                }
+            }
+            Preference::Graphics => graphics.label().into(),
+            Preference::RenderScale => render_scale.label().into(),
         }
     }
 
@@ -79,6 +118,23 @@ impl Preference {
             }
             Preference::GamepadSteering => {
                 scheme_explanation(steering.gamepad, &labels.connected(HOLD_HEADING_BUTTON))
+            }
+            Preference::ControllerType(InputDevice::KeyboardMouse) => {
+                "PICK UP A CONTROLLER TO SET ITS TYPE.".into()
+            }
+            Preference::ControllerType(InputDevice::Gamepad(gamepad)) => {
+                let layout = labels.layouts.of_gamepad(gamepad);
+                let label = |button| layout.label(layout.position(button));
+                let detected = match labels.layouts.choice(gamepad) {
+                    LayoutChoice::Detected => "AUTO, DETECTED AS ",
+                    LayoutChoice::Chosen(_) => "",
+                };
+                format!(
+                    "{detected}{}: {} CONFIRMS, {} CANCELS. PICK THE TYPE WHOSE BUTTONS LOOK LIKE YOURS.",
+                    layout.name(),
+                    label(PadButton::Confirm),
+                    label(PadButton::Cancel)
+                )
             }
             Preference::Graphics => match graphics {
                 GraphicsMode::Full => "FULL: EVERYTHING IS DRAWN.",
@@ -135,14 +191,19 @@ fn next_scheme(scheme: SteeringScheme, by: i32) -> SteeringScheme {
     schemes[next.rem_euclid(schemes.len() as i32) as usize]
 }
 
-pub fn spawn_preference_rows(parent: &mut ChildSpawnerCommands, font: &UiFont) {
-    for preference in Preference::ALL {
+/// The rows for the player on `device`.
+pub fn spawn_preference_rows(
+    parent: &mut ChildSpawnerCommands,
+    font: &UiFont,
+    device: InputDevice,
+) {
+    for preference in Preference::all(device) {
         ui::spawn_stepper_row(
             parent,
             font,
             preference.caption(),
-            PreferenceValue(preference),
-            88.0,
+            PreferenceValue,
+            preference.value_width(),
         )
         // Nothing beside them: left/right change them straight away.
         .insert((preference, ui::Stepper::Direct))
@@ -153,7 +214,9 @@ pub fn spawn_preference_rows(parent: &mut ChildSpawnerCommands, font: &UiFont) {
 
 fn step_preference(
     step: On<Step>,
+    mut commands: Commands,
     rows: Query<&Preference>,
+    layouts: ButtonLayouts,
     mut steering: ResMut<SteeringByDevice>,
     mut graphics: ResMut<GraphicsMode>,
     mut render_scale: ResMut<RenderScale>,
@@ -165,6 +228,11 @@ fn step_preference(
         Ok(Preference::GamepadSteering) => {
             steering.gamepad = next_scheme(steering.gamepad, step.by);
         }
+        Ok(Preference::ControllerType(InputDevice::KeyboardMouse)) => {}
+        Ok(&Preference::ControllerType(InputDevice::Gamepad(gamepad))) => {
+            let choice = layouts.choice(gamepad).stepped(step.by);
+            commands.entity(gamepad).insert(choice);
+        }
         Ok(Preference::Graphics) => *graphics = graphics.toggled(),
         Ok(Preference::RenderScale) => *render_scale = render_scale.stepped(step.by),
         Err(_) => {}
@@ -175,19 +243,22 @@ fn show_preferences(
     steering: Res<SteeringByDevice>,
     graphics: Res<GraphicsMode>,
     render_scale: Res<RenderScale>,
-    mut values: Query<(&PreferenceValue, &mut Text)>,
+    layouts: ButtonLayouts,
+    rows: Query<&Preference>,
+    mut values: Query<(&ChildOf, &mut Text), With<PreferenceValue>>,
 ) {
-    for (PreferenceValue(preference), mut text) in &mut values {
-        ui::set_text(
-            &mut text,
-            preference.value(*steering, *graphics, *render_scale),
-        );
+    for (row, mut text) in &mut values {
+        if let Ok(preference) = rows.get(row.parent()) {
+            let value = preference.value(*steering, *graphics, *render_scale, &layouts);
+            ui::set_text(&mut text, value);
+        }
     }
 }
 
 /// The controls of the ship of the player on this device, listed once their actions are
 /// there: in a match the ship's, elsewhere `input::spawn_listed_controls`. Listed anew when
-/// the steering changes, as not every scheme uses every control.
+/// the steering changes, as not every scheme uses every control, and when the actions are bound
+/// for another layout of the gamepad.
 #[derive(Component)]
 pub struct ControlList(pub InputDevice);
 
@@ -232,10 +303,14 @@ fn fill_control_lists(
     controls: ShipControls,
     labels: ButtonLabels,
     steering: Res<SteeringByDevice>,
+    controllers: Query<(&InputDevice, Ref<ButtonLayout>)>,
     lists: Query<(Entity, &ControlList, Has<Children>)>,
 ) {
     for (list, &ControlList(device), listed) in &lists {
-        if listed && !steering.is_changed() {
+        let rebound = controllers
+            .iter()
+            .any(|(controller, layout)| *controller == device && layout.is_changed());
+        if listed && !steering.is_changed() && !rebound {
             continue;
         }
         let mut controls = controls.rows(device);
@@ -347,5 +422,41 @@ mod tests {
             assert!(explain(&mut world, preference, SteeringScheme::Point).contains(hold));
             assert!(!explain(&mut world, preference, SteeringScheme::Absolute).contains("HOLD"));
         }
+    }
+
+    /// Each controller has its own type, and stepping it goes round.
+    #[test]
+    fn the_controller_row_sets_the_type_of_its_own_controller() {
+        let mut world = World::new();
+        world.init_resource::<SteeringByDevice>();
+        world.init_resource::<GraphicsMode>();
+        world.init_resource::<RenderScale>();
+        world.add_observer(step_preference);
+        let mut pad = || {
+            let name = Name::new("8BitDo Pro 2 (XInput mode)");
+            InputDevice::Gamepad(world.spawn((name, Gamepad::default())).id())
+        };
+        let (own, other) = (pad(), pad());
+        let row = world.spawn(Preference::ControllerType(own)).id();
+        let shown = |world: &mut World, device| {
+            world
+                .run_system_once(move |layouts: ButtonLayouts| {
+                    Preference::ControllerType(device).value(
+                        SteeringByDevice::default(),
+                        GraphicsMode::Full,
+                        RenderScale::Full,
+                        &layouts,
+                    )
+                })
+                .unwrap()
+        };
+        assert_eq!(shown(&mut world, own), "AUTO: SWITCH");
+        for expected in ["XBOX", "PLAYSTATION", "SWITCH", "AUTO: SWITCH", "XBOX"] {
+            world.trigger(Step { entity: row, by: 1 });
+            world.flush();
+            assert_eq!(shown(&mut world, own), expected);
+            assert_eq!(shown(&mut world, other), "AUTO: SWITCH");
+        }
+        assert_eq!(shown(&mut world, InputDevice::KeyboardMouse), "-");
     }
 }

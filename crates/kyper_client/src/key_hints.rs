@@ -6,7 +6,7 @@
 
 use bevy::prelude::*;
 
-use crate::button_labels::ButtonLabels;
+use crate::button_labels::{ButtonLabels, PadButton};
 use crate::match_menu::{BACK_BUTTON, MENU_KEY_LABEL};
 use crate::roster::InputDevice;
 use crate::ui::{self, Stepper};
@@ -14,11 +14,11 @@ use crate::ui::{self, Stepper};
 /// A button, and what pressing it does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyHint {
-    /// Enter or South.
+    /// Enter, or the gamepad's confirm button.
     Confirm(&'static str),
     /// X or West ([`ui::QuickMove`]).
     QuickMove(&'static str),
-    /// Escape or East.
+    /// Escape, or the gamepad's cancel button.
     Back(&'static str),
 }
 
@@ -30,8 +30,10 @@ pub fn hint_line(
 ) -> String {
     let hints = hints.into_iter().map(|hint| {
         let (key, button, action) = match hint {
-            KeyHint::Confirm(action) => ("ENTER", GamepadButton::South, action),
-            KeyHint::QuickMove(action) => (ui::QUICK_MOVE_KEY, ui::QUICK_MOVE_BUTTON, action),
+            KeyHint::Confirm(action) => ("ENTER", PadButton::Confirm, action),
+            KeyHint::QuickMove(action) => {
+                (ui::QUICK_MOVE_KEY, ui::QUICK_MOVE_BUTTON.into(), action)
+            }
             KeyHint::Back(action) => (MENU_KEY_LABEL, BACK_BUTTON, action),
         };
         format!("{} {action}", labels.label(device, key, button))
@@ -74,9 +76,11 @@ mod tests {
         assert_eq!(line(keyboard, HINTS), "ENTER SELL   X SELL ALL");
         assert_eq!(
             line(InputDevice::Gamepad(pad), HINTS),
-            "B SELL   Y SELL ALL"
+            "A SELL   Y SELL ALL"
         );
         assert_eq!(line(keyboard, &[KeyHint::Back("CONTINUE")]), "ESC CONTINUE");
+        let back = line(InputDevice::Gamepad(pad), &[KeyHint::Back("CONTINUE")]);
+        assert_eq!(back, "B CONTINUE");
         assert_eq!(line(keyboard, &[]), "");
     }
 }

@@ -32,7 +32,7 @@ use kyper_sim::prelude::*;
 use kyper_sim::salvage::{HatchContents, Loot};
 
 use crate::GameState;
-use crate::button_labels::ButtonLabels;
+use crate::button_labels::{ButtonLabels, PadButton};
 use crate::camera::{PlayerView, ViewArea, ViewUi};
 use crate::hud;
 use crate::icons::{Icon, IconNode, accent_color};
@@ -1186,13 +1186,13 @@ impl HintButtons {
                 let_go: "RIGHT CLICK OUTSIDE",
             },
             InputDevice::Gamepad(_) => {
-                let label = |button| labels.label(device, "", button);
+                let label = |button: PadButton| labels.label(device, "", button);
                 Self {
-                    confirm: label(GamepadButton::South),
-                    throw: label(GamepadButton::West),
-                    back: Some(label(GamepadButton::East)),
-                    close: label(GamepadButton::East),
-                    let_go: label(GamepadButton::LeftTrigger2),
+                    confirm: label(PadButton::Confirm),
+                    throw: label(GamepadButton::West.into()),
+                    back: Some(label(PadButton::Cancel)),
+                    close: label(PadButton::Cancel),
+                    let_go: label(GamepadButton::LeftTrigger2.into()),
                 }
             }
         }

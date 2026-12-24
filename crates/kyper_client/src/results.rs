@@ -774,6 +774,7 @@ mod tests {
         let modules = fitting.spine().modules().len() as u32;
         let loadout = Loadout {
             fitting: LoadoutFitting::whole(&fitting),
+            own_weapon: Some(WeaponKind::Cannon),
             carried: Gear {
                 items: vec![ItemKind::RepairKit, ItemKind::Rocket, ItemKind::Rocket],
                 ..crystals(10)
@@ -829,6 +830,7 @@ mod tests {
                 &StockFitting::Light.fitting(),
                 &FittedConditions::new([percent(100), percent(100), percent(40)]),
             ),
+            own_weapon: Some(WeaponKind::Cannon),
             ..default()
         };
         let taken_in = loadout.gear();

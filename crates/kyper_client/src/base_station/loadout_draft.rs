@@ -501,10 +501,14 @@ impl LoadoutDraft {
     /// ship has the same there: that would only put it at risk.
     pub(super) fn fitted(&self, slot: ShipSlot, thing: Thing) -> Option<(Self, ShipSlot)> {
         let same_as_free = self.free_thing(slot).is_some_and(|free| {
-            // Damaged or not. An own pod beside the free one makes a longer ship.
+            // An own pod beside the free one makes a longer ship.
             let is_new = matches!(slot, ShipSlot::NewSegment(_));
-            let module = |thing: Thing| thing.as_module().map(|(module, _)| module);
-            free == thing || (!is_new && module(free).is_some() && module(free) == module(thing))
+            // Damaged or not.
+            let whole = |thing: Thing| match thing {
+                Thing::DamagedPart(part) => Thing::Module(part.module),
+                Thing::Crystal(_) | Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_) => thing,
+            };
+            !is_new && whole(thing) == free
         });
         if same_as_free {
             return None;

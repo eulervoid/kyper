@@ -13052,18 +13052,13 @@ fn free_parts_leave_a_match_by_no_way() {
     assert_eq!(result.haul, Haul::default());
 
     let mut app = small_arena_app();
-    let ship = spawn_ship_with(&mut app, Vec2::new(0.0, -12.0), mixed_loadout());
+    let ship = spawn_ship_with(&mut app, Vec2::new(4.0, -14.0), mixed_loadout());
     app.update();
     // The free ship's engine, pod and bow jets among them.
     damage_parts(&mut app, ship, 0.5, |_| true);
     let transport = spawn_test_transport(&mut app, ship, Vec2::ZERO);
-    app.world_mut().entity_mut(ship).insert(ShipInput {
-        steering: Steering::Absolute {
-            thrust: Vec2::Y * 0.5,
-        },
-        ..default()
-    });
-    run_until(&mut app, 64 * 60, |app| {
+    start_docking(&mut app, ship, transport);
+    run_until(&mut app, 64 * 40, |app| {
         app.world().get_entity(transport).is_err()
     });
     let haul = app.world().get::<Haul>(ship).unwrap();

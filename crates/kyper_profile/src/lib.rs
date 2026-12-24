@@ -898,6 +898,12 @@ mod tests {
         assert_eq!(
             profile.stash.fit(&profile.loadout, &hold, &modules),
             Loadout {
+                // As short as the light ship was, of free parts.
+                fitting: LoadoutFitting::new(OwnParts {
+                    last_segment: LastSegment::LeftOff,
+                    ..OwnParts::default()
+                })
+                .unwrap(),
                 carried: gear(&[ItemKind::RepairKit], &[]),
                 ..Loadout::default()
             }
@@ -1401,6 +1407,8 @@ mod tests {
     #[test]
     fn damage_is_an_expense() {
         let mut profile = light_profile([100, 100, 40]);
+        // To take the place of the pair that breaks.
+        profile.stash.put_things(Thing::Module(JETS), 1);
         let worth_before = profile.stash.worth() as i64;
         let ship = play(&mut profile, [Some(60), None, Some(70)]);
         let balance = MatchBalance::of(&ship);
@@ -1424,8 +1432,6 @@ mod tests {
         assert_eq!(balance.value_gained(), -(balance.spent() as i64));
 
         let worth_before = profile.stash.worth() as i64;
-        profile.stash.put_things(Thing::Module(JETS), 1);
-        let jets_worth = sell_price(Thing::Module(JETS)) as i64;
         let ship = play(&mut profile, [Some(100), Some(100), Some(70)]);
         let balance = MatchBalance::of(&ship);
         assert_eq!(balance.changed_parts, [changed(ENGINE, 60, 100)]);
@@ -1433,7 +1439,7 @@ mod tests {
         let repaired = repair_cost(damaged(ENGINE, 60));
         assert_eq!(balance.earned(), repaired);
         assert_eq!(
-            profile.stash.worth() as i64 - worth_before - jets_worth,
+            profile.stash.worth() as i64 - worth_before,
             balance.value_gained()
         );
     }

@@ -475,7 +475,12 @@ fn spawn_slot(
         (ShipSlot::Weapon, Some(weapon)) => {
             node.spawn(icon(weapon))
                 .entry::<ImageNode>()
-                .and_modify(move |mut image| image.color = accent_color(weapon, livery));
+                .and_modify(move |mut image| {
+                    image.color = match is_free {
+                        true => colors::SECONDARY_TEXT,
+                        false => accent_color(weapon, livery),
+                    }
+                });
         }
         (ShipSlot::NewSegment(_), None) => {
             node.spawn((font.text("+", TEXT_SIZE, colors::TEXT), Pickable::IGNORE));
@@ -493,12 +498,34 @@ fn spawn_slot(
                 Pickable::IGNORE,
             ));
         }
-        // Their mount says it for the jets, which are too small.
-        (ShipSlot::BowJets | ShipSlot::SternJets, _) => {}
-        (_, Some(_)) if is_free => {
+        (slot, Some(_)) if is_free => {
+            let place = match slot {
+                // Beside the right one of the pair: they are too small for it.
+                ShipSlot::BowJets | ShipSlot::SternJets if drawn.area.center().x < 0.0 => return,
+                ShipSlot::BowJets | ShipSlot::SternJets => Node {
+                    position_type: PositionType::Absolute,
+                    left: percent(100),
+                    margin: UiRect::left(px(4)),
+                    ..default()
+                },
+                // Clear of the turret in its middle.
+                ShipSlot::Core => Node {
+                    position_type: PositionType::Absolute,
+                    top: px(0),
+                    ..default()
+                },
+                ShipSlot::Weapon
+                | ShipSlot::Bow
+                | ShipSlot::Segment(_)
+                | ShipSlot::FlankEngine(..)
+                | ShipSlot::NewSegment(_)
+                | ShipSlot::Stern
+                | ShipSlot::SternEngine => Node::default(),
+            };
             node.spawn((
                 font.text("FREE", TEXT_SIZE, colors::SECONDARY_TEXT),
                 TextLayout::no_wrap(),
+                place,
                 BackgroundColor(colors::MENU_BACKGROUND),
                 Pickable::IGNORE,
             ));

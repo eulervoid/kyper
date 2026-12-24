@@ -765,6 +765,8 @@ mod tests {
     use bevy::time::TimeUpdateStrategy;
 
     use super::*;
+    use crate::bindings::{BindingSet, SavedControls};
+    use crate::button_labels::ButtonLayout;
     use crate::glimpse::DrawnClarity;
     use crate::inventory_overlay::Listing;
     use crate::render::RevealAll;
@@ -775,6 +777,7 @@ mod tests {
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<Font>()
             .init_resource::<UiFont>()
+            .init_resource::<SavedControls>()
             .init_resource::<InventoryConfig>()
             .init_resource::<HoldConfig>()
             .init_resource::<CanisterConfig>()
@@ -864,6 +867,7 @@ mod tests {
             .world_mut()
             .spawn((
                 InputDevice::Gamepad(gamepad),
+                ShipBindings::defaults(BindingSet::Gamepad(ButtonLayout::Xbox)),
                 ControlledShip(ship),
                 InventoryOverlay::Closed,
             ))

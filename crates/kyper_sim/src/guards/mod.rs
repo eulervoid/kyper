@@ -158,7 +158,7 @@ impl Default for GuardConfig {
                 firepower: 0.75,
                 // About one in a squad.
                 data_core: DataCoreOdds {
-                    rare: 0.45,
+                    rare: 0.4,
                     exotic: 0.05,
                     ..DataCoreOdds::NONE
                 },

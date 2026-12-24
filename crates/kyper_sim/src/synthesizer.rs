@@ -107,8 +107,8 @@ impl Default for SynthesizerConfig {
                 draw_ticks: 64 * 12,
             },
             setting_distance: 9.0,
-            // One in 8 s takes 0.75 common and 0.25 rare a second: what one and a half mining
-            // rigs on each drill.
+            // One in 8 s takes 0.75 common and 0.25 rare a second: what 1.4
+            // mining rigs on commons and 1.7 on rares drill.
             recipes: vec![SynthesisRecipe {
                 ingredients,
                 product: CrystalKind::Fused,

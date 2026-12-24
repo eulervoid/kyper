@@ -62,8 +62,8 @@ pub enum CrystalKind {
 impl CrystalKind {
     /// From the most valuable down.
     pub const BY_WORTH: [CrystalKind; 5] = [
-        CrystalKind::Exotic,
         CrystalKind::Fused,
+        CrystalKind::Exotic,
         CrystalKind::Condensed,
         CrystalKind::Rare,
         CrystalKind::Common,
@@ -571,7 +571,7 @@ mod tests {
             crystals.add(Crystals::of(kind, index as u32 + 1));
         }
         assert_eq!(crystals.units(), 15);
-        assert_eq!(crystals.credits(), 12 + 2 * 10 + 3 * 6 + 4 * 4 + 5);
+        assert_eq!(crystals.credits(), 16 + 2 * 12 + 3 * 6 + 4 * 4 + 5);
         assert_eq!(crystals.kinds().count(), 5);
 
         let taken = crystals.take(4);
@@ -579,8 +579,8 @@ mod tests {
         assert_eq!(
             kinds,
             [
-                (CrystalKind::Exotic, 1),
-                (CrystalKind::Fused, 2),
+                (CrystalKind::Fused, 1),
+                (CrystalKind::Exotic, 2),
                 (CrystalKind::Condensed, 1)
             ]
         );

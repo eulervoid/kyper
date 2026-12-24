@@ -41,7 +41,7 @@ impl Default for DrillConfig {
     fn default() -> Self {
         Self {
             spin_up_ticks: 64,
-            common_rate: 1.25,
+            common_rate: 1.1,
             rare_rate: 0.3,
             exotic_rate: 0.12,
             retract_ticks: 24,

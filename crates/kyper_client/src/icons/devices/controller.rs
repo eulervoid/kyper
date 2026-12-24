@@ -330,7 +330,7 @@ pub(super) fn draw(sketch: &mut Sketch, layout: ButtonLayout) {
 fn construction(sketch: &mut Sketch, build: &Build) {
     sketch.ink = 0.22;
     let line = |sketch: &mut Sketch, from: Point, to: Point| {
-        centre_line(sketch, at(from), at(to), 5.0);
+        centre_line(sketch, at(from), at(to));
     };
     line(sketch, (0.0, -76.0), (0.0, 112.0));
     line(sketch, (-150.0, UPPER.1), (150.0, UPPER.1));

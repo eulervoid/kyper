@@ -10,6 +10,7 @@ use kyper_sim::prelude::*;
 
 use crate::GameState;
 use crate::camera::{PlayerView, ViewUi};
+use crate::hud::POINTER_TOP_INSET;
 use crate::icons::{Icon, IconNode, accent_color};
 use crate::render::{BEAM_Z, LOOSE_MODULE_COLOR, PlaneMarkGizmos};
 use crate::ui::{self, UiFont, colors, thing_name};
@@ -18,11 +19,13 @@ use crate::ui::{self, UiFont, colors, thing_name};
 const RING_GAP: f32 = 0.8;
 const RING_BRIGHTNESS: f32 = 2.0;
 /// The part still to be filled, and the whole ring once the scan is done.
-const FAINT_RING_ALPHA: f32 = 0.25;
+const FAINT_RING_ALPHA: f32 = 0.12;
 /// From the ring's right edge to the readout (logical px).
 const READOUT_GAP: f32 = 10.0;
 /// Half the height of the readout's two rows (logical px).
 const READOUT_HALF_HEIGHT: f32 = 15.0;
+/// Room for the longest line (logical px).
+const READOUT_WIDTH: f32 = 160.0;
 
 pub(super) fn plugin(app: &mut App) {
     // After the camera has followed its ship, so both stay put on the scanned ship.
@@ -210,6 +213,10 @@ fn update_readouts(
                 .world_to_viewport(camera_transform, edge.extend(BEAM_Z))
                 .ok()?;
             let corner = screen - viewport.min + Vec2::new(READOUT_GAP, -READOUT_HALF_HEIGHT);
+            // Clear of the match bar and of the view's right edge.
+            let corner = corner
+                .min(viewport.size() - Vec2::X * READOUT_WIDTH)
+                .max(Vec2::Y * POINTER_TOP_INSET);
             Some((scan, corner.round(), readout_text(scan, *tick, &config)?))
         });
         let Some((scan, corner, text)) = shown else {

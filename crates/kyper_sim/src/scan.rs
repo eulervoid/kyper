@@ -125,6 +125,8 @@ pub(crate) fn plugin(app: &mut App) {
             scan_cargo
                 .in_set(SimSet::Gameplay)
                 .after(crate::light::update_sight)
+                // Like sight, it follows the ships its probes track.
+                .after(crate::probe::follow_tracks)
                 .run_if(is_authoritative),
         );
 }

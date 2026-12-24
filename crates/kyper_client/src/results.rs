@@ -3,15 +3,17 @@
 //!
 //! All of it comes from the match's results ([`MatchBalance`]), so it is the same for a game
 //! that joined a server. The profiles are settled by now (`base_station`), so what was brought
-//! out is in the stash. A game that joined goes back to the base station when the server does.
+//! out is in the stash. Which blueprints it taught follows from the stations before the match
+//! ([`StationsBeforeMatch`]). A game that joined goes back to the base station when the server does.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 
 use bevy::{math::CompassOctant, prelude::*, ui::InteractionDisabled, ui_widgets::Activate};
 use kyper_profile::{ChangedPart, MatchBalance, sell_price};
 use kyper_sim::prelude::*;
 
-use crate::base_station::Profiles;
+use crate::base_station::{Profiles, StationsBeforeMatch};
 use crate::headline::{HeadlineKind, HeadlineSize, headline};
 use crate::icons::{Icon, IconNode, accent_color};
 use crate::livery;
@@ -90,6 +92,7 @@ fn spawn_results(
     locals: Res<LocalPilots>,
     session: Res<net::Session>,
     settings: Res<MatchSettings>,
+    stations: Res<StationsBeforeMatch>,
 ) {
     let font = &*font;
     let ships = results
@@ -135,7 +138,11 @@ fn spawn_results(
                             }
                             let color = settings.ship_colors.get(&ship.name).copied();
                             let livery = livery::paint(color.unwrap_or_default());
-                            spawn_report(reports, font, player, ship, livery);
+                            let station = stations.0.get(player);
+                            let blueprints = station.map_or(BTreeSet::new(), |station| {
+                                station.new_blueprints(&ship.haul.extracted)
+                            });
+                            spawn_report(reports, font, player, ship, &blueprints, livery);
                         }
                     });
                 panel.spawn(ui::rule());
@@ -185,6 +192,7 @@ fn spawn_report(
     font: &UiFont,
     player: usize,
     ship: &ShipResult,
+    blueprints: &BTreeSet<Thing>,
     livery: Color,
 ) {
     let (outcome, consequence, outcome_color) = fate_lines(&ship.fate);
@@ -268,7 +276,8 @@ fn spawn_report(
                         .spawn(column(px(0), 1.0, GAP / 2.0))
                         .with_children(|side| {
                             side.spawn(font.label("Expenses"));
-                            spawn_list(side, font, player, &expense_rows(&balance, ship, livery));
+                            let rows = expense_rows(&balance, ship, livery);
+                            spawn_list(side, player, |list| spawn_rows(list, font, &rows));
                             let sum = -(balance.spent() as i64);
                             spawn_sum(side, font, "SPENT", sum);
                         });
@@ -276,7 +285,13 @@ fn spawn_report(
                         .spawn(column(px(0), 1.0, GAP / 2.0))
                         .with_children(|side| {
                             side.spawn(font.label("Inventory"));
-                            spawn_list(side, font, player, &inventory_rows(&balance, livery));
+                            let rows = inventory_rows(&balance, livery);
+                            spawn_list(side, player, |list| {
+                                for &thing in blueprints {
+                                    spawn_blueprint_row(list, font, thing, livery);
+                                }
+                                spawn_rows(list, font, &rows);
+                            });
                             let sum = balance.earned() as i64;
                             spawn_sum(side, font, "FOUND", sum);
                         });
@@ -423,7 +438,11 @@ fn by_name(gear: &Gear, name_of: impl Fn(Thing) -> Cow<'static, str>) -> Vec<Nam
     all
 }
 
-fn spawn_list(side: &mut ChildSpawnerCommands, font: &UiFont, player: usize, rows: &[ListRow]) {
+fn spawn_list(
+    side: &mut ChildSpawnerCommands,
+    player: usize,
+    rows: impl FnOnce(&mut ChildSpawnerCommands),
+) {
     side.spawn(Node {
         height: px(LIST_HEIGHT),
         flex_direction: FlexDirection::Column,
@@ -431,15 +450,50 @@ fn spawn_list(side: &mut ChildSpawnerCommands, font: &UiFont, player: usize, row
     })
     .with_children(|area| {
         let list = spawn_scroll_list(area, ReportList { player });
-        area.commands_mut().entity(list).with_children(|list| {
-            if rows.is_empty() {
-                list.spawn(font.text("NONE", TEXT_SIZE, colors::SECONDARY_TEXT));
-            }
-            for row in rows {
-                spawn_row(list, font, row);
-            }
-        });
+        area.commands_mut().entity(list).with_children(rows);
     });
+}
+
+fn spawn_rows(list: &mut ChildSpawnerCommands, font: &UiFont, rows: &[ListRow]) {
+    if rows.is_empty() {
+        list.spawn(font.text("NONE", TEXT_SIZE, colors::SECONDARY_TEXT));
+    }
+    for row in rows {
+        spawn_row(list, font, row);
+    }
+}
+
+/// A thing the station can make from now on, above what was found.
+fn spawn_blueprint_row(
+    rows: &mut ChildSpawnerCommands,
+    font: &UiFont,
+    thing: Thing,
+    livery: Color,
+) {
+    rows.spawn(row_node()).with_children(|cells| {
+        spawn_icon_and_name(
+            cells,
+            font,
+            Icon::Thing(thing),
+            accent_color(thing, livery),
+            Some(thing.rarity()),
+            &ui::thing_name(thing),
+        );
+        cells.spawn((
+            font.text("NEW BLUEPRINT", TEXT_SIZE, colors::EMPHASIS),
+            TextLayout::no_wrap(),
+        ));
+    });
+}
+
+fn row_node() -> Node {
+    Node {
+        column_gap: px(GAP / 2.0),
+        align_items: AlignItems::Center,
+        padding: UiRect::vertical(px(ROW_PADDING)),
+        flex_shrink: 0.0,
+        ..default()
+    }
 }
 
 fn spawn_row(rows: &mut ChildSpawnerCommands, font: &UiFont, row: &ListRow) {
@@ -453,40 +507,44 @@ fn spawn_row(rows: &mut ChildSpawnerCommands, font: &UiFont, row: &ListRow) {
             },
         )
     };
-    rows.spawn(Node {
-        column_gap: px(GAP / 2.0),
-        align_items: AlignItems::Center,
-        padding: UiRect::vertical(px(ROW_PADDING)),
-        flex_shrink: 0.0,
-        ..default()
-    })
-    .with_children(|cells| {
-        let mut icon = cells.spawn((
-            IconNode(row.icon),
-            ImageNode::default().with_color(row.color),
-            Node {
-                width: px(ICON_SIZE),
-                height: px(ICON_SIZE),
-                flex_shrink: 0.0,
-                ..default()
-            },
-        ));
-        if let Some(rarity) = row.rarity {
-            icon.insert(ui::thing_frame(rarity));
-        }
-        let name_color = row.rarity.map_or(colors::TEXT, colors::thing_name);
-        cells.spawn((
-            font.text(&*row.name, TEXT_SIZE, name_color),
-            Node {
-                flex_grow: 1.0,
-                ..default()
-            },
-        ));
+    rows.spawn(row_node()).with_children(|cells| {
+        spawn_icon_and_name(cells, font, row.icon, row.color, row.rarity, &row.name);
         cells.spawn(cell(row.count.to_string(), 33.0));
         let value = row.value.map_or(String::new(), signed_credits);
         // Leaves a GRENADE LAUNCHER its line in a split-screen report.
         cells.spawn(cell(value, 66.0));
     });
+}
+
+fn spawn_icon_and_name(
+    cells: &mut ChildSpawnerCommands,
+    font: &UiFont,
+    icon: Icon,
+    color: Color,
+    rarity: Option<Rarity>,
+    name: &str,
+) {
+    let mut icon = cells.spawn((
+        IconNode(icon),
+        ImageNode::default().with_color(color),
+        Node {
+            width: px(ICON_SIZE),
+            height: px(ICON_SIZE),
+            flex_shrink: 0.0,
+            ..default()
+        },
+    ));
+    if let Some(rarity) = rarity {
+        icon.insert(ui::thing_frame(rarity));
+    }
+    let name_color = rarity.map_or(colors::TEXT, colors::thing_name);
+    cells.spawn((
+        font.text(name, TEXT_SIZE, name_color),
+        Node {
+            flex_grow: 1.0,
+            ..default()
+        },
+    ));
 }
 
 /// The sum of a list's values, in line with them.

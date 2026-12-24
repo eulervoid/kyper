@@ -220,7 +220,7 @@ pub(super) fn description(
             "AN ORRERY FROM WHEN SHIPS STILL HAD CREWS. COLLECTORS PAY A LOT FOR IT."
         }
         Thing::Valuable(Valuable::DataCore(_)) => {
-            "A FREIGHTER'S MEMORY, STILL LOCKED. THE TRADER TAKES IT AS IT IS."
+            "A FREIGHTER'S MEMORY, STILL LOCKED. YOUR STATION DECODES IT INTO A BLUEPRINT YOU DON'T KNOW YET."
         }
         Thing::Material(MaterialKind::Scrap) => {
             "PLATING AND STRUTS OFF A DEAD HULL. FOUND IN DERELICTS, MOST OF ALL IN OLD WRECKS."
@@ -332,8 +332,16 @@ pub(super) fn usage(
             buttons.swap_weapon,
             " SWAPS IN THE NEXT SPARE."
         ],
-        Thing::Valuable(_) | Thing::Material(_) => {
+        Thing::Valuable(Valuable::Relic) => {
             prompt!["OF NO USE IN A MATCH. BRING IT OUT AND SELL IT."]
+        }
+        Thing::Valuable(Valuable::DataCore(_)) => {
+            prompt![
+                "OF NO USE IN A MATCH. BRING IT OUT, AND DECODE IT ON THE STATION TAB OR SELL IT."
+            ]
+        }
+        Thing::Material(_) => {
+            prompt!["OF NO USE IN A MATCH. BRING IT OUT: FABRICATORS AND WHAT THEY MAKE TAKE IT."]
         }
         Thing::DamagedPart(part) => prompt![format!(
             "{}% LEFT: IT DOES LESS AND BREAKS SOONER UNTIL IT IS REPAIRED. LOST WITH THE SHIP.",

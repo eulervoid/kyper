@@ -44,6 +44,7 @@ use lightyear::prelude::ConfirmedHistory;
 
 use crate::{
     GameState, LocalShip,
+    base_station::StationNews,
     camera::PlayerView,
     cargo_scan::ScanNews,
     confirmed::confirmed_state,
@@ -70,7 +71,12 @@ pub fn plugin(app: &mut App) {
         .register_node::<ThrusterNode>()
         .add_systems(
             Startup,
-            (spawn_pools, load_sound_files, load_discovery_sounds),
+            (
+                spawn_pools,
+                load_sound_files,
+                load_discovery_sounds,
+                load_station_sounds,
+            ),
         )
         .add_systems(
             Update,
@@ -105,7 +111,7 @@ pub fn plugin(app: &mut App) {
                     play_prospector_scans,
                 ),
                 play_track_chirps,
-                (play_scan_news, play_slowed_engines),
+                (play_scan_news, play_slowed_engines, play_station_news),
                 (
                     play_guard_flankers,
                     play_guard_probe_finds,
@@ -530,13 +536,13 @@ struct LoopPool;
 #[derive(PoolLabel, Debug, Clone, PartialEq, Eq, Hash)]
 struct OneShotPool;
 
-/// The discovery sounds, which aren't in the world: each is for one player's ears.
+/// The sounds that aren't in the world but for one player's ears: discoveries and the station's.
 #[derive(PoolLabel, Debug, Clone, PartialEq, Eq, Hash)]
-struct DiscoveryPool;
+struct PersonalPool;
 
 fn spawn_pools(mut commands: Commands) {
     commands.spawn((
-        SamplerPool(DiscoveryPool),
+        SamplerPool(PersonalPool),
         PoolSize(2..=4),
         sample_effects![VolumePanNode::default()],
     ));
@@ -659,11 +665,67 @@ fn play_discoveries(
         };
         commands.spawn((
             Name::new("Discovery sound"),
-            DiscoveryPool,
+            PersonalPool,
             SamplePlayer::new(sample.clone()),
             sample_effects![VolumePanNode {
                 volume: Volume::Linear(DISCOVERY_VOLUME),
                 pan,
+                ..default()
+            }],
+        ));
+    }
+}
+
+/// The sounds of the station at work, as long as the drawing takes to print
+/// (`base_station::station_tab`): made by `tools/sound/one_shots.py`.
+#[derive(Resource)]
+struct StationSounds {
+    made: Handle<AudioSample>,
+    fabricator_raised: Handle<AudioSample>,
+    /// Each ends in the discovery's sound of the class.
+    decoded_rare: Handle<AudioSample>,
+    decoded_exotic: Handle<AudioSample>,
+    decoded_legendary: Handle<AudioSample>,
+}
+
+fn load_station_sounds(assets: Res<AssetServer>, mut commands: Commands) {
+    let load = |name: &str| assets.load(format!("sounds/kyper/{name}_000.ogg"));
+    commands.insert_resource(StationSounds {
+        made: load("station_made"),
+        fabricator_raised: load("fabricator_raised"),
+        decoded_rare: load("decoded_rare"),
+        decoded_exotic: load("decoded_exotic"),
+        decoded_legendary: load("decoded_legendary"),
+    });
+}
+
+/// Plays what the shown player's station did. Silent without an audio output.
+fn play_station_news(
+    mut news: MessageReader<StationNews>,
+    sounds: Res<StationSounds>,
+    output: Option<Res<SampleRate>>,
+    mut commands: Commands,
+) {
+    for &news in news.read() {
+        if output.is_none() {
+            continue;
+        }
+        let sample = match news {
+            StationNews::Made(_) => &sounds.made,
+            StationNews::FabricatorRaised(..) => &sounds.fabricator_raised,
+            StationNews::Decoded(thing) => match thing.rarity() {
+                // There are no common data cores.
+                Rarity::Common | Rarity::Rare => &sounds.decoded_rare,
+                Rarity::Exotic => &sounds.decoded_exotic,
+                Rarity::Legendary => &sounds.decoded_legendary,
+            },
+        };
+        commands.spawn((
+            Name::new("Station sound"),
+            PersonalPool,
+            SamplePlayer::new(sample.clone()),
+            sample_effects![VolumePanNode {
+                volume: Volume::Linear(DISCOVERY_VOLUME),
                 ..default()
             }],
         ));

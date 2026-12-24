@@ -687,6 +687,14 @@ impl LoadoutDraft {
         gear
     }
 
+    /// What the hold takes, on the free ship: a loadout that can always fly.
+    pub(super) fn with_free_ship(&self) -> Loadout {
+        Loadout {
+            carried: self.carried.clone(),
+            ..Loadout::default()
+        }
+    }
+
     /// How many of `thing` are left in `stash` besides what the ship and its hold take.
     pub(super) fn spare_count(&self, stash: &Stash, thing: Thing) -> u32 {
         stash

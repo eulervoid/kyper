@@ -78,6 +78,15 @@ impl Moorings {
         if berth.is_multiple_of(2) { -1.0 } else { 1.0 }
     }
 
+    /// The flanks (`-1` left, `1` right) with nothing in their top berth, next to the tip, if
+    /// the berths in `taken` have a canister.
+    pub(crate) fn flanks_clear_at_the_top(taken: &[u8]) -> impl Iterator<Item = f32> + '_ {
+        [BERTHS - 2, BERTHS - 1]
+            .into_iter()
+            .filter(|berth| !taken.contains(berth))
+            .map(Self::berth_side)
+    }
+
     /// Whether canisters that are brought go into `berth`.
     pub fn takes_in(&self, berth: u8) -> bool {
         match self.intake {

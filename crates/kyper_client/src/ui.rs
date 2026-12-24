@@ -10,12 +10,13 @@
 //! that player's device, so only joined devices navigate. `bevy_input_focus` directional
 //! navigation moves the focus between [`MenuItem`]s; Enter/Space (the `bevy_ui_widgets`
 //! button) or the gamepad's confirm button activates it. Left/right change a [`Stepper`].
-//! On the base station the shoulder buttons (Q/E) [`SwitchTab`], North (P) [`SwitchPlayer`]
-//! and West (X) [`QuickMove`]s what is focused.
+//! On the base station the shoulder buttons (Q/E) [`SwitchTab`], X [`QuickMove`]s what is
+//! focused, and Y pressed shortly (P) [`SwitchPlayer`]. Held, Y (F) launches ([`LaunchPress`]).
 
 use std::borrow::Cow;
 
 use bevy::{
+    ecs::system::SystemParam,
     input_focus::{
         InputFocus, directional_navigation::DirectionalNavigationPlugin, tab_navigation::TabIndex,
     },
@@ -231,12 +232,6 @@ pub fn thing_frame(rarity: Rarity) -> Outline {
     Outline::new(px(1), px(0), colors::thing_frame(rarity))
 }
 
-/// A button above a screen's page, like its tabs. The screen leads the focus there by hand:
-/// automatic navigation would find it from anywhere, and a lost focus never goes there.
-#[derive(Component, Default)]
-#[require(Button, TabIndex(0))]
-pub struct HeaderItem;
-
 /// Where the focus goes when nothing is focused, e.g. when a screen opens.
 #[derive(Component)]
 pub struct DefaultFocus;
@@ -287,12 +282,20 @@ pub struct QuickMove {
     pub entity: Entity,
 }
 
-/// The gamepad buttons and keys that [`SwitchTab`], [`SwitchPlayer`] and [`QuickMove`].
+/// The gamepad buttons and keys that [`SwitchTab`], [`SwitchPlayer`], [`QuickMove`] and launch.
 pub const PREVIOUS_TAB_BUTTON: GamepadButton = GamepadButton::LeftTrigger;
+pub const PREVIOUS_TAB_KEY: KeyCode = KeyCode::KeyQ;
 pub const NEXT_TAB_BUTTON: GamepadButton = GamepadButton::RightTrigger;
-pub const SWITCH_PLAYER_BUTTON: GamepadButton = GamepadButton::North;
-pub const QUICK_MOVE_BUTTON: GamepadButton = GamepadButton::West;
+pub const NEXT_TAB_KEY: KeyCode = KeyCode::KeyE;
+/// Shares the button that launches: that one is held.
+pub const SWITCH_PLAYER_BUTTON: PadButton = PadButton::Launch;
+pub const SWITCH_PLAYER_KEY: KeyCode = KeyCode::KeyP;
 pub const QUICK_MOVE_KEY: KeyCode = KeyCode::KeyX;
+pub const LAUNCH_KEY: KeyCode = KeyCode::KeyF;
+
+/// Let go within this time, the button that also launches switches the player. Held longer, it
+/// was meant to launch, also if it is let go before it does.
+const SHORT_PRESS_SECS: f32 = 0.3;
 
 /// Left/right arrow next to a stepper's value, for the mouse: steps its parent row `0`.
 #[derive(Component)]
@@ -411,6 +414,44 @@ struct NextPlayer;
 #[action_output(bool)]
 struct MoveQuickly;
 
+/// Goes on for as long as the button is held.
+#[derive(InputAction)]
+#[action_output(bool)]
+struct HoldLaunch;
+
+/// The button that launches, on the local players' devices.
+#[derive(SystemParam)]
+pub struct LaunchPress<'w, 's> {
+    controllers: Query<'w, 's, (&'static Actions<MenuController>, &'static InputDevice)>,
+    presses: Query<'w, 's, &'static TriggerState, With<Action<HoldLaunch>>>,
+    typing: Typing<'w, 's>,
+}
+
+impl LaunchPress<'_, '_> {
+    pub fn is_held(&self) -> bool {
+        self.controllers
+            .iter()
+            .any(|(actions, &device)| !self.typing.on(device) && fired(actions, &self.presses))
+    }
+}
+
+/// Whether the keyboard writes into a text field, so its letters are no shortcuts.
+#[derive(SystemParam)]
+pub struct Typing<'w, 's> {
+    focus: Res<'w, InputFocus>,
+    text_inputs: Query<'w, 's, (), With<TextInput>>,
+}
+
+impl Typing<'_, '_> {
+    pub fn on(&self, device: InputDevice) -> bool {
+        let in_text = || {
+            let focused = self.focus.get();
+            focused.is_some_and(|focused| self.text_inputs.contains(focused))
+        };
+        device == InputDevice::KeyboardMouse && in_text()
+    }
+}
+
 /// One menu controller per local player, on their device. Despawned during the match,
 /// where the ship controllers take over.
 fn spawn_menu_controllers(
@@ -428,7 +469,7 @@ fn spawn_menu_controllers(
     }
 }
 
-/// A gamepad's layout changed: its confirm button may be another one. Like when they spawn, the
+/// A gamepad's layout changed: its buttons may do something else. Like when they spawn, the
 /// actions ignore what is held until released.
 fn follow_button_layout(
     mut commands: Commands,
@@ -461,6 +502,9 @@ pub fn spawn_menu_controller<'a>(
 
 fn menu_actions(layout: ButtonLayout) -> impl Scene {
     let confirm = layout.position(PadButton::Confirm);
+    let switch_player = layout.position(SWITCH_PLAYER_BUTTON);
+    let quick_move = layout.position(PadButton::QuickMove);
+    let launch = layout.position(PadButton::Launch);
     bsn! {
         Actions<MenuController> [
             Action::<Navigate>::new()
@@ -486,22 +530,31 @@ fn menu_actions(layout: ButtonLayout) -> impl Scene {
             Action::<PreviousTab>::new()
             ActionSettings { require_reset: true }
             ~Press::default()
-            Bindings [ Binding(PREVIOUS_TAB_BUTTON) -- Binding(KeyCode::KeyQ) ]
+            Bindings [ Binding(PREVIOUS_TAB_BUTTON) -- Binding(PREVIOUS_TAB_KEY) ]
             --
             Action::<NextTab>::new()
             ActionSettings { require_reset: true }
             ~Press::default()
-            Bindings [ Binding(NEXT_TAB_BUTTON) -- Binding(KeyCode::KeyE) ]
+            Bindings [ Binding(NEXT_TAB_BUTTON) -- Binding(NEXT_TAB_KEY) ]
             --
             Action::<NextPlayer>::new()
             ActionSettings { require_reset: true }
-            ~Press::default()
-            Bindings [ Binding(SWITCH_PLAYER_BUTTON) -- Binding(KeyCode::KeyP) ]
+            Bindings [
+                Binding({switch_player})
+                ~Tap::new(SHORT_PRESS_SECS).with_time_kind(TimeKind::Real)
+                --
+                Binding(SWITCH_PLAYER_KEY)
+                ~Press::default()
+            ]
             --
             Action::<MoveQuickly>::new()
             ActionSettings { require_reset: true }
             ~Press::default()
-            Bindings [ Binding(QUICK_MOVE_BUTTON) -- Binding(KeyCode::KeyX) ]
+            Bindings [ Binding({quick_move}) -- Binding(QUICK_MOVE_KEY) ]
+            --
+            Action::<HoldLaunch>::new()
+            ActionSettings { require_reset: true }
+            Bindings [ Binding({launch}) -- Binding(LAUNCH_KEY) ]
         ]
     }
 }
@@ -593,7 +646,7 @@ fn navigate_menus(
     }
 }
 
-/// Whether one of `actions` is the press action that `presses` finds, and it fired.
+/// Whether one of `actions` is the action that `presses` finds, and it fired.
 fn fired<A: InputAction>(
     actions: &Actions<MenuController>,
     presses: &Query<&TriggerState, With<Action<A>>>,
@@ -637,7 +690,7 @@ pub fn step_on_activate(activate: On<Activate>, mut commands: Commands) {
 /// whenever the focus is lost, once a local player can navigate.
 pub(crate) fn focus_default_item(
     mut focus: ResMut<InputFocus>,
-    items: Query<(), Or<(With<MenuItem>, With<HeaderItem>, With<TextInput>)>>,
+    items: Query<(), Or<(With<MenuItem>, With<TextInput>)>>,
     enabled: Query<(Entity, Has<DefaultFocus>), (With<MenuItem>, Without<InteractionDisabled>)>,
     controllers: Query<(), With<MenuController>>,
 ) {

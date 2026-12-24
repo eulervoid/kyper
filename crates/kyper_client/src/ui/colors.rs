@@ -62,6 +62,9 @@ pub const CORNER_MARK: Color = faded(TEXT, 0.5);
 /// The filled part of the menus' bars, and the scale it stands on.
 pub const BAR: Color = FOCUS;
 pub const BAR_SCALE: Color = faded(TEXT, 0.18);
+/// How full a button is that is held to press it, and the same while it has the focus.
+pub const HOLD_FILL: Color = faded(FOCUS, 0.35);
+pub const HOLD_FILL_ON_HIGHLIGHT: Color = TEXT;
 /// The sheet the ship is drawn on: a line every metre, and its centre line.
 pub const DRAWING_GRID: Color = faded(TEXT, 0.08);
 pub const DRAWING_CENTRE_LINE: Color = faded(TEXT, 0.33);

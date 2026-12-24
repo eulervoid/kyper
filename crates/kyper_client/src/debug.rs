@@ -27,7 +27,7 @@
 //! stays at the base station instead, on that tab. `KYPER_PRESS=e,down,enter` presses those keys
 //! there one after the other, or on the results or the in-match menu, to check in a screenshot
 //! run where the focus goes (`up`, `down`, `left`, `right`, `enter`, `escape` or a letter; `wait`
-//! waits a second). `KYPER_PROFILE_DIR=<dir>` keeps the profiles
+//! waits a second; `launch` holds the button that launches, for the rest of the run). `KYPER_PROFILE_DIR=<dir>` keeps the profiles
 //! and the identity key there instead of the user's data directory. `KYPER_STATION_TURN=<degrees>`
 //! holds the station beside the panel still, turned that far.
 //!
@@ -834,20 +834,28 @@ fn press_menu_keys(
         "escape" => (KeyCode::Escape, Key::Escape, MENU_BUTTON.into()),
         "q" => (KeyCode::KeyQ, letter("q"), ui::PREVIOUS_TAB_BUTTON.into()),
         "e" => (KeyCode::KeyE, letter("e"), ui::NEXT_TAB_BUTTON.into()),
-        "p" => (KeyCode::KeyP, letter("p"), ui::SWITCH_PLAYER_BUTTON.into()),
-        "x" => (KeyCode::KeyX, letter("x"), ui::QUICK_MOVE_BUTTON.into()),
+        "p" => (ui::SWITCH_PLAYER_KEY, letter("p"), ui::SWITCH_PLAYER_BUTTON),
+        "x" => (ui::QUICK_MOVE_KEY, letter("x"), PadButton::QuickMove),
+        "launch" => (ui::LAUNCH_KEY, letter("f"), PadButton::Launch),
         other => {
             warn!("KYPER_PRESS: no key {other:?}");
             return;
         }
     };
+    let stays_held = name == "launch";
     if let InputDevice::Gamepad(gamepad) = roster.first_device() {
         let button = layouts.of_gamepad(gamepad).position(button);
         set_button(gamepad, button, 1.0);
-        *held_button = Some((gamepad, button));
+        if !stays_held {
+            *held_button = Some((gamepad, button));
+        }
         return;
     }
-    for state in [ButtonState::Pressed, ButtonState::Released] {
+    let states: &[ButtonState] = match stays_held {
+        true => &[ButtonState::Pressed],
+        false => &[ButtonState::Pressed, ButtonState::Released],
+    };
+    for &state in states {
         keyboard.write(KeyboardInput {
             key_code,
             logical_key: logical_key.clone(),

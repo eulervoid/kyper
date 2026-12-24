@@ -6,6 +6,7 @@
 //! headlines keep to those.
 
 use bevy::{
+    ecs::system::SystemParam,
     prelude::*,
     text::{FontSmoothing, FontVariationTag, FontVariations},
     ui::UiSystems,
@@ -107,6 +108,24 @@ impl FromWorld for HeadlineFontHandles {
             flux: assets.load("fonts/FluxVF.ttf"),
             m42: assets.load("fonts/m42.TTF"),
         }
+    }
+}
+
+/// The file of the chosen [`HeadlineFont`].
+#[derive(SystemParam)]
+pub struct ChosenHeadlineFont<'w> {
+    font: Res<'w, HeadlineFont>,
+    handles: Res<'w, HeadlineFontHandles>,
+    asset_server: Res<'w, AssetServer>,
+}
+
+impl ChosenHeadlineFont<'_> {
+    pub fn is_loading(&self) -> bool {
+        let handle = match *self.font {
+            HeadlineFont::Flux => &self.handles.flux,
+            HeadlineFont::M42 => &self.handles.m42,
+        };
+        self.asset_server.load_state(handle).is_loading()
     }
 }
 

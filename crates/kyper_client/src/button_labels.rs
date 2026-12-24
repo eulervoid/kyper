@@ -1,8 +1,8 @@
 //! How a controller's buttons are laid out: which one confirms, which one cancels, and what
 //! prompts call them. Most controls are bound by position (West calls the evac), but
 //! controllers print different letters there, so prompts draw a button as it looks on the
-//! player's own controller ([`ButtonCap`]). Confirm and cancel ([`PadButton`]) follow the letters instead: A
-//! confirms and B cancels, on whichever side they are.
+//! player's own controller ([`ButtonCap`]). What the menus use ([`PadButton`]) follows the letters
+//! instead: A confirms, B cancels, X moves quickly and Y launches, on whichever side they are.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -54,6 +54,12 @@ impl ButtonLayout {
             (PadButton::Confirm, ButtonLayout::Nintendo)
             | (PadButton::Cancel, ButtonLayout::Xbox | ButtonLayout::PlayStation) => {
                 GamepadButton::East
+            }
+            (PadButton::QuickMove, ButtonLayout::Xbox | ButtonLayout::PlayStation)
+            | (PadButton::Launch, ButtonLayout::Nintendo) => GamepadButton::West,
+            (PadButton::QuickMove, ButtonLayout::Nintendo)
+            | (PadButton::Launch, ButtonLayout::Xbox | ButtonLayout::PlayStation) => {
+                GamepadButton::North
             }
         }
     }
@@ -129,6 +135,10 @@ pub enum PadButton {
     Confirm,
     /// The one that cancels: B, or the circle.
     Cancel,
+    /// The one that moves things quickly in the menus: X, or the square.
+    QuickMove,
+    /// The one that launches when held at the base station: Y, or the triangle.
+    Launch,
 }
 
 impl From<GamepadButton> for PadButton {
@@ -434,35 +444,28 @@ mod tests {
     }
 
     #[test]
-    fn the_letters_say_what_confirms_and_cancels() {
-        use ButtonLayout::{Nintendo, PlayStation, Xbox};
-        for (layout, confirm, cancel) in [
+    fn the_letters_say_what_the_menus_buttons_do() {
+        use GamepadButton::{East, North, South, West};
+        let buttons = [
+            PadButton::Confirm,
+            PadButton::Cancel,
+            PadButton::QuickMove,
+            PadButton::Launch,
+        ];
+        let letters = ["A", "B", "X", "Y"];
+        let shapes = ["CROSS", "CIRCLE", "SQUARE", "TRIANGLE"];
+        for (layout, positions, labels) in [
+            (ButtonLayout::Xbox, [South, East, West, North], letters),
+            (ButtonLayout::Nintendo, [East, South, North, West], letters),
             (
-                Xbox,
-                (GamepadButton::South, "A"),
-                (GamepadButton::East, "B"),
-            ),
-            (
-                Nintendo,
-                (GamepadButton::East, "A"),
-                (GamepadButton::South, "B"),
-            ),
-            (
-                PlayStation,
-                (GamepadButton::South, "CROSS"),
-                (GamepadButton::East, "CIRCLE"),
+                ButtonLayout::PlayStation,
+                [South, East, West, North],
+                shapes,
             ),
         ] {
-            for (button, (position, label)) in
-                [(PadButton::Confirm, confirm), (PadButton::Cancel, cancel)]
-            {
-                assert_eq!(layout.position(button), position, "{layout:?} {button:?}");
-                assert_eq!(
-                    layout.cap(position).to_string(),
-                    label,
-                    "{layout:?} {button:?}"
-                );
-            }
+            assert_eq!(buttons.map(|button| layout.position(button)), positions);
+            let caps = positions.map(|position| layout.cap(position).to_string());
+            assert_eq!(caps, labels, "{layout:?}");
         }
     }
 

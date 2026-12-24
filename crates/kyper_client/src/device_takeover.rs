@@ -55,7 +55,7 @@ pub(crate) struct DeviceTakeover;
 
 /// The keys of the menus. They and the ship's keys take over: those the game has a use for, so
 /// no volume key or shortcut does.
-const MENU_KEYS: [KeyCode; 13] = [
+const MENU_KEYS: [KeyCode; 14] = [
     KeyCode::KeyW,
     KeyCode::KeyA,
     KeyCode::KeyS,
@@ -64,6 +64,7 @@ const MENU_KEYS: [KeyCode; 13] = [
     KeyCode::KeyE,
     KeyCode::KeyX,
     KeyCode::KeyP,
+    KeyCode::KeyF,
     KeyCode::ArrowUp,
     KeyCode::ArrowDown,
     KeyCode::ArrowLeft,

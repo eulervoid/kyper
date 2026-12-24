@@ -1,10 +1,12 @@
 //! All colours of the menus and the HUD, named by what they are for. Change one here and
 //! everything that belongs to it follows.
 //!
-//! The colours of things in the world (items, crystals, weapons, ships) are not here: the UI
-//! shows them as they are drawn on the field (`crate::render`, `crate::icons::accent_color`).
+//! The colours of things in the world (items, weapons, ships) are not here: the UI shows them
+//! as they are drawn on the field (`crate::render`, `crate::icons::accent_color`). Crystals
+//! are the exception: they glow in the colours of the classes of rarity.
 
 use bevy::prelude::*;
+use kyper_sim::prelude::Rarity;
 
 // The colours.
 
@@ -31,6 +33,13 @@ pub const REFUSAL: Color = rgb(0xff9940);
 pub const SHIELD: Color = rgb(0x73ccff);
 /// A damaged part on a ship's plan; the worse, the stronger.
 pub const DAMAGED_PART: Color = rgb(0xffb833);
+/// The classes of rarity ([`rarity`]). Crystals glow in the first three.
+pub const COMMON: Color = rgb(0x66ffcc);
+pub const RARE: Color = rgb(0xffb847);
+pub const EXOTIC: Color = rgb(0xd966ff);
+/// Electric lemon: a blue would look like [`EXOTIC`] to many colour-blind players, a pink too
+/// much like it and like [`LOSS`] to everyone.
+pub const LEGENDARY: Color = rgb(0xeaff4d);
 /// Laid over the game behind the in-match menu.
 pub const GAME_DIMMER: Color = faded(rgb(0x000000), 0.5);
 
@@ -79,6 +88,33 @@ pub const SHIELD_ICON: Color = faded(SHIELD, 0.8);
 /// The names of the grid's cells, as faint as its lines.
 pub const CELL_LABEL: Color = faded(SECONDARY_TEXT, 0.22);
 
+/// The colour of a class.
+pub fn rarity(rarity: Rarity) -> Color {
+    match rarity {
+        Rarity::Common => COMMON,
+        Rarity::Rare => RARE,
+        Rarity::Exotic => EXOTIC,
+        Rarity::Legendary => LEGENDARY,
+    }
+}
+
+/// The name of a thing of this class. Common ones stay as quiet as other text.
+pub fn thing_name(class: Rarity) -> Color {
+    match class {
+        Rarity::Common => TEXT,
+        Rarity::Rare | Rarity::Exotic | Rarity::Legendary => rarity(class),
+    }
+}
+
+/// The frame round the icon of a thing of this class: fainter than its name, as rows of them
+/// stand close together. Common ones have none.
+pub fn thing_frame(class: Rarity) -> Color {
+    match class {
+        Rarity::Common => Color::NONE,
+        Rarity::Rare | Rarity::Exotic | Rarity::Legendary => rarity(class).with_alpha(0.5),
+    }
+}
+
 /// `0xrrggbb`, as colour pickers write it.
 const fn rgb(hex: u32) -> Color {
     let [_, red, green, blue] = hex.to_be_bytes();
@@ -95,4 +131,31 @@ const fn faded(color: Color, opacity: f32) -> Color {
         panic!("the colours here are sRGB");
     };
     Color::srgba(srgba.red, srgba.green, srgba.blue, opacity)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::evac_color;
+
+    #[test]
+    fn legendary_passes_for_no_other_signal() {
+        let others = [
+            ("text", TEXT),
+            ("common", COMMON),
+            ("rare", RARE),
+            ("exotic", EXOTIC),
+            ("loss", LOSS),
+            ("success", SUCCESS),
+            ("refusal", REFUSAL),
+            ("damaged part", DAMAGED_PART),
+            ("own evac", evac_color(true)),
+            ("other's evac", evac_color(false)),
+        ];
+        for (name, other) in others {
+            let [legendary, other] = [LEGENDARY, other].map(|color| Oklaba::from(color).to_vec3());
+            let difference = legendary.distance(other);
+            assert!(difference > 0.15, "{name}: {difference}");
+        }
+    }
 }

@@ -42,7 +42,7 @@ pub fn name(color: ShipColor) -> &'static str {
 mod tests {
     use super::*;
     use crate::guards::GUARD_ACCENT;
-    use crate::render::{CRYSTAL_COLOR, EXOTIC_CRYSTAL_COLOR, RARE_CRYSTAL_COLOR};
+    use crate::ui::colors;
 
     /// How different two colours look (the distance in Oklab).
     fn difference(a: Color, b: Color) -> f32 {
@@ -64,10 +64,10 @@ mod tests {
     fn no_color_passes_for_the_guards_or_a_crystal() {
         let taken = [
             (GUARD_ACCENT, 0.11),
-            (CRYSTAL_COLOR, 0.11),
-            (EXOTIC_CRYSTAL_COLOR, 0.11),
+            (colors::COMMON, 0.11),
+            (colors::EXOTIC, 0.11),
             // Yellow, orange and sand lie round it.
-            (RARE_CRYSTAL_COLOR, 0.07),
+            (colors::RARE, 0.07),
         ];
         for color in ShipColor::ALL {
             for (taken, least) in taken {

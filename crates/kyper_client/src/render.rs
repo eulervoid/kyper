@@ -27,18 +27,12 @@ use kyper_sim::{
 };
 
 /// Crystal teal: crystals in general, the common kind, holds, mining rigs.
-pub const CRYSTAL_COLOR: Color = Color::srgb(0.4, 1.0, 0.8);
-pub const RARE_CRYSTAL_COLOR: Color = Color::srgb(1.0, 0.72, 0.28);
-pub const EXOTIC_CRYSTAL_COLOR: Color = Color::srgb(0.85, 0.4, 1.0);
+pub const CRYSTAL_COLOR: Color = crate::ui::colors::COMMON;
 pub const MINING_RIG_COLOR: Color = CRYSTAL_COLOR;
 
-/// The colour a kind of crystal glows in: in rocks, pickups and canisters.
+/// The colour a kind of crystal glows in, in rocks, pickups and canisters: its class's.
 pub fn crystal_color(kind: CrystalKind) -> Color {
-    match kind {
-        CrystalKind::Common => CRYSTAL_COLOR,
-        CrystalKind::Rare => RARE_CRYSTAL_COLOR,
-        CrystalKind::Exotic => EXOTIC_CRYSTAL_COLOR,
-    }
+    crate::ui::colors::rarity(Thing::Crystal(kind).rarity())
 }
 pub const SHIELD_CHARGE_COLOR: Color = Color::srgb(0.45, 0.8, 1.0);
 pub const REPAIR_KIT_COLOR: Color = Color::srgb(1.0, 0.6, 0.25);

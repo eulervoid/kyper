@@ -330,8 +330,7 @@ pub(crate) fn plugin(app: &mut App) {
                     .run_if(is_authoritative),
                 spill_destroyed_synthesizers
                     .in_set(SimSet::Destruction)
-                    .after(crate::asteroid::split_asteroids)
-                    .after(crate::machine::warn_owners)
+                    .after(crate::rig::spill_destroyed_rigs)
                     .before(crate::canister::burst_destroyed_canisters)
                     .run_if(is_authoritative),
             ),
@@ -649,7 +648,7 @@ fn start_units(
         } else if waiting_units == 0 {
             IdleCore::LacksIngredients
         } else {
-            let taken = berths_taken(entity, &canisters);
+            let taken = berths_taken(entity, canisters);
             if config
                 .moorings
                 .output_berths()

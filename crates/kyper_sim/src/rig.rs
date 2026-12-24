@@ -468,7 +468,7 @@ fn pushed_out_canister(
 }
 
 /// A rig shot apart spills what it drilled.
-fn spill_destroyed_rigs(
+pub(crate) fn spill_destroyed_rigs(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
     pickup_config: Res<PickupConfig>,

@@ -877,6 +877,7 @@ mod tests {
             .init_resource::<InventoryConfig>()
             .init_resource::<HoldConfig>()
             .init_resource::<CanisterConfig>()
+            .init_resource::<SynthesizerConfig>()
             .init_resource::<DrillConfig>()
             .init_resource::<RevealAll>()
             .init_resource::<avian2d::collider_tree::ColliderTrees>()

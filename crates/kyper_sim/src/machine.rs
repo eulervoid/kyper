@@ -464,7 +464,7 @@ pub(crate) fn release_machines(
 }
 
 /// Machines that float brake until they are still. Predicted.
-fn hold_station(config: Res<MachineConfig>, mut machines: Query<(&Machine, Forces)>) {
+pub(crate) fn hold_station(config: Res<MachineConfig>, mut machines: Query<(&Machine, Forces)>) {
     for (machine, mut forces) in &mut machines {
         match machine.state {
             MachineState::Floating => {}

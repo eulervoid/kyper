@@ -419,7 +419,7 @@ impl Homes<'_, '_> {
             }),
             TugKind::Collector { .. } => {
                 let machine = self.machines.get(tug.home)?;
-                let berth = self.machines.free_berth(tug.home, load, &self.canisters)?;
+                let berth = self.machines.free_berth(tug.home, load, self.canisters)?;
                 let load = machine.pose.inverse() * load;
                 let at = machine.pose * machine.moorings.delivery_point(berth, load);
                 Some(Goal {

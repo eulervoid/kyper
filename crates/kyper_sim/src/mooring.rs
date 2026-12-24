@@ -340,7 +340,7 @@ pub(crate) fn plugin(app: &mut App) {
             )
                 .chain()
                 .in_set(SimSet::Gameplay)
-                .after(crate::machine::release_machines)
+                .after(crate::machine::hold_station)
                 .after(crate::rig::push_out_canisters)
                 .before(crate::canister_mount::mount_reeled_canisters)
                 .before(crate::arena::soft_boundary),

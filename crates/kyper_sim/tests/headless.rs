@@ -11758,6 +11758,8 @@ fn destroyed_machines_leave_a_drone_core() {
         };
         app.update();
         let from = pos(&app, target);
+        let velocity = app.world().get::<avian2d::prelude::LinearVelocity>(target);
+        let speed = velocity.map_or(0.0, |velocity| velocity.length());
         hit(&mut app, target, 1000.0);
         app.update();
         let cores = |app: &mut App| {
@@ -11776,8 +11778,13 @@ fn destroyed_machines_leave_a_drone_core() {
         }
         run_ticks(&mut app, 128);
         assert_eq!(cores(&mut app), left, "{machine}");
+        // It drifts on as the machine did, but no blast throws it.
         let strayed = pos(&app, left[0]).distance(from);
-        assert!(strayed < 5.0, "the {machine}'s core is {strayed} m off");
+        let drift = 2.0 * speed;
+        assert!(
+            strayed < 5.0 + drift,
+            "the {machine}'s core is {strayed} m off"
+        );
     }
 }
 

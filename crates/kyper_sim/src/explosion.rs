@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::health::{Damage, Health, HitArea};
 use crate::light::{Exposure, Observable, blocked_by_cross_section};
 use crate::match_loop::MatchState;
+use crate::pickup::Pickup;
 use crate::ship::{ShipControls, ShipInactive};
 use crate::slice::CrossSection;
 use crate::{SimSet, SimTick, is_authoritative};
@@ -124,10 +125,13 @@ pub fn spawn_explosion(
 #[derive(Component, Debug, Clone, Copy)]
 pub(crate) struct SetOffBy(Entity);
 
+/// What a thing that goes off leaves behind this tick (a seeker's drone core) isn't thrown by its
+/// own blast: that would fling it across the arena.
 pub(crate) fn apply_blasts(
     explosions: Query<(Entity, &Explosion, &Position, Option<&SetOffBy>), Added<Explosion>>,
     spatial: SpatialQuery,
     sections: Query<(), With<CrossSection>>,
+    just_left: Query<(), Added<Pickup>>,
     mut bodies: Query<(
         &Collider,
         &Position,
@@ -148,6 +152,9 @@ pub(crate) fn apply_blasts(
         let caught =
             spatial.shape_intersections(&reach, centre, 0.0, &SpatialQueryFilter::default());
         for target in caught {
+            if just_left.contains(target) {
+                continue;
+            }
             let Ok((collider, position, rotation, body, has_health, mut forces)) =
                 bodies.get_mut(target)
             else {

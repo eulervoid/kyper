@@ -5,6 +5,7 @@
 use bevy::prelude::*;
 
 use super::jobs::work_begun;
+use super::operation::is_loaded;
 use super::{GoalWorld, Situation, nearest};
 use crate::TICK_HZ;
 use crate::ai::AiGoal;
@@ -178,7 +179,9 @@ pub(super) fn leave(
                 matches!(situation.goal, AiGoal::CallTransport { .. })
                     || spare_secs <= 0.0
                     || (is_crippled(situation, world) && !hatch_open)
-                    || (situation.fill >= situation.evacuate_fill && !hatch_open)
+                    // Its machines are packed up.
+                    || matches!(situation.goal, AiGoal::PackMachine { .. })
+                    || (is_loaded(situation) && !hatch_open)
             }
             WayOut::None => false,
         };
@@ -233,6 +236,9 @@ pub(super) fn stash(situation: &Situation, world: &GoalWorld, way_out: WayOut) -
                     .iter()
                     .filter(|(entity, canister, position)| {
                         canister.has_room(canister_config)
+                            && situation
+                                .judgement
+                                .may_take(situation.name, &canister.custody)
                             && !situation.gave_up_on(*entity)
                             && !situation.is_covered(world, position.0)
                     })

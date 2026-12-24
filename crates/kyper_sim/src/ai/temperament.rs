@@ -1,5 +1,5 @@
 //! What sets one AI pilot apart from the next (PLAN §8): a temperament, which shifts the
-//! weights all pilots decide by. It adds no behaviour of its own.
+//! weights all pilots decide by, and says how it treats rivals ([`Stance`]).
 
 use bevy::prelude::*;
 use rand::seq::SliceRandom;
@@ -12,8 +12,9 @@ pub enum Temperament {
     /// Leans no way: for a pilot put into the arena by hand. A match deals the others.
     #[default]
     Balanced,
-    /// Mines, and leaves early with what it has.
-    Prospector,
+    /// Runs a mining operation (rigs, a canister depot or a sentry) and leaves peaceful ships
+    /// alone.
+    Miner,
     /// Goes for wrecks and spills, and out of the way of fights.
     Scavenger,
     /// Looks for fights and raids transports.
@@ -22,15 +23,27 @@ pub enum Temperament {
     Ghost,
 }
 
-/// How a temperament shifts the weights of [`AiConfig`]: each field multiplies what it names,
-/// so 1 changes nothing.
+/// How a pilot treats a rival that has done nothing to it. The Guards are everyone's enemies.
+#[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stance {
+    /// As prey, or as a danger.
+    Hostile,
+    /// As a neighbour: only ships it saw harming it or what is its own are enemies.
+    Peaceful,
+}
+
+/// How a temperament shifts the weights of [`AiConfig`]: each number multiplies what it
+/// names, so 1 changes nothing.
 #[derive(Reflect, Debug, Clone, Copy, PartialEq)]
 pub struct Leanings {
-    /// What the jobs at a rock with crystals pay: mining, setting a rig and tending it.
+    pub stance: Stance,
+    /// What the jobs at a rock with crystals pay (mining, setting a rig and tending it), and,
+    /// above 1, how far off it goes for them.
     pub mining: f32,
     /// What wrecks and loose pickups pay, and, above 1, how far off it goes for them.
     pub salvaging: f32,
-    /// What raids pay, and, above 1, how far off it goes for them.
+    /// What raids on rivals' transports and mining operations pay, and, above 1, how far off
+    /// it goes for them.
     pub raiding: f32,
     /// The risk it sees in a job near an enemy.
     pub job_risk: f32,
@@ -50,6 +63,7 @@ pub struct Leanings {
 
 impl Leanings {
     pub const NONE: Self = Self {
+        stance: Stance::Hostile,
         mining: 1.0,
         salvaging: 1.0,
         raiding: 1.0,
@@ -72,7 +86,7 @@ impl AiConfig {
     pub fn leanings(&self, temperament: Temperament) -> &Leanings {
         match temperament {
             Temperament::Balanced => &Leanings::NONE,
-            Temperament::Prospector => &self.prospector,
+            Temperament::Miner => &self.miner,
             Temperament::Scavenger => &self.scavenger,
             Temperament::Hunter => &self.hunter,
             Temperament::Ghost => &self.ghost,
@@ -112,7 +126,7 @@ mod tests {
             assert_eq!(
                 first_four,
                 [
-                    Temperament::Prospector,
+                    Temperament::Miner,
                     Temperament::Scavenger,
                     Temperament::Hunter,
                     Temperament::Ghost

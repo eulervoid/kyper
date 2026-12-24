@@ -742,6 +742,8 @@ fn ai_pilots_fly_on_in_a_permadeath_match_while_there_is_time() {
             .expect("destroyed")
             .respawn_tick()
     };
+    // A miner brings machines for another operation.
+    temper(&mut app, pilot, Temperament::Miner);
     destroy_ship(&mut app, player);
     destroy_ship(&mut app, pilot);
     assert_eq!(respawn_tick(&app, player), None);
@@ -752,6 +754,8 @@ fn ai_pilots_fly_on_in_a_permadeath_match_while_there_is_time() {
     assert!(app.world().get::<ShipInactive>(pilot).is_none());
     assert!(app.world().get::<ShipInactive>(player).is_some());
     assert!(pos(&app, pilot).distance(pos(&app, other)) > 40.0);
+    app.update();
+    assert_eq!(item_count(&app, pilot, ItemKind::MiningRig), 2);
 
     // Too late for another one.
     let end_tick = app.world().resource::<RunningMatch>().end_tick();
@@ -8567,6 +8571,8 @@ fn ai_drills_the_rock_that_yields_more() {
         set_deposit_feeding(&mut app, second, DepositKind::Common, 0.7);
         set_rigs_round(&mut app, first, rigs_on_first);
         let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+        // One that leaves the rigs alone.
+        temper(&mut app, ai, Temperament::Miner);
         run_until(&mut app, 32, |_| false);
         let expected = if rigs_on_first == 0 { first } else { second };
         assert_eq!(ai_goal(&app, ai), AiGoal::Mine { asteroid: expected });
@@ -9477,10 +9483,10 @@ fn temper(app: &mut App, ai: Entity, temperament: Temperament) {
     app.world_mut().get_mut::<AiPilot>(ai).unwrap().temperament = temperament;
 }
 
-/// Between a rival's loaded transport and a rock with crystals, a hunter raids and a prospector mines.
+/// Between a rival's loaded transport and a rock with crystals, a hunter raids and a miner mines.
 #[test]
-fn ai_hunter_raids_where_a_prospector_mines() {
-    for temperament in [Temperament::Hunter, Temperament::Prospector] {
+fn ai_hunter_raids_where_a_miner_mines() {
+    for temperament in [Temperament::Hunter, Temperament::Miner] {
         let mut app = empty_app();
         let rival = spawn_test_ship(&mut app, Vec2::new(150.0, -150.0));
         let state = TransportState::Loading {
@@ -9556,9 +9562,12 @@ fn goal_name(goal: AiGoal) -> &'static str {
         AiGoal::CallTransport { .. } => "call transport",
         AiGoal::Evacuate { .. } => "evacuate",
         AiGoal::Stash { .. } => "stash",
-        AiGoal::SetRig { .. } => "set rig",
+        AiGoal::SetMachine { .. } => "set machine",
         AiGoal::TendRig { .. } => "tend rig",
-        AiGoal::PackRig { .. } => "pack rig",
+        AiGoal::PackMachine { .. } => "pack machine",
+        AiGoal::StealMachine { .. } => "steal machine",
+        AiGoal::TakeCanister { .. } => "take canister",
+        AiGoal::Guard { .. } => "guard",
         AiGoal::Raid { .. } => "raid",
         AiGoal::Bank { .. } => "bank",
         AiGoal::Collect { .. } => "collect",
@@ -9689,6 +9698,17 @@ fn ai_scorecard() {
     per_rig("  fetched by its pilot", |rig| rig.fetched);
     per_rig("  fetched by others", |rig| rig.fetched_by_others);
     per_rig("credits fetched per rig", |rig| rig.credits_fetched);
+    row(
+        "mining operations",
+        count(|s| s.operations.seen_by.len() as u32),
+        "",
+    );
+    row(
+        "  pilots who saw another's",
+        share(|s| s.operations.pilots_who_saw_one()),
+        "%",
+    );
+    row("  machines stolen", count(|s| s.operations.stolen), "");
     row("match length (s)", count(|s| s.ticks / 64), "");
     row("in play at 1/4", count(|s| s.in_play[0]), "");
     row("in play at 1/2", count(|s| s.in_play[1]), "");
@@ -9893,6 +9913,7 @@ struct MatchScore {
     kills: u32,
     /// The mining rigs the AI ships set, and what became of their canisters.
     rigs: Vec<RigRecord>,
+    operations: OperationLog,
     /// Pilots in play a quarter, half and three quarters of the way into the match's length.
     in_play: [u32; 3],
     /// Ticks each pilot in play spent on each goal, all pilots together.
@@ -9900,6 +9921,70 @@ struct MatchScore {
     by_pilot: Vec<PilotScore>,
     trouble: PilotTrouble,
     elapsed: Duration,
+}
+
+/// The mining operations of a scored match: whose machines stood together, two or more with a
+/// rig among them, and which other ships came across them.
+#[derive(Debug, Default)]
+struct OperationLog {
+    /// By owner, which others had a machine of it in sight while it ran.
+    seen_by: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    /// Machines packed up by someone else.
+    stolen: u32,
+}
+
+impl OperationLog {
+    fn count_thefts(&mut self, app: &App) {
+        self.stolen += app
+            .world()
+            .resource::<Messages<MachineAlarm>>()
+            .iter_current_update_messages()
+            .filter(|alarm| alarm.trouble == MachineTrouble::Stolen)
+            .count() as u32;
+    }
+
+    fn look(&mut self, app: &mut App) {
+        let mut machines: std::collections::BTreeMap<String, Vec<(Entity, MachineKind)>> =
+            Default::default();
+        let mut q = app.world_mut().query::<(Entity, &Machine)>();
+        for (entity, machine) in q.iter(app.world()) {
+            if let Some(owner) = machine.owner.ship().filter(|_| machine.is_working()) {
+                let of_owner = machines.entry(owner.to_string()).or_default();
+                of_owner.push((entity, machine.kind));
+            }
+        }
+        machines.retain(|_, of_owner| {
+            of_owner.len() >= 2
+                && of_owner
+                    .iter()
+                    .any(|(_, kind)| matches!(kind, MachineKind::Rig(_)))
+        });
+        let mut q = app
+            .world_mut()
+            .query_filtered::<(&Name, &Sight), (With<AiPilot>, Without<ShipInactive>)>();
+        for (owner, of_owner) in machines {
+            let seen_by = self.seen_by.entry(owner.clone()).or_default();
+            seen_by.extend(
+                q.iter(app.world())
+                    .filter(|(name, _)| name.as_str() != owner)
+                    .filter(|(_, sight)| {
+                        of_owner
+                            .iter()
+                            .any(|(machine, _)| sight.visible.contains(machine))
+                    })
+                    .map(|(name, _)| name.to_string()),
+            );
+        }
+    }
+
+    /// How many pilots of the match came across an operation that wasn't their own.
+    fn pilots_who_saw_one(&self) -> u32 {
+        self.seen_by
+            .values()
+            .flatten()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len() as u32
+    }
 }
 
 /// What hit a pilot's ship.
@@ -10006,9 +10091,12 @@ fn heads_out(goal: AiGoal, before: bool) -> bool {
         | AiGoal::Search { .. } => before,
         AiGoal::Idle
         | AiGoal::Stash { .. }
-        | AiGoal::SetRig { .. }
+        | AiGoal::SetMachine { .. }
         | AiGoal::TendRig { .. }
-        | AiGoal::PackRig { .. }
+        | AiGoal::PackMachine { .. }
+        | AiGoal::StealMachine { .. }
+        | AiGoal::TakeCanister { .. }
+        | AiGoal::Guard { .. }
         | AiGoal::Raid { .. }
         | AiGoal::Bank { .. }
         | AiGoal::Collect { .. }
@@ -10197,23 +10285,26 @@ impl RigLog {
             .query::<(Entity, &Machine, &avian2d::prelude::Position)>();
         let rigs: Vec<_> = q
             .iter(app.world())
-            .filter_map(|(rig, mining, position)| match mining.state {
-                MachineState::OnRock { weld, .. } => Some((rig, weld.base, position.0)),
-                MachineState::Floating | MachineState::Loose => None,
-            })
+            .filter_map(
+                |(rig, machine, position)| match (machine.kind, machine.state) {
+                    (MachineKind::Rig(_), MachineState::OnRock { weld, .. }) => {
+                        Some((rig, machine.owner.ship()?.clone(), weld.base, position.0))
+                    }
+                    _ => None,
+                },
+            )
             .collect();
         let mut q = app
             .world_mut()
-            .query_filtered::<(Entity, &AiPilot), Without<ShipInactive>>();
+            .query_filtered::<(Entity, &Name, &AiPilot), Without<ShipInactive>>();
         let pilots: Vec<_> = q
             .iter(app.world())
-            .map(|(ship, pilot)| (ship, pilot.rig.map(|rig| rig.rock), goal_name(pilot.goal)))
+            .map(|(ship, name, pilot)| (ship, name.clone(), goal_name(pilot.goal)))
             .collect();
-        for &(rig, rock, _) in &rigs {
+        for &(rig, ref owner, rock, _) in &rigs {
             if let Some(record) = self.records.iter_mut().find(|record| record.rig == rig) {
                 record.rig_secs = secs - record.set_secs;
-            } else if let Some(&(pilot, ..)) = pilots.iter().find(|(_, own, _)| *own == Some(rock))
-            {
+            } else if let Some(&(pilot, ..)) = pilots.iter().find(|(_, name, _)| name == owner) {
                 self.records.push(RigRecord {
                     rig,
                     pilot,
@@ -10374,6 +10465,7 @@ fn play_scored_match(seed: u64) -> MatchScore {
     > = Default::default();
     let mut looks_by_pilot: std::collections::HashMap<String, Vec<PilotLook>> = Default::default();
     let mut rigs = RigLog::default();
+    let mut operations = OperationLog::default();
     let mut in_play = [0; 3];
     let quarter = (length_secs * 64.0 / 4.0) as u32;
     for _ in 0..most_ticks as u32 {
@@ -10400,7 +10492,9 @@ fn play_scored_match(seed: u64) -> MatchScore {
             *ticks.entry(goal).or_default() += 1;
         }
         rigs.update(&mut app, ticks);
+        operations.count_thefts(&app);
         if ticks % 32 == 0 {
+            operations.look(&mut app);
             for (name, look) in look_at_pilots(&mut app) {
                 looks_by_pilot.entry(name).or_default().push(look);
             }
@@ -10423,6 +10517,7 @@ fn play_scored_match(seed: u64) -> MatchScore {
         stranded: 0,
         kills: 0,
         rigs: rigs.records,
+        operations,
         in_play,
         goal_ticks,
         by_pilot: Vec::new(),
@@ -15090,7 +15185,9 @@ fn own_rig_rock(app: &App, ai: Entity) -> Option<Entity> {
     app.world()
         .get::<AiPilot>(ai)
         .unwrap()
-        .rig
+        .machines
+        .iter()
+        .find(|own| own.kind == MachineKind::Rig(RigKind::Mining))
         .map(|rig| rig.rock)
 }
 
@@ -15129,6 +15226,8 @@ fn ai_sets_its_rig_on_the_rock_that_pays_best() {
     set_deposit_feeding(&mut app, for_drill, DepositKind::Rare, 4.0);
     set_deposit_feeding(&mut app, rare, DepositKind::Rare, 4.0);
     assert!(uses_item(&mut app, ai, ItemKind::MiningRig, 64 * 15));
+    // It notes its rig the next time it thinks.
+    run_until(&mut app, 32, |_| false);
     assert_eq!(own_rig_rock(&app, ai), Some(rare));
 }
 
@@ -15228,6 +15327,271 @@ fn ai_keeps_its_rig_while_watched() {
     // In sight, but too far off to fight.
     spawn_test_ship(&mut app, Vec2::new(45.0, 0.0));
     assert!(!uses_item(&mut app, ai, ItemKind::MiningRig, 64 * 6));
+}
+
+// --- AI mining operations --------------------------------------------------------------
+
+/// The machines of the ship named `owner`.
+fn machines_of(app: &mut App, owner: &str) -> Vec<(Entity, MachineKind)> {
+    let mut machines = app.world_mut().query::<(Entity, &Machine)>();
+    machines
+        .iter(app.world())
+        .filter(|(_, machine)| {
+            machine
+                .owner
+                .ship()
+                .is_some_and(|name| name.as_str() == owner)
+        })
+        .map(|(entity, machine)| (entity, machine.kind))
+        .collect()
+}
+
+/// A miner named "Miner" with two rigs and `support` aboard, by a big rock rich enough for both
+/// rigs and its own drill, and a zone 150 m off. Its rigs drill four times as fast as usual.
+fn miner_scene(support: ItemKind) -> (App, Entity, Entity) {
+    let mut app = empty_app();
+    app.world_mut().resource_mut::<RigConfig>().mining.speed = 1.6;
+    app.world_mut().resource_mut::<MatchSettings>().death_rule = DeathRule::Permadeath;
+    spawn_test_zone(&mut app, Vec2::new(150.0, 0.0));
+    let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+    app.world_mut().entity_mut(ai).insert(Name::new("Miner"));
+    temper(&mut app, ai, Temperament::Miner);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 30.0), 10.0);
+    app.update();
+    set_deposit_feeding(&mut app, rock, DepositKind::Common, 5.0);
+    give_items(&mut app, ai, ItemKind::MiningRig, 2);
+    give_items(&mut app, ai, support, 1);
+    (app, ai, rock)
+}
+
+fn has_set_up(app: &App, ai: Entity, support: ItemKind) -> bool {
+    [ItemKind::MiningRig, support]
+        .into_iter()
+        .all(|item| item_count(app, ai, item) == 0)
+}
+
+/// A miner sets up all its machines close together, stays with them, fills its mounts with
+/// their canisters, then packs everything up and gets out.
+#[test]
+fn ai_miner_runs_an_operation_and_takes_it_home() {
+    for support in [ItemKind::CanisterDepot, ItemKind::SentryKit] {
+        let (mut app, ai, rock) = miner_scene(support);
+        run_until(&mut app, 64 * 60, |app| has_set_up(app, ai, support));
+        assert!(
+            has_set_up(&app, ai, support),
+            "{support:?}: {:?}",
+            ai_goal(&app, ai)
+        );
+        app.update();
+        let machines = machines_of(&mut app, "Miner");
+        assert_eq!(machines.len(), 3, "{machines:?}");
+        for &(machine, kind) in &machines {
+            assert!(is_at_work(&app, machine), "{kind:?}");
+            let distance = pos(&app, machine).distance(pos(&app, rock));
+            assert!(distance < 25.0, "{kind:?} {distance} m off");
+        }
+
+        let mut packed = false;
+        run_until(&mut app, 64 * 240, |app| {
+            packed |= has_packed_up(app, ai, support);
+            has_got_out(app, ai)
+        });
+        assert!(packed, "{support:?}: {:?}", ai_goal(&app, ai));
+        let Some(ShipInactive::Extracted { banked, .. }) = app.world().get::<ShipInactive>(ai)
+        else {
+            panic!("{support:?}: still at {:?}", ai_goal(&app, ai));
+        };
+        // More than its hold alone would have sent it home with.
+        assert!(banked.units() > 150, "{support:?}: {}", banked.units());
+    }
+}
+
+fn has_packed_up(app: &App, ai: Entity, support: ItemKind) -> bool {
+    item_count(app, ai, ItemKind::MiningRig) == 2 && item_count(app, ai, support) == 1
+}
+
+/// With little time left, a miner packs up although it isn't loaded.
+#[test]
+fn ai_miner_packs_up_in_time() {
+    let support = ItemKind::SentryKit;
+    let (mut app, ai, _) = miner_scene(support);
+    run_until(&mut app, 64 * 60, |app| has_set_up(app, ai, support));
+    // Nothing more to fetch.
+    app.world_mut().resource_mut::<RigConfig>().mining.speed = 0.01;
+    end_match_in(&mut app, 120);
+    run_until(&mut app, 64 * 120, |app| has_packed_up(app, ai, support));
+    assert!(has_packed_up(&app, ai, support), "{:?}", ai_goal(&app, ai));
+    run_until(&mut app, 64 * 120, |app| has_got_out(app, ai));
+    assert!(has_got_out(&app, ai), "{:?}", ai_goal(&app, ai));
+}
+
+fn has_got_out(app: &App, ai: Entity) -> bool {
+    matches!(
+        app.world().get::<ShipInactive>(ai),
+        Some(ShipInactive::Extracted { .. })
+    )
+}
+
+/// A blow of `source` against `target`.
+fn harm(app: &mut App, source: Entity, target: Entity) {
+    app.world_mut().write_message(kyper_sim::health::Damage {
+        target,
+        amount: 1.0,
+        point: Vec2::ZERO,
+        direction: Vec2::X,
+        area: HitArea::Point,
+        source: Some(source),
+        kind: DamageKind::Force,
+    });
+}
+
+fn is_fighting(goal: AiGoal) -> bool {
+    matches!(goal, AiGoal::Engage { .. } | AiGoal::Flee { .. })
+}
+
+/// A miner neither fights nor flees a ship that has done nothing to it, and drills beside it; once
+/// it sees the ship harm it or its machine, it does.
+#[test]
+fn ai_miner_leaves_a_peaceful_ship_alone_until_it_does_harm() {
+    let (mut app, ai, _) = miner_scene(ItemKind::SentryKit);
+    // Nothing for its sentry to do.
+    app.world_mut()
+        .get_mut::<Hold>(ai)
+        .unwrap()
+        .remove_item(ItemKind::SentryKit);
+    let neighbour = spawn_named_ship(&mut app, "Neighbour", Vec2::new(14.0, 4.0));
+    let mut set_up = false;
+    run_until(&mut app, 64 * 40, |app| {
+        let goal = ai_goal(app, ai);
+        assert!(!is_fighting(goal), "{goal:?}");
+        set_up |= !app.world().get::<AiPilot>(ai).unwrap().machines.is_empty();
+        set_up && clamp(app, ai).is_welded()
+    });
+    assert!(set_up && clamp(&app, ai).is_welded());
+    assert!(
+        app.world()
+            .get::<Sight>(ai)
+            .unwrap()
+            .visible
+            .contains(&neighbour)
+    );
+
+    let (rig, _) = machines_of(&mut app, "Miner")[0];
+    harm(&mut app, neighbour, rig);
+    run_until(&mut app, 32, |app| is_fighting(ai_goal(app, ai)));
+    assert!(is_fighting(ai_goal(&app, ai)), "{:?}", ai_goal(&app, ai));
+}
+
+/// It doesn't know who harmed it if it doesn't see them.
+#[test]
+fn ai_miner_does_not_know_who_harmed_it_unseen() {
+    let mut app = empty_app();
+    let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+    app.world_mut().entity_mut(ai).insert(Name::new("Miner"));
+    temper(&mut app, ai, Temperament::Miner);
+    // A rock between them.
+    spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 8.0);
+    let culprit = spawn_named_ship(&mut app, "Culprit", Vec2::new(0.0, 40.0));
+    app.update();
+    harm(&mut app, culprit, ai);
+    run_until(&mut app, 64 * 2, |_| false);
+    teleport(&mut app, culprit, Vec2::new(14.0, 0.0));
+    run_until(&mut app, 64, |app| {
+        let goal = ai_goal(app, ai);
+        assert!(!is_fighting(goal), "{goal:?}");
+        false
+    });
+    assert!(
+        app.world()
+            .get::<Sight>(ai)
+            .unwrap()
+            .visible
+            .contains(&culprit)
+    );
+}
+
+/// Away from its rig, a miner hears its alarm, comes back and takes on the thief it finds.
+#[test]
+fn ai_miner_comes_back_when_a_machine_raises_the_alarm() {
+    let (mut app, ai, _) = miner_scene(ItemKind::CanisterDepot);
+    run_until(&mut app, 64 * 60, |app| {
+        has_set_up(app, ai, ItemKind::CanisterDepot)
+    });
+    app.update();
+    let (rig, _) = machines_of(&mut app, "Miner")[0];
+    let away = pos(&app, rig) + Vec2::new(-70.0, -30.0);
+    teleport(&mut app, ai, away);
+    let thief_at = pos(&app, rig) + Vec2::new(0.0, -14.0);
+    let thief = spawn_named_ship(&mut app, "Thief", thief_at);
+    let mut answered = false;
+    run_until(&mut app, 64 * 12, |app| {
+        harm(app, thief, rig);
+        answered |= matches!(ai_goal(app, ai), AiGoal::Guard { .. });
+        is_fighting(ai_goal(app, ai))
+    });
+    assert!(answered, "goes to look");
+    assert!(is_fighting(ai_goal(&app, ai)), "{:?}", ai_goal(&app, ai));
+}
+
+/// A rig and a full canister of a player who is away: a hunter carries both off, a miner
+/// neither. With the player's sentry over them, the hunter leaves them alone.
+#[test]
+fn ai_robs_an_unguarded_operation() {
+    for (temperament, guarded) in [
+        (Temperament::Hunter, false),
+        (Temperament::Hunter, true),
+        (Temperament::Miner, false),
+    ] {
+        let mut app = empty_app();
+        let rock = spawn_test_asteroid(&mut app, Vec2::ZERO, 6.0);
+        let player = spawn_named_ship(&mut app, "Player", Vec2::new(0.0, -14.0));
+        app.update();
+        set_deposit(&mut app, rock, DepositKind::Common);
+        let rig = set_test_rig(&mut app, player);
+        if guarded {
+            // On the side the robber comes round to the rig.
+            teleport(&mut app, player, Vec2::new(-7.0, -13.0));
+            app.update();
+            give_items(&mut app, player, ItemKind::SentryKit, 1);
+            assert!(use_sentry_kit(&mut app, player, Vec2::new(4.0, 9.0)).is_some());
+        }
+        teleport(&mut app, player, Vec2::new(0.0, 200.0));
+        let ai = spawn_test_ai(&mut app, Vec2::new(0.0, -45.0));
+        app.world_mut().entity_mut(ai).insert(Name::new("Robber"));
+        temper(&mut app, ai, temperament);
+        let mut robbed = false;
+        run_until(&mut app, 64 * 40, |app| {
+            robbed |=
+                matches!(ai_goal(app, ai), AiGoal::StealMachine { machine } if machine == rig);
+            app.world().get_entity(rig).is_err()
+        });
+        let stolen = app.world().get_entity(rig).is_err();
+        let expected = temperament == Temperament::Hunter && !guarded;
+        assert_eq!(
+            (robbed, stolen),
+            (expected, expected),
+            "{temperament:?}, guarded {guarded}: {:?}",
+            ai_goal(&app, ai)
+        );
+    }
+}
+
+/// Of a rival's canister and one that is nobody's, a hunter takes both, a miner the latter only.
+#[test]
+fn ai_miner_takes_only_canisters_that_are_nobodys() {
+    for (temperament, takes) in [(Temperament::Hunter, 2), (Temperament::Miner, 1)] {
+        let mut app = empty_app();
+        let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+        app.world_mut().entity_mut(ai).insert(Name::new("Pilot"));
+        temper(&mut app, ai, temperament);
+        app.update();
+        spawn_loose_canister(&mut app, Vec2::new(-12.0, 8.0), 40);
+        spawn_pushed_out_canister(&mut app, "Player", Vec2::new(12.0, 8.0), 40);
+        run_until(&mut app, 64 * 20, |app| {
+            mounts(app, ai).mounted().count() == 2
+        });
+        assert_eq!(mounts(&app, ai).mounted().count(), takes, "{temperament:?}");
+    }
 }
 
 /// Damaged but not in danger, a pilot repairs only once no enemy can see it; with its hull

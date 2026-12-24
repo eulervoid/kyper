@@ -103,7 +103,8 @@ impl DepotGround<'_, '_> {
             })
             .ok_or(DepotRefusal::NoRockInReach)?;
         let pose = spot.standing_pose(&self.config.body);
-        if self.room.is_free(&self.config.moorings, pose) {
+        let anything = SpatialQueryFilter::default();
+        if self.room.is_free(&self.config.moorings, pose, &anything) {
             Ok(spot)
         } else {
             Err(DepotRefusal::NoRoom)

@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 
 use super::gear::StartingGearOdds;
-use super::temperament::{Leanings, Temperament};
+use super::temperament::{Leanings, Stance, Temperament};
 use crate::TICK_HZ;
 
 /// When a pilot whose run ended in a permadeath match flies the next one, on the free loadout.
@@ -93,7 +93,7 @@ pub struct AiConfig {
     /// behind, within the transport's pull.
     pub bank_standoff: f32,
     /// Rival transports with a load this close (m) are raided, if the pilot can shoot them
-    /// down before they leave the arena.
+    /// down before they leave the arena, and so are rivals' machines in sight.
     pub raid_range: f32,
     /// Distance (m) from a raided transport's centre to hold while shooting it.
     pub raid_standoff: f32,
@@ -128,7 +128,7 @@ pub struct AiConfig {
     /// all are out.
     pub temperaments: Vec<Temperament>,
     /// How each temperament shifts the weights in here.
-    pub prospector: Leanings,
+    pub miner: Leanings,
     pub scavenger: Leanings,
     pub hunter: Leanings,
     pub ghost: Leanings,
@@ -237,6 +237,19 @@ pub struct AiConfig {
     pub rig_visit_secs: f32,
     /// With this long (s) left beyond what it takes to pack its rig up, a pilot goes to do it.
     pub rig_pack_window_secs: f32,
+    /// A pilot with several machines aboard picks the rock for the first rig by what its rigs
+    /// get out of it in this long (s).
+    pub operation_secs: f32,
+    /// With less time (s) than this left before it has to leave, it sets up no more machines.
+    pub least_operation_secs: f32,
+    /// It sets its machines up this close (m) to the first one, and keeps watch from there.
+    pub operation_range: f32,
+    /// While its operation runs, a pilot takes jobs this close (m) to it only.
+    pub guard_range: f32,
+    /// How long (s) a pilot reckons it takes from one of its machines to the next, packing up.
+    pub next_machine_secs: f32,
+    /// How long (ticks) after an alarm of one of its machines a pilot looks for the trouble.
+    pub alarm_ticks: u32,
     /// Cruise speed (m/s).
     pub cruise_speed: f32,
     /// How long (ticks) a pilot searches for an enemy it lost before it gives up, if it
@@ -342,12 +355,13 @@ impl Default for AiConfig {
             // The hull reaches 1.4 m out from the centre; the openings are at least 18 m wide.
             megastructure_clearance: 4.0,
             temperaments: vec![
-                Temperament::Prospector,
+                Temperament::Miner,
                 Temperament::Scavenger,
                 Temperament::Hunter,
                 Temperament::Ghost,
             ],
-            prospector: Leanings {
+            miner: Leanings {
+                stance: Stance::Peaceful,
                 mining: 1.6,
                 salvaging: 0.6,
                 raiding: 0.4,
@@ -432,6 +446,13 @@ impl Default for AiConfig {
             rig_visit_radius: 40.0,
             rig_visit_secs: 10.0,
             rig_pack_window_secs: 10.0,
+            operation_secs: 240.0,
+            least_operation_secs: 90.0,
+            // Well within reach of a depot's collectors (60 m).
+            operation_range: 40.0,
+            guard_range: 60.0,
+            next_machine_secs: 8.0,
+            alarm_ticks: 12 * TICK_HZ as u32,
             cruise_speed: 14.0,
             // Three or four places.
             search_ticks: 12 * TICK_HZ as u32,

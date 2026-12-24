@@ -20,7 +20,11 @@
 //! for something better ([`loot`]).
 //!
 //! With a mining rig aboard, they set it on a rich rock and come back for its canisters
-//! before they evacuate.
+//! before they evacuate. With more machines aboard they run an operation: they set them up
+//! close together, drill, fetch the canisters or stand guard there, and pack them up in time
+//! ([`goals::operation`]). Others rob it if that pays ([`goals::thefts`]), players' too.
+//!
+//! Some are peaceful: only a ship they saw doing them harm is an enemy to them (`foes`).
 //!
 //! On the way they keep to the dark where it costs little, and with an enemy about they fly
 //! quietly and think twice about work that makes noise. Who can see them they judge by what a
@@ -47,6 +51,7 @@
 mod combat;
 mod config;
 mod flying;
+mod foes;
 mod gear;
 mod goals;
 mod hiding;
@@ -66,18 +71,20 @@ use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::hold::Hold;
 use crate::input::CarriedCanister;
 use crate::loadout::{Gear, Loadout, LoadoutFitting};
+use crate::machine::{Machine, MachineKind};
 use crate::match_loop::MatchSettings;
 use crate::megastructure::MegastructureFootprint;
 use crate::mine::Mine;
 use crate::rng::SimRng;
 use crate::seeker::Seeker;
-use crate::ship::{Ship, ShipConfig, nearest_distance, spawn_ship};
+use crate::ship::{Ship, ShipConfig, ShipInactive, nearest_distance, spawn_ship};
 use crate::weapon::{WeaponKind, Weapons};
 use crate::{SimSet, is_authoritative};
 pub(crate) use combat::fight_trigger;
 pub use combat::{CircleDirection, StationaryFighter, Weave};
 pub use config::{AiConfig, NextRunConfig};
 use flying::fly_to_goals;
+use foes::Foe;
 pub use gear::StartingGearOdds;
 pub(crate) use goals::choose_goals;
 use hiding::{QuietWay, Suspicion};
@@ -85,7 +92,7 @@ pub(crate) use items::use_items;
 use progress::{FledRival, GivenUp, Progress};
 use sentries::KnownSentry;
 pub(crate) use steering::{Airspace, Craft, FlightCourse};
-pub use temperament::{Leanings, Temperament};
+pub use temperament::{Leanings, Stance, Temperament};
 
 #[derive(Component, Reflect, Debug, Clone)]
 #[reflect(Component)]
@@ -98,8 +105,8 @@ pub struct AiPilot {
     pub aim_error: f32,
     /// It launches or drops no item before this tick.
     pub next_launch_tick: u64,
-    /// The mining rig it set and means to come back to.
-    pub rig: Option<OwnRig>,
+    /// The machines it set up, oldest first.
+    pub machines: Vec<OwnMachine>,
     /// Which way it circles its enemy for now.
     pub weave: Weave,
     /// How long (ticks) it takes to notice a shell, a rocket or a charging gun, within
@@ -111,6 +118,10 @@ pub struct AiPilot {
     given_up: Vec<GivenUp>,
     /// The stronger rival it fled last, whose surroundings it keeps out of for now.
     fled_rival: Option<FledRival>,
+    /// The last alarm of one of its machines.
+    alarm: Option<Alarm>,
+    /// The ships it saw doing it harm, for a peaceful one to tell enemies by.
+    foes: Vec<Foe>,
     /// The sentries it has seen lately.
     sentries: Vec<KnownSentry>,
     /// The enemies it saw, lost or heard lately.
@@ -121,14 +132,24 @@ pub struct AiPilot {
     searched: Vec<Vec2>,
 }
 
-/// What a pilot remembers of a mining rig it set.
+/// What a pilot remembers of a machine it set up.
 #[derive(Reflect, Debug, Clone, Copy, PartialEq)]
-pub struct OwnRig {
-    /// The rock it stands on, and where on its surface (in the rock's frame).
+pub struct OwnMachine {
+    pub machine: Entity,
+    pub kind: MachineKind,
+    /// The rock it set it on, and where on it (in the rock's frame).
     pub rock: Entity,
-    pub surface: Vec2,
-    /// From when on a visit pays: enough canisters are out by then.
-    pub visit_from_tick: u64,
+    pub anchor: Vec2,
+    /// Of a rig at work: from when on a visit pays, as enough canisters are out by then.
+    pub canisters_due: Option<u64>,
+}
+
+/// One of its machines is in trouble: the pilot hears what a player is told
+/// ([`crate::machine::MachineAlarm`]), not who does it.
+#[derive(Reflect, Debug, Clone, Copy, PartialEq)]
+struct Alarm {
+    kind: MachineKind,
+    tick: u64,
 }
 
 impl Default for AiPilot {
@@ -139,12 +160,14 @@ impl Default for AiPilot {
             next_think_tick: 0,
             aim_error: 0.0,
             next_launch_tick: 0,
-            rig: None,
+            machines: Vec::new(),
             weave: Weave::default(),
             dodge_reaction_ticks: 0,
             progress: Progress::new(Vec2::ZERO, 0),
             given_up: Vec::new(),
             fled_rival: None,
+            alarm: None,
+            foes: Vec::new(),
             sentries: Vec::new(),
             suspicions: Vec::new(),
             quiet_way: None,
@@ -231,19 +254,34 @@ pub enum AiGoal {
     Stash {
         canister: CarriedCanister,
     },
-    /// Get within reach of the rich `rock` and set the mining rig it carries there.
-    SetRig {
+    /// Get within reach of `rock` and set a machine of `kind` that it carries there, at
+    /// `surface` (in the rock's frame).
+    SetMachine {
+        kind: MachineKind,
         rock: Entity,
+        surface: Vec2,
     },
-    /// Come back to the mining rig it set on `rock` for its canisters: beam `canister` once
-    /// it sees one, and reel it onto a free mount or empty it into the hold.
+    /// Come back to `rig`, which it set, for its canisters: beam `canister` once it sees one,
+    /// and reel it onto a free mount or empty it into the hold.
     TendRig {
-        rock: Entity,
+        rig: Entity,
         canister: Option<Entity>,
     },
-    /// Before it leaves the arena, take the mining rig `rig` it set back into its hold.
-    PackRig {
-        rig: Entity,
+    /// Before it leaves the arena, take `machine`, which it set up, back into its hold.
+    PackMachine {
+        machine: Entity,
+    },
+    /// Pack up a rival's `machine`.
+    StealMachine {
+        machine: Entity,
+    },
+    /// Carry off a canister with crystals that isn't its own, as it does its own.
+    TakeCanister {
+        canister: Entity,
+    },
+    /// Keep watch over its operation from `post`, or look there after an alarm.
+    Guard {
+        post: Vec2,
     },
     /// Shoot down a rival's transport for its load.
     Raid {
@@ -318,9 +356,12 @@ impl AiGoal {
             | AiGoal::CallTransport { .. }
             | AiGoal::Evacuate { .. }
             | AiGoal::Stash { .. }
-            | AiGoal::SetRig { .. }
+            | AiGoal::SetMachine { .. }
             | AiGoal::TendRig { .. }
-            | AiGoal::PackRig { .. }
+            | AiGoal::PackMachine { .. }
+            | AiGoal::StealMachine { .. }
+            | AiGoal::TakeCanister { .. }
+            | AiGoal::Guard { .. }
             | AiGoal::Bank { .. }
             | AiGoal::Collect { .. }
             | AiGoal::Salvage { .. }
@@ -340,8 +381,10 @@ impl AiGoal {
             AiGoal::Collect { pickup } => Some(pickup),
             AiGoal::Salvage { body } => Some(body),
             AiGoal::Mine { asteroid } => Some(asteroid),
-            AiGoal::SetRig { rock } | AiGoal::TendRig { rock, .. } => Some(rock),
-            AiGoal::PackRig { rig } => Some(rig),
+            AiGoal::SetMachine { rock, .. } => Some(rock),
+            AiGoal::TendRig { rig, .. } => Some(rig),
+            AiGoal::PackMachine { machine } | AiGoal::StealMachine { machine } => Some(machine),
+            AiGoal::TakeCanister { canister } => Some(canister),
             AiGoal::CallTransport { zone } => Some(zone),
             AiGoal::Idle
             | AiGoal::ShootSeeker { .. }
@@ -357,7 +400,17 @@ impl AiGoal {
                 canister: CarriedCanister::Mounted(_),
             }
             | AiGoal::Raid { .. }
+            | AiGoal::Guard { .. }
             | AiGoal::Wander { .. } => None,
+        }
+    }
+
+    /// The kind of machine it sets up for this goal, and where on the rock.
+    fn machine_to_set(self) -> Option<(MachineKind, Vec2)> {
+        if let AiGoal::SetMachine { kind, surface, .. } = self {
+            Some((kind, surface))
+        } else {
+            None
         }
     }
 
@@ -365,6 +418,7 @@ impl AiGoal {
     fn same_as(self, other: AiGoal) -> bool {
         std::mem::discriminant(&self) == std::mem::discriminant(&other)
             && self.errand() == other.errand()
+            && self.machine_to_set() == other.machine_to_set()
     }
 }
 
@@ -374,12 +428,43 @@ pub(crate) fn plugin(app: &mut App) {
         .init_resource::<AiConfig>()
         .add_systems(
             FixedUpdate,
-            (choose_goals, fly_to_goals, use_items)
+            (
+                equip_miners_for_next_run.after(crate::loadout::outfit_ships),
+                choose_goals,
+                fly_to_goals,
+                use_items,
+            )
                 .chain()
                 .in_set(SimSet::Input)
                 .before(crate::input::sanitize_inputs)
                 .run_if(is_authoritative),
         );
+}
+
+/// Hands a miner that comes back for another run ([`AiConfig::next_run`]) machines for another
+/// operation: the first is over early in the match, and the others would have nothing to come
+/// across after that. If some of its last one still stand, it goes on with those.
+fn equip_miners_for_next_run(
+    config: Res<AiConfig>,
+    mut rng: ResMut<SimRng>,
+    mut back_in_play: RemovedComponents<ShipInactive>,
+    machines: Query<&Machine>,
+    mut pilots: Query<(&Name, &AiPilot, &mut Hold), Without<ShipInactive>>,
+) {
+    for ship in back_in_play.read() {
+        let Ok((name, pilot, mut hold)) = pilots.get_mut(ship) else {
+            continue;
+        };
+        if pilot.temperament != Temperament::Miner
+            || machines.iter().any(|machine| machine.owner.is(name))
+        {
+            continue;
+        }
+        hold.put_gear(&Gear {
+            items: config.starting_gear.roll_operation(&mut rng),
+            ..default()
+        });
+    }
 }
 
 pub fn spawn_ai_ship(commands: &mut Commands, config: &ShipConfig, position: Vec2) -> Entity {
@@ -391,7 +476,7 @@ pub fn spawn_ai_ship(commands: &mut Commands, config: &ShipConfig, position: Vec
 }
 
 /// Spawn `MatchSettings::ai_count` ships spread over the asteroid field, clear of rocks and
-/// other ships, each with a temperament of its own, and a weapon, a fitting and perhaps a mining rig that
+/// other ships, each with a temperament of its own, and a weapon, a fitting and perhaps machines that
 /// suit it, from `AiConfig::starting_gear`.
 pub(crate) fn spawn_ai_ships(
     mut commands: Commands,
@@ -448,7 +533,7 @@ pub(crate) fn spawn_ai_ships(
         let fitting = gear_odds.roll_fitting(&mut rng);
         // One with another weapon carries a cannon as a spare, to fall back on.
         let mut carried = Gear {
-            items: gear_odds.roll_items(&mut rng),
+            items: gear_odds.roll_items(temperament, &mut rng),
             ..default()
         };
         if weapon != WeaponKind::Cannon {

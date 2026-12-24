@@ -7,13 +7,12 @@ use avian2d::prelude::*;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
-use super::goals::rigs::ticks_to_first_visit;
 use super::goals::tops_up;
 use super::hiding::{HidingPlaces, Suspicion};
-use super::{AiConfig, AiGoal, AiPilot, Finish, FleeReason, OwnRig};
+use super::{AiConfig, AiGoal, AiPilot, Finish, FleeReason};
 use crate::concealment::{Optics, Surroundings};
 use crate::decoy::{Decoy, DecoyConfig};
-use crate::drill::DrillConfig;
+use crate::depot::DepotGround;
 use crate::extraction_zone::ExtractionZone;
 use crate::flare::{Flare, FlareConfig};
 use crate::health::{Health, Shield};
@@ -21,12 +20,13 @@ use crate::hold::Hold;
 use crate::input::ShipInput;
 use crate::item::{ItemConfig, ItemKind, ItemUse};
 use crate::light::{ContactKind, LightConfig, Sight};
-use crate::machine::{MachineConfig, MachineSpot};
+use crate::machine::{MachineBodies, MachineConfig, MachineKind, MachineSpot};
 use crate::mine::{Mine, MineConfig, Prey};
 use crate::part_damage::PartConditions;
 use crate::probe::{Probe, ProbeConfig};
-use crate::rig::{RigConfig, RigKind, RigRocks, rig_spot};
+use crate::rig::{RigRocks, rig_spot};
 use crate::rocket::RocketConfig;
+use crate::sentry::{SentriesAtWork, SentryConfig, sentry_spot};
 use crate::ship::{ShipControls, ShipInactive, Turret};
 use crate::slice::CrossSection;
 use crate::survey::Survey;
@@ -36,8 +36,8 @@ use crate::{SimTick, TICK_HZ};
 /// Room (m) either side of a rocket's or decoy's course that must be clear of solid bodies.
 const COURSE_CLEARANCE: f32 = 0.5;
 
-/// How far (m) from a rig's centre a pilot must be to set it: clear of both hulls.
-const RIG_CLEARANCE: f32 = 3.5;
+/// How far (m) from a machine's centre a pilot must be to set it: clear of both hulls.
+const MACHINE_CLEARANCE: f32 = 3.5;
 
 /// What using items takes from the world, besides the pilots' own ships.
 #[derive(SystemParam)]
@@ -52,8 +52,10 @@ pub(crate) struct ItemWorld<'w, 's> {
     flare_config: Res<'w, FlareConfig>,
     probe_config: Res<'w, ProbeConfig>,
     machine_config: Res<'w, MachineConfig>,
-    rig_config: Res<'w, RigConfig>,
-    drill_config: Res<'w, DrillConfig>,
+    machine_bodies: MachineBodies<'w>,
+    sentry_config: Res<'w, SentryConfig>,
+    depot_ground: DepotGround<'w, 's>,
+    sentries_at_work: Query<'w, 's, &'static SentriesAtWork>,
     surroundings: Surroundings<'w, 's>,
     hiding: HidingPlaces<'w, 's>,
     spatial: SpatialQuery<'w, 's>,
@@ -233,17 +235,12 @@ pub(crate) fn use_items(
         let Some(launch) = carrier.launch(&world, pilot.goal) else {
             continue;
         };
-        let own_rig = match (launch.kind, pilot.goal) {
-            (ItemKind::MiningRig, AiGoal::SetRig { rock }) => carrier.set_rig(&world, rock),
-            _ => None,
-        };
         input.use_item = Some(launch.kind);
         // The turret snaps to the aim, so aiming for this one tick is enough.
         if let Some(aim) = launch.aim {
             input.aim = aim;
         }
         pilot.next_launch_tick = tick + world.config.launch_pause_ticks as u64;
-        pilot.rig = own_rig.or(pilot.rig);
     }
 }
 
@@ -353,7 +350,11 @@ impl Carrier<'_> {
                     .then(|| self.rocket(world, ItemKind::Rocket, transport))
                     .flatten()
             }
-            AiGoal::SetRig { rock } => self.rig(world, rock),
+            AiGoal::SetMachine {
+                kind,
+                rock,
+                surface,
+            } => self.machine(world, kind, rock, surface),
             AiGoal::Mine { .. } | AiGoal::Wander { .. } => self.prospect(world),
             AiGoal::Engage { .. }
             | AiGoal::TakeCover { .. }
@@ -365,7 +366,10 @@ impl Carrier<'_> {
             | AiGoal::Evacuate { .. }
             | AiGoal::Stash { .. }
             | AiGoal::TendRig { .. }
-            | AiGoal::PackRig { .. }
+            | AiGoal::PackMachine { .. }
+            | AiGoal::StealMachine { .. }
+            | AiGoal::TakeCanister { .. }
+            | AiGoal::Guard { .. }
             | AiGoal::Bank { .. }
             | AiGoal::Collect { .. }
             | AiGoal::Salvage { .. } => None,
@@ -670,46 +674,61 @@ impl Carrier<'_> {
             .then(|| Launch::along(ItemKind::Prospector, self.forward))
     }
 
-    /// What it remembers of the mining rig it sets on `rock` now.
-    fn set_rig(&self, world: &ItemWorld, rock: Entity) -> Option<OwnRig> {
-        let spot = self.rig_spot(world, rock)?;
-        let (position, rotation, deposit) = world.rocks.get(rock).ok()?;
-        let drilling_ticks = ticks_to_first_visit(
-            &world.config,
-            &world.rig_config,
-            &world.drill_config,
-            deposit.or_else(|| self.survey.deposit_in(rock))?,
-        );
-        Some(OwnRig {
-            rock,
-            surface: rotation.inverse() * (spot.surface - position.0),
-            visit_from_tick: world.tick.0 + drilling_ticks,
-        })
+    /// Where a machine of `kind` would stand if it used one now.
+    fn machine_spot(&self, world: &ItemWorld, kind: MachineKind) -> Option<MachineSpot> {
+        match kind {
+            MachineKind::Rig(rig) => rig_spot(
+                &world.machine_config,
+                rig,
+                &world.spatial,
+                &world.rocks,
+                self.ship,
+                self.here,
+                self.turret,
+                self.hold,
+                self.survey,
+            )
+            .ok(),
+            MachineKind::CanisterDepot => world
+                .depot_ground
+                .spot(self.ship, self.here, self.turret, self.hold)
+                .ok(),
+            MachineKind::Sentry => sentry_spot(
+                &world.sentry_config,
+                &world.machine_config,
+                &world.spatial,
+                |entity| world.rocks.contains(entity),
+                &world.zones,
+                self.ship,
+                self.here,
+                self.turret,
+                self.hold,
+                *world.sentries_at_work.get(self.ship).ok()?,
+            )
+            .ok(),
+            // Pilots don't use any.
+            MachineKind::Synthesizer => None,
+        }
     }
 
-    /// Where its mining rig would stand on `rock`, if it set it now.
-    fn rig_spot(&self, world: &ItemWorld, rock: Entity) -> Option<MachineSpot> {
-        rig_spot(
-            &world.machine_config,
-            RigKind::Mining,
-            &world.spatial,
-            &world.rocks,
-            self.ship,
-            self.here,
-            self.turret,
-            self.hold,
-            self.survey,
-        )
-        .ok()
-        .filter(|spot| spot.rock == rock)
-    }
-
-    /// Its mining rig on `rock`, where it aims at it, once there is room for it: a body the
-    /// rig is set into or that flies into it, the pilot's own ship first of all, tears it off
-    /// at once.
-    fn rig(&self, world: &ItemWorld, rock: Entity) -> Option<Launch> {
-        let body = &world.rig_config.of(RigKind::Mining).body;
-        let spot = self.rig_spot(world, rock)?;
+    /// The machine it carries on `rock`, near `surface` (in the rock's frame), once it aims there
+    /// and there is room for it: a body it is set into or that flies into it, the pilot's own
+    /// ship first of all, tears it off at once.
+    fn machine(
+        &self,
+        world: &ItemWorld,
+        kind: MachineKind,
+        rock: Entity,
+        surface: Vec2,
+    ) -> Option<Launch> {
+        /// How far (m) from the spot it chose is near enough.
+        const NEAR_ENOUGH: f32 = 2.0;
+        let body = world.machine_bodies.of(kind);
+        let spot = self
+            .machine_spot(world, kind)
+            .filter(|spot| spot.rock == rock)?;
+        let (position, rotation, _) = world.rocks.get(rock).ok()?;
+        let chosen = position.0 + *rotation * surface;
         let pose = spot.standing_pose(body);
         let in_the_way = world.spatial.shape_intersections(
             &Collider::rectangle(body.half_size.x * 2.0, body.half_size.y * 2.0),
@@ -718,9 +737,10 @@ impl Carrier<'_> {
             &SpatialQueryFilter::from_excluded_entities([rock]),
         );
         // Where it drifts to in the next second, before it has turned away.
-        let drifts_into_it = (self.here + self.velocity).distance(pose.translation) < RIG_CLEARANCE;
-        (in_the_way.is_empty() && !drifts_into_it)
-            .then(|| Launch::along(ItemKind::MiningRig, self.turret.direction()))
+        let drifts_into_it =
+            (self.here + self.velocity).distance(pose.translation) < MACHINE_CLEARANCE;
+        (spot.surface.distance(chosen) <= NEAR_ENOUGH && in_the_way.is_empty() && !drifts_into_it)
+            .then(|| Launch::along(kind.item(), self.turret.direction()))
     }
 }
 

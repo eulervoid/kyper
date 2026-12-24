@@ -1,5 +1,5 @@
-//! What a pilot does while nothing is urgent: of the jobs in reach (raiding, banking
-//! canisters, collecting, salvaging, mining, setting and tending a rig) the one that pays best, in expected credits per
+//! What a pilot does while nothing is urgent: of the jobs in reach (raiding, stealing,
+//! banking canisters, collecting, salvaging, mining, setting and tending a rig) the one that pays best, in expected credits per
 //! second, travel and the risk of losing it all to an enemy included.
 //!
 //! A pilot judges by what a player could know: what a sealed hatch holds is reckoned from its
@@ -8,9 +8,9 @@
 
 use bevy::prelude::*;
 
-use super::{GoalWorld, Situation, rigs};
+use super::{GoalWorld, Situation, operation, thefts};
 use crate::TICK_HZ;
-use crate::ai::{AiGoal, Leanings};
+use crate::ai::AiGoal;
 use crate::clamp::Clamp;
 use crate::crystal::CrystalKind;
 use crate::drill::Drill;
@@ -29,6 +29,9 @@ pub(super) struct Job {
     pub credits: f32,
     /// How long it takes (s), the way there included.
     pub secs: f32,
+    /// How many times as much the pilot's temperament makes of it as of others that pay the
+    /// same.
+    pub appeal: f32,
 }
 
 impl Job {
@@ -42,34 +45,7 @@ impl Job {
         let risk = risk.min(1.0);
         let gain = self.credits * (1.0 - risk) - situation.cargo_credits * risk;
         // Nothing is done in less than a second: a pilot has to aim, brake and turn.
-        self.worth(leanings) * gain / self.secs.max(1.0)
-    }
-
-    /// How much more a pilot of these `leanings` makes of the job than of others that pay
-    /// the same.
-    fn worth(&self, leanings: &Leanings) -> f32 {
-        match self.goal {
-            AiGoal::Mine { .. }
-            | AiGoal::SetRig { .. }
-            | AiGoal::TendRig { .. }
-            | AiGoal::PackRig { .. } => leanings.mining,
-            AiGoal::Salvage { .. } | AiGoal::Collect { .. } => leanings.salvaging,
-            AiGoal::Raid { .. } => leanings.raiding,
-            AiGoal::Bank { .. }
-            | AiGoal::Idle
-            | AiGoal::ShootSeeker { .. }
-            | AiGoal::ShootScout { .. }
-            | AiGoal::ShootDrone { .. }
-            | AiGoal::Flee { .. }
-            | AiGoal::Engage { .. }
-            | AiGoal::TakeCover { .. }
-            | AiGoal::Ambush { .. }
-            | AiGoal::Search { .. }
-            | AiGoal::CallTransport { .. }
-            | AiGoal::Evacuate { .. }
-            | AiGoal::Stash { .. }
-            | AiGoal::Wander { .. } => 1.0,
-        }
+        self.appeal * gain / self.secs.max(1.0)
     }
 
     /// The odds (0..1) that the job's noise draws an enemy the pilot minds. Work already
@@ -94,10 +70,13 @@ impl Job {
             | AiGoal::Bank { .. }
             | AiGoal::Salvage { .. }
             | AiGoal::Mine { .. }
-            | AiGoal::SetRig { .. }
+            | AiGoal::SetMachine { .. }
             | AiGoal::TendRig { .. }
-            | AiGoal::PackRig { .. } => true,
+            | AiGoal::PackMachine { .. }
+            | AiGoal::StealMachine { .. }
+            | AiGoal::TakeCanister { .. } => true,
             AiGoal::Collect { .. }
+            | AiGoal::Guard { .. }
             | AiGoal::Idle
             | AiGoal::ShootSeeker { .. }
             | AiGoal::ShootScout { .. }
@@ -127,9 +106,11 @@ pub(super) fn best_job(
         .chain(bank(situation, world))
         .chain(collections(situation, world))
         .chain(salvages(situation, world))
-        .chain(rigs::visit(situation, world, world.tick.0))
+        .chain(operation::visits(situation, world))
+        .chain(thefts::machines(situation, world))
+        .chain(thefts::canisters(situation, world))
         .filter(|job| job.secs <= spare_secs)
-        .chain(rigs::settings(situation, world, spare_secs))
+        .chain(operation::first_rigs(situation, world, spare_secs))
         .chain(drilling(situation, world, spare_secs).map(|(_, job)| job))
         .filter(|job| is_open(job, situation, world))
         .map(|job| {
@@ -147,28 +128,31 @@ pub(super) fn best_job(
 
 /// How far off (m) a pilot goes for jobs that count `worth` times as much to it, if others go
 /// `range` for them: farther for those it likes.
-fn reach(range: f32, worth: f32) -> f32 {
+pub(super) fn reach(range: f32, worth: f32) -> f32 {
     range * worth.max(1.0)
 }
 
 /// Whether the pilot can take a job: it hasn't just given up on it, no sentry it knows of
-/// covers the place where it would hold still for it, and it didn't just flee a stronger rival
-/// there.
+/// covers the place where it would hold still for it, it didn't just flee a stronger rival
+/// there, and it isn't too far from the operation it runs.
 pub(super) fn is_open(job: &Job, situation: &Situation, world: &GoalWorld) -> bool {
     let gave_up = job
         .goal
         .errand()
         .is_some_and(|target| situation.gave_up_on(target));
     let covered = match job.goal {
-        AiGoal::Mine { asteroid: rock } | AiGoal::SetRig { rock } => {
-            !situation.has_safe_surface(world, rock)
-        }
+        AiGoal::Mine { asteroid: rock } => !situation.has_safe_surface(world, rock),
         AiGoal::Collect { .. }
         | AiGoal::Salvage { .. }
         | AiGoal::TendRig { .. }
-        | AiGoal::PackRig { .. } => situation.is_covered(world, job.site),
+        | AiGoal::PackMachine { .. }
+        | AiGoal::StealMachine { .. }
+        | AiGoal::TakeCanister { .. } => situation.is_covered(world, job.site),
         AiGoal::Raid { .. } | AiGoal::Bank { .. } => false,
+        // It chose a spot that none covers.
+        AiGoal::SetMachine { .. } => false,
         AiGoal::Idle
+        | AiGoal::Guard { .. }
         | AiGoal::ShootSeeker { .. }
         | AiGoal::ShootScout { .. }
         | AiGoal::ShootDrone { .. }
@@ -185,7 +169,11 @@ pub(super) fn is_open(job: &Job, situation: &Situation, world: &GoalWorld) -> bo
     // Transports are soon gone, with or without the pilot.
     let near_fled_rival = !matches!(job.goal, AiGoal::Raid { .. } | AiGoal::Bank { .. })
         && situation.is_near_fled_rival(world, job.site);
-    !gave_up && !covered && !near_fled_rival
+    // It keeps an eye on its operation.
+    let strays = operation::runs_operation(situation)
+        && operation::site(situation, world)
+            .is_some_and(|site| site.distance(job.site) > world.config.guard_range);
+    !gave_up && !covered && !near_fled_rival && !strays
 }
 
 /// Whether the pilot is clamped on and drilling, or has a hatch half open, for its goal: leaving
@@ -206,9 +194,12 @@ pub(super) fn work_begun(situation: &Situation) -> bool {
         | AiGoal::CallTransport { .. }
         | AiGoal::Evacuate { .. }
         | AiGoal::Stash { .. }
-        | AiGoal::SetRig { .. }
+        | AiGoal::SetMachine { .. }
         | AiGoal::TendRig { .. }
-        | AiGoal::PackRig { .. }
+        | AiGoal::PackMachine { .. }
+        | AiGoal::StealMachine { .. }
+        | AiGoal::TakeCanister { .. }
+        | AiGoal::Guard { .. }
         | AiGoal::Raid { .. }
         | AiGoal::Bank { .. }
         | AiGoal::Collect { .. }
@@ -280,6 +271,7 @@ fn raids(situation: &Situation, world: &GoalWorld) -> impl Iterator<Item = Job> 
         .filter_map(move |(entity, transport, position, _, shield, health)| {
             let load = transport.load();
             if transport.caller == situation.ship
+                || !situation.judgement.is_enemy(transport.caller)
                 || load.is_empty()
                 || position.0.distance(situation.here)
                     > reach(config.raid_range, situation.leanings.raiding)
@@ -304,6 +296,7 @@ fn raids(situation: &Situation, world: &GoalWorld) -> impl Iterator<Item = Job> 
                 site: position.0,
                 credits: share.credits() as f32,
                 secs: approach + shooting + config.spill_secs,
+                appeal: situation.leanings.raiding,
             })
         })
 }
@@ -396,16 +389,22 @@ fn bank(situation: &Situation, world: &GoalWorld) -> impl Iterator<Item = Job> {
                     );
                     let mut crystals = canister.crystals;
                     let fitting = crystals.take(room);
-                    (!fitting.is_empty() && tow <= world.config.bank_range).then(|| Job {
-                        goal: AiGoal::Bank {
-                            canister: entity,
-                            transport: our_transport,
-                        },
-                        site: position.0,
-                        credits: fitting.credits() as f32,
-                        // Towed at half the cruise speed.
-                        secs: approach_secs(situation, world, position.0, 0.0)
-                            + tow / (world.config.cruise_speed * 0.5),
+                    let may_take = situation
+                        .judgement
+                        .may_take(situation.name, &canister.custody);
+                    (may_take && !fitting.is_empty() && tow <= world.config.bank_range).then(|| {
+                        Job {
+                            goal: AiGoal::Bank {
+                                canister: entity,
+                                transport: our_transport,
+                            },
+                            site: position.0,
+                            credits: fitting.credits() as f32,
+                            // Towed at half the cruise speed.
+                            secs: approach_secs(situation, world, position.0, 0.0)
+                                + tow / (world.config.cruise_speed * 0.5),
+                            appeal: 1.0,
+                        }
                     })
                 })
         },
@@ -438,6 +437,7 @@ fn collections(situation: &Situation, world: &GoalWorld) -> impl Iterator<Item =
                 site: position.0,
                 credits,
                 secs: approach_secs(situation, world, position.0, 0.0),
+                appeal: situation.leanings.salvaging,
             })
         })
 }
@@ -460,6 +460,7 @@ fn salvages(situation: &Situation, world: &GoalWorld) -> impl Iterator<Item = Jo
                 site: position.0,
                 credits,
                 secs: approach_secs(situation, world, position.0, standoff) + work,
+                appeal: situation.leanings.salvaging,
             }
         })
 }
@@ -539,8 +540,9 @@ pub(super) fn best_rock_to_drill(
 }
 
 /// Rocks to drill until the hold is full or the pilot has to leave, in `spare_secs`, each with
-/// its rock. How fast goes by what the rock yields beside the rigs on it. The one its own
-/// rig drills it leaves to the rig. If its ship can't clamp on, only the one it is on already.
+/// its rock. How fast goes by what the rock yields beside the rigs on it. The ones its own
+/// rigs drill it leaves to them, unless there is enough for all. If its ship can't clamp on,
+/// only the one it is on already.
 fn drilling(
     situation: &Situation,
     world: &GoalWorld,
@@ -552,8 +554,8 @@ fn drilling(
         .known_deposits(situation.survey)
         .filter(move |(rock, position, _)| {
             (situation.can_clamp || clamped == Some(*rock))
-                && situation.rig.is_none_or(|rig| rig.rock != *rock)
-                && position.distance(situation.here) <= config.mine_range
+                && position.distance(situation.here)
+                    <= reach(config.mine_range, situation.leanings.mining)
         })
         .filter_map(move |(rock, position, deposit)| {
             let setup = if clamped == Some(rock) {
@@ -563,7 +565,14 @@ fn drilling(
                     + config.drill_setup_secs
             };
             let own_rate = drill_config.rate(deposit.kind);
-            let total_rate = own_rate + rigs::rigs_rate(world, rock, deposit.kind);
+            let total_rate = own_rate + operation::rigs_rate(world, rock, deposit.kind);
+            let own_rig_drills = situation
+                .machines
+                .iter()
+                .any(|own| own.canisters_due.is_some() && own.rock == rock);
+            if own_rig_drills && deposit.richness < total_rate {
+                return None;
+            }
             let rate = deposit.yield_to(own_rate, total_rate).max(1e-6);
             let units = (situation.crystal_room as f32).min((spare_secs - setup) * rate);
             let job = Job {
@@ -571,6 +580,7 @@ fn drilling(
                 site: position,
                 credits: units * deposit.kind.credits() as f32,
                 secs: setup + units / rate,
+                appeal: situation.leanings.mining,
             };
             (units >= 1.0).then_some((rock, job))
         })

@@ -292,11 +292,12 @@ impl SynthesizerGround<'_, '_> {
         });
         let body = &self.config.body;
         let pose = site.pose(body);
+        let anything = SpatialQueryFilter::default();
         let foot_is_free = match site {
             MachineSite::OnRock { .. } => true,
-            MachineSite::InSpace(_) => self.room.is_free_for_body(body, pose),
+            MachineSite::InSpace(_) => self.room.is_free_for_body(body, pose, &anything),
         };
-        if foot_is_free && self.room.is_free(&self.config.moorings, pose) {
+        if foot_is_free && self.room.is_free(&self.config.moorings, pose, &anything) {
             Ok(site)
         } else {
             Err(SynthesizerRefusal::NoRoom)

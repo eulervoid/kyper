@@ -1185,7 +1185,7 @@ fn fit_on_double_click(
     };
 }
 
-/// Enter, South or a click on a row or a slot. A click activates it while it is [`Pressed`].
+/// Enter, confirm or a click on a row or a slot. A click activates it while it is [`Pressed`].
 fn act_on_confirm(
     activate: On<Activate>,
     stash_press: Res<StashPress>,

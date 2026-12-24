@@ -39,6 +39,10 @@
 //! their order (the names of `ShipColor`).
 //! `KYPER_STEERING=absolute|relative|point` presets the steering scheme of the local
 //! players, on keyboard and mouse as well as on gamepads.
+//! `KYPER_CONTROLLER=xbox|playstation|switch` sets the type of every controller: what prompts
+//! call its buttons, and which ones confirm and cancel. In `KYPER_SCREENSHOT` runs the first
+//! local player then plays with a made-up one, so the prompts show with none connected, and
+//! `KYPER_PRESS` presses its buttons (`enter` confirms, `escape` is Start, the arrows are the d-pad).
 //!
 //! For screenshots that come out the same every run (to compare before and after a
 //! change): `KYPER_SEED=<n>` starts every match with that world seed, so the asteroid
@@ -149,8 +153,9 @@ use bevy::{
     camera::{ImageRenderTarget, RenderTarget},
     diagnostic::FrameCount,
     input::{
-        ButtonState,
+        ButtonState, InputSystems,
         common_conditions::input_toggle_active,
+        gamepad::{RawGamepadButtonChangedEvent, RawGamepadEvent},
         keyboard::{Key, KeyboardInput},
     },
     prelude::*,
@@ -176,10 +181,13 @@ use kyper_sim::is_authoritative;
 use lightyear::prelude::{LocalId, MessageSender};
 
 use crate::base_station::{ServerProfile, Tab};
+use crate::button_labels::{ButtonLayout, ButtonLayouts, LayoutChoice, PadButton};
 use crate::camera::{CompositeCamera, FollowCamera, PlayerView};
+use crate::device_takeover::DeviceTakeover;
 use crate::hud::{HudNotice, HudPrompts};
 use crate::input::{ControlledShip, HeldInput, HeldPress, PlayerController};
 use crate::livery;
+use crate::match_menu::MENU_BUTTON;
 use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster};
 use crate::ui::{self, UiFont, colors};
 use crate::{GameState, LocalShip, LocalShips, net};
@@ -246,6 +254,18 @@ pub fn plugin(app: &mut App) {
         trace_triggers.run_if(|| std::env::var_os("KYPER_TRIGGER_TRACE").is_some()),
     )
     .add_systems(PostStartup, render_offscreen_for_screenshot)
+    .add_systems(
+        Startup,
+        connect_made_up_gamepad
+            .run_if(|| screenshot_requested() && std::env::var_os("KYPER_CONTROLLER").is_some()),
+    )
+    .add_systems(
+        PreUpdate,
+        set_controller_type
+            .run_if(|| std::env::var_os("KYPER_CONTROLLER").is_some())
+            .after(InputSystems)
+            .before(DeviceTakeover),
+    )
     .add_systems(
         Update,
         screenshot_and_exit
@@ -690,6 +710,42 @@ fn ready_once_seated(
     }
 }
 
+/// `KYPER_CONTROLLER`, see the module docs.
+fn controller_type_from_env() -> Option<ButtonLayout> {
+    match std::env::var("KYPER_CONTROLLER").ok()?.as_str() {
+        "xbox" => Some(ButtonLayout::Xbox),
+        "playstation" => Some(ButtonLayout::PlayStation),
+        "switch" => Some(ButtonLayout::Nintendo),
+        other => {
+            warn!("KYPER_CONTROLLER: no type named {other:?} (xbox, playstation, switch)");
+            None
+        }
+    }
+}
+
+/// Every gamepad that connects is of the type `KYPER_CONTROLLER` names.
+fn set_controller_type(
+    mut commands: Commands,
+    connected: Query<Entity, (Added<Gamepad>, Without<LayoutChoice>)>,
+) {
+    if connected.is_empty() {
+        return;
+    }
+    if let Some(layout) = controller_type_from_env() {
+        for gamepad in &connected {
+            commands
+                .entity(gamepad)
+                .insert(LayoutChoice::Chosen(layout));
+        }
+    }
+}
+
+/// The first local player of a screenshot run plays with a gamepad nobody holds.
+fn connect_made_up_gamepad(mut commands: Commands, mut roster: ResMut<Roster>) {
+    let gamepad = commands.spawn((Name::new("Made-up gamepad"), Gamepad::default()));
+    roster.take_over(InputDevice::Gamepad(gamepad.id()));
+}
+
 /// `KYPER_PRESS`, see the module docs: a key every half second, once the loading screen is gone.
 ///
 /// After slow frames several keys are due at once. They still go out a few frames apart: a key
@@ -698,7 +754,11 @@ fn press_menu_keys(
     time: Res<Time<Real>>,
     frames: Res<FrameCount>,
     window: Single<Entity, With<PrimaryWindow>>,
+    roster: Res<Roster>,
+    layouts: ButtonLayouts,
     mut keyboard: MessageWriter<KeyboardInput>,
+    mut gamepads: MessageWriter<RawGamepadEvent>,
+    mut held_button: Local<Option<(Entity, GamepadButton)>>,
     mut elapsed_secs: Local<f32>,
     mut pressed: Local<usize>,
     mut last_press_frame: Local<u32>,
@@ -710,6 +770,15 @@ fn press_menu_keys(
     if frames.0.wrapping_sub(*last_press_frame) < FRAMES_BETWEEN {
         return;
     }
+    let mut set_button = |gamepad, button, value| {
+        let change = RawGamepadButtonChangedEvent::new(gamepad, button, value);
+        gamepads.write(RawGamepadEvent::Button(change));
+    };
+    if let Some((gamepad, button)) = held_button.take() {
+        *last_press_frame = frames.0;
+        set_button(gamepad, button, 0.0);
+        return;
+    }
     let due = ((*elapsed_secs - FIRST_SECS) / EACH_SECS).max(0.0) as usize;
     let value = std::env::var("KYPER_PRESS").unwrap_or_default();
     // A wait takes the place of two keys.
@@ -719,23 +788,42 @@ fn press_menu_keys(
     };
     *pressed += 1;
     *last_press_frame = frames.0;
-    let (key_code, logical_key) = match name {
+    let letter = |letter: &str| Key::Character(letter.into());
+    let (key_code, logical_key, button) = match name {
         "" => return,
-        "up" => (KeyCode::ArrowUp, Key::ArrowUp),
-        "down" => (KeyCode::ArrowDown, Key::ArrowDown),
-        "left" => (KeyCode::ArrowLeft, Key::ArrowLeft),
-        "right" => (KeyCode::ArrowRight, Key::ArrowRight),
-        "enter" => (KeyCode::Enter, Key::Enter),
-        "escape" => (KeyCode::Escape, Key::Escape),
-        "q" => (KeyCode::KeyQ, Key::Character("q".into())),
-        "e" => (KeyCode::KeyE, Key::Character("e".into())),
-        "p" => (KeyCode::KeyP, Key::Character("p".into())),
-        "x" => (KeyCode::KeyX, Key::Character("x".into())),
+        "up" => (KeyCode::ArrowUp, Key::ArrowUp, GamepadButton::DPadUp.into()),
+        "down" => (
+            KeyCode::ArrowDown,
+            Key::ArrowDown,
+            GamepadButton::DPadDown.into(),
+        ),
+        "left" => (
+            KeyCode::ArrowLeft,
+            Key::ArrowLeft,
+            GamepadButton::DPadLeft.into(),
+        ),
+        "right" => (
+            KeyCode::ArrowRight,
+            Key::ArrowRight,
+            GamepadButton::DPadRight.into(),
+        ),
+        "enter" => (KeyCode::Enter, Key::Enter, PadButton::Confirm),
+        "escape" => (KeyCode::Escape, Key::Escape, MENU_BUTTON.into()),
+        "q" => (KeyCode::KeyQ, letter("q"), ui::PREVIOUS_TAB_BUTTON.into()),
+        "e" => (KeyCode::KeyE, letter("e"), ui::NEXT_TAB_BUTTON.into()),
+        "p" => (KeyCode::KeyP, letter("p"), ui::SWITCH_PLAYER_BUTTON.into()),
+        "x" => (KeyCode::KeyX, letter("x"), ui::QUICK_MOVE_BUTTON.into()),
         other => {
             warn!("KYPER_PRESS: no key {other:?}");
             return;
         }
     };
+    if let InputDevice::Gamepad(gamepad) = roster.first_device() {
+        let button = layouts.of_gamepad(gamepad).position(button);
+        set_button(gamepad, button, 1.0);
+        *held_button = Some((gamepad, button));
+        return;
+    }
     for state in [ButtonState::Pressed, ButtonState::Released] {
         keyboard.write(KeyboardInput {
             key_code,

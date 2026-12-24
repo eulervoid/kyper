@@ -48,7 +48,7 @@ use kyper_profile::{gear_price, price, repair_cost, sell_price};
 use kyper_sim::prelude::*;
 use lightyear::prelude::{LocalId, MessageSender};
 
-use crate::button_labels::ButtonLabels;
+use crate::button_labels::{ButtonLabels, ButtonLayout, ButtonLayouts};
 use crate::child_server::ChildServer;
 use crate::graphics::{GraphicsMode, RenderScale};
 use crate::headline::{HeadlineKind, HeadlineSize, headline};
@@ -558,6 +558,7 @@ fn open_page(
     session: Res<net::Session>,
     child: Option<Res<ChildServer>>,
     font: Res<UiFont>,
+    layouts: ButtonLayouts,
     page: Single<(Entity, &mut Page)>,
     listed_controls: Query<Entity, With<ListedControls>>,
     parents: Query<&ChildOf>,
@@ -608,7 +609,7 @@ fn open_page(
     }
     let device = shown_device(&roster, content.player);
     if content.tab == Tab::Settings {
-        spawn_listed_controls(&mut commands, device)
+        spawn_listed_controls(&mut commands, device, layouts.of_device(device))
             .insert((ListedControls, DespawnOnExit(GameState::BaseStation)));
     }
     commands
@@ -627,7 +628,7 @@ fn open_page(
                     settings.spawn(font.label("Settings"));
                     settings
                         .spawn(list())
-                        .with_children(|rows| spawn_preference_rows(rows, &font));
+                        .with_children(|rows| spawn_preference_rows(rows, &font, device));
                 });
                 page.spawn(ControlList::bundle(device));
             }
@@ -641,26 +642,34 @@ fn shown_device(roster: &Roster, player: usize) -> InputDevice {
     device.unwrap_or(roster.first_device())
 }
 
-/// Another device took over: the settings list its controls.
+/// Another device took over, or its gamepad's layout changed: the settings are about it, and
+/// list its controls.
 fn list_controls_of_device(
     mut commands: Commands,
     roster: Res<Roster>,
+    layouts: ButtonLayouts,
     player: Res<ShownPlayer>,
     mut lists: Query<(Entity, &mut ControlList)>,
-    listed_controls: Query<Entity, With<ListedControls>>,
+    mut preferences: Query<&mut Preference>,
+    listed_controls: Query<(Entity, &ButtonLayout), With<ListedControls>>,
 ) {
     let device = shown_device(&roster, player.0);
+    let layout = layouts.of_device(device);
     for (entity, mut list) in &mut lists {
-        if list.0 == device {
+        let bound_for_layout = listed_controls.iter().all(|(_, bound)| *bound == layout);
+        if list.0 == device && bound_for_layout {
             continue;
+        }
+        for mut preference in &mut preferences {
+            preference.show_device(device);
         }
         list.0 = device;
         // Emptied, it fills anew.
         commands.entity(entity).despawn_related::<Children>();
-        for controls in &listed_controls {
+        for (controls, _) in &listed_controls {
             commands.entity(controls).despawn();
         }
-        spawn_listed_controls(&mut commands, device)
+        spawn_listed_controls(&mut commands, device, layout)
             .insert((ListedControls, DespawnOnExit(GameState::BaseStation)));
     }
 }

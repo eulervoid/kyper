@@ -68,7 +68,7 @@ impl TradeKind {
 }
 
 /// Trades one `thing` for the shown player, if they can ([`Trade::requests`]). On a row, what its
-/// button and Enter or South on it do.
+/// button and Enter or confirm on it do.
 #[derive(Component, Event, Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Trade {
     kind: TradeKind,
@@ -264,7 +264,7 @@ fn button(font: &UiFont, caption: &str) -> impl Bundle {
     )
 }
 
-/// Enter or South on the focused row. A click activates the row too, while it is [`Pressed`],
+/// Enter or confirm on the focused row. A click activates the row too, while it is [`Pressed`],
 /// but only focuses it.
 fn trade_on_confirm(
     activate: On<Activate>,

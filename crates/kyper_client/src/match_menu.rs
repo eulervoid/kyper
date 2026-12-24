@@ -5,7 +5,7 @@
 //!
 //! Either local player opens it with their own device; it covers every view, and whoever
 //! opened it navigates it. Start or Escape on any local device closes it again, as does
-//! East. While it is open the ships get neutral input, and once it closes
+//! the cancel button. While it is open the ships get neutral input, and once it closes
 //! their buttons stay off until released ([`ShipInputGate`]).
 //!
 //! A local match pauses under the menu: virtual time stops, and with it the fixed-step
@@ -19,7 +19,7 @@ use bevy::{
 };
 use kyper_sim::prelude::*;
 
-use crate::button_labels::ButtonLabels;
+use crate::button_labels::{ButtonLabels, ButtonLayout, ButtonLayouts, PadButton};
 use crate::device_takeover::DeviceTakeover;
 use crate::headline::{HeadlineKind, HeadlineSize, headline};
 use crate::input::{PlayerController, ShipInputGate};
@@ -34,7 +34,7 @@ const MENU_KEY: KeyCode = KeyCode::Escape;
 pub const MENU_KEY_LABEL: &str = "ESC";
 pub const MENU_BUTTON: GamepadButton = GamepadButton::Start;
 /// Closes the menu too; the keyboard has no such key.
-pub const BACK_BUTTON: GamepadButton = GamepadButton::East;
+pub const BACK_BUTTON: PadButton = PadButton::Cancel;
 const MENU_WIDTH: f32 = 900.0;
 const ACTIONS_WIDTH: f32 = 250.0;
 
@@ -103,7 +103,7 @@ impl MenuMode {
 enum MenuPress {
     /// Start / Escape: opens the menu, or closes it.
     Menu,
-    /// East: closes it.
+    /// The cancel button: closes it.
     Back,
 }
 
@@ -121,10 +121,14 @@ impl MatchMenu {
 }
 
 /// `KYPER_MENU=1` opens the menu as the match starts, for screenshots.
-fn open_from_env(session: Res<net::Session>, mut next_menu: ResMut<NextState<MatchMenu>>) {
+fn open_from_env(
+    session: Res<net::Session>,
+    roster: Res<Roster>,
+    mut next_menu: ResMut<NextState<MatchMenu>>,
+) {
     if std::env::var("KYPER_MENU").is_ok_and(|value| value == "1") {
         next_menu.set(MatchMenu::Open {
-            opener: InputDevice::KeyboardMouse,
+            opener: roster.first_device(),
             mode: MenuMode::for_session(*session),
         });
     }
@@ -147,29 +151,33 @@ fn follow_takeover(
     }
 }
 
-/// Start / Escape and East from the local players' devices.
+/// Start / Escape and the cancel button from the local players' devices. That is the one their
+/// ships' actions are bound for: the press that changes a gamepad's type still counts as what it
+/// was, so it doesn't also close the menu.
 fn toggle_menu(
     keys: Res<ButtonInput<KeyCode>>,
     gamepads: Query<&Gamepad>,
-    controllers: Query<&InputDevice, With<PlayerController>>,
+    controllers: Query<(&InputDevice, &ButtonLayout), With<PlayerController>>,
     session: Res<net::Session>,
     menu: Res<State<MatchMenu>>,
     mut next_menu: ResMut<NextState<MatchMenu>>,
 ) {
-    let press = |device: InputDevice| match device {
+    let press = |device: InputDevice, layout: ButtonLayout| match device {
         InputDevice::KeyboardMouse => keys.just_pressed(MENU_KEY).then_some(MenuPress::Menu),
         InputDevice::Gamepad(gamepad) => {
             let gamepad = gamepads.get(gamepad).ok()?;
             if gamepad.just_pressed(MENU_BUTTON) {
                 Some(MenuPress::Menu)
             } else {
-                gamepad.just_pressed(BACK_BUTTON).then_some(MenuPress::Back)
+                gamepad
+                    .just_pressed(layout.position(BACK_BUTTON))
+                    .then_some(MenuPress::Back)
             }
         }
     };
     let mut current = *menu.get();
-    for &device in &controllers {
-        if let Some(press) = press(device) {
+    for (&device, &layout) in &controllers {
+        if let Some(press) = press(device, layout) {
             current = current.after(press, device, MenuMode::for_session(*session));
         }
     }
@@ -197,6 +205,7 @@ fn show_menu(
     mut commands: Commands,
     menu: Option<Res<State<MatchMenu>>>,
     font: Res<UiFont>,
+    layouts: ButtonLayouts,
     roster: Res<Roster>,
     screens: Query<Entity, With<MenuScreen>>,
     mut gates: Query<&mut ShipInputGate>,
@@ -226,7 +235,7 @@ fn show_menu(
         gate.set_if_neq(ShipInputGate::Blocked);
     }
 
-    ui::spawn_menu_controller(&mut commands, opener)
+    ui::spawn_menu_controller(&mut commands, opener, layouts.of_device(opener))
         .insert((MenuScreen, DespawnOnExit(MatchState::Running)));
 
     let font = &*font;
@@ -314,7 +323,7 @@ fn show_menu(
                                     flex_direction: FlexDirection::Column,
                                     ..default()
                                 })
-                                .with_children(|rows| spawn_preference_rows(rows, font));
+                                .with_children(|rows| spawn_preference_rows(rows, font, opener));
                         });
                         body.spawn(ControlList::bundle(opener));
                     });
@@ -400,7 +409,17 @@ fn pause_local_match(menu: Option<Res<State<MatchMenu>>>, mut time: ResMut<Time<
 
 #[cfg(test)]
 mod tests {
+    use bevy::input::{
+        InputPlugin,
+        gamepad::{
+            GamepadConnection, GamepadConnectionEvent, RawGamepadButtonChangedEvent,
+            RawGamepadEvent,
+        },
+    };
+    use bevy::state::app::StatesPlugin;
+
     use super::*;
+    use crate::button_labels::LayoutChoice;
 
     const PAD: InputDevice = InputDevice::Gamepad(Entity::PLACEHOLDER);
 
@@ -416,7 +435,7 @@ mod tests {
         let other = InputDevice::KeyboardMouse;
         assert_eq!(press(OPEN, MenuPress::Menu, other), MatchMenu::Closed);
         assert_eq!(press(OPEN, MenuPress::Back, PAD), MatchMenu::Closed);
-        // East brakes the turn in a match, it doesn't open the menu.
+        // The cancel button holds the heading in a match, it doesn't open the menu.
         assert_eq!(
             press(MatchMenu::Closed, MenuPress::Back, PAD),
             MatchMenu::Closed
@@ -432,5 +451,71 @@ mod tests {
             }),
             MenuMode::Overlay
         );
+    }
+
+    /// The menu open in a match for a player on a gamepad, whose confirm button is pressed on
+    /// the CONTROLLER row: it changes the type in the same frame. Returns the app and the pad.
+    fn app_with_open_menu(bound: ButtonLayout, chosen: ButtonLayout) -> (App, Entity) {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin, InputPlugin))
+            .insert_state(GameState::Match)
+            .insert_state(MatchState::Running)
+            .insert_resource(net::Session::Local)
+            .add_sub_state::<MatchMenu>()
+            .add_systems(Update, toggle_menu);
+        let gamepad = app.world_mut().spawn_empty().id();
+        app.world_mut().write_message(GamepadConnectionEvent::new(
+            gamepad,
+            GamepadConnection::Connected {
+                name: "test".into(),
+                vendor_id: None,
+                product_id: None,
+            },
+        ));
+        let device = InputDevice::Gamepad(gamepad);
+        app.world_mut().spawn((PlayerController, device, bound));
+        app.world_mut()
+            .resource_mut::<NextState<MatchMenu>>()
+            .set(MatchMenu::Open {
+                opener: device,
+                mode: MenuMode::Pause,
+            });
+        app.update();
+        app.world_mut()
+            .entity_mut(gamepad)
+            .insert(LayoutChoice::Chosen(chosen));
+        (app, gamepad)
+    }
+
+    fn closes_with(app: &mut App, gamepad: Entity, button: GamepadButton) -> bool {
+        app.world_mut()
+            .write_message(RawGamepadEvent::Button(RawGamepadButtonChangedEvent::new(
+                gamepad, button, 1.0,
+            )));
+        app.update();
+        app.update();
+        *app.world().resource::<State<MatchMenu>>().get() == MatchMenu::Closed
+    }
+
+    #[test]
+    fn only_cancel_closes_the_menu_on_each_layout() {
+        for layout in [
+            ButtonLayout::Xbox,
+            ButtonLayout::Nintendo,
+            ButtonLayout::PlayStation,
+        ] {
+            let (mut app, gamepad) = app_with_open_menu(layout, layout);
+            let confirm = layout.position(PadButton::Confirm);
+            assert!(!closes_with(&mut app, gamepad, confirm), "{layout:?}");
+            let cancel = layout.position(PadButton::Cancel);
+            assert!(closes_with(&mut app, gamepad, cancel), "{layout:?}");
+        }
+    }
+
+    /// The press that steps the type from SWITCH to XBOX is East, which cancels from then on.
+    #[test]
+    fn the_press_that_changes_the_type_leaves_the_menu_open() {
+        let (mut app, gamepad) = app_with_open_menu(ButtonLayout::Nintendo, ButtonLayout::Xbox);
+        assert!(!closes_with(&mut app, gamepad, GamepadButton::East));
     }
 }

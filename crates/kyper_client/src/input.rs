@@ -26,7 +26,7 @@ use kyper_sim::salvage::HatchContents;
 use lightyear::prelude::PredictionSystems;
 use lightyear::prelude::input::native::ActionState;
 
-use crate::button_labels::{ButtonLabels, ButtonLayout};
+use crate::button_labels::{ButtonLabels, ButtonLayout, ButtonLayouts, PadButton};
 use crate::camera::ViewArea;
 use crate::device_takeover::DeviceTakeover;
 use crate::inventory_overlay::{
@@ -130,7 +130,7 @@ struct ToggleInventory;
 #[action_output(Vec2)]
 struct InventoryMove;
 
-/// The overlay's South: takes, uses, equips, swaps; held, moves crystals to or from a
+/// The overlay's confirm button: takes, uses, equips, swaps; held, moves crystals to or from a
 /// canister.
 #[derive(InputAction)]
 #[action_output(f32)]
@@ -141,7 +141,7 @@ struct InventoryConfirm;
 #[action_output(f32)]
 struct InventoryThrow;
 
-/// The overlay's East: back out of making room, or close.
+/// The overlay's cancel button: back out of making room, or close.
 #[derive(InputAction)]
 #[action_output(f32)]
 struct InventoryBack;
@@ -150,14 +150,15 @@ struct InventoryBack;
 pub const INVENTORY_KEY: &str = "I";
 pub const INVENTORY_BUTTON: GamepadButton = GamepadButton::Select;
 
-/// The hold heading button, for prompts.
+/// The hold heading button, for prompts. It goes with cancel as [`ATTACH_BUTTON`] goes with
+/// confirm, so the two are never the same one.
 pub const HOLD_HEADING_KEY_LABEL: &str = "SHIFT";
-pub const HOLD_HEADING_BUTTON: GamepadButton = GamepadButton::East;
+pub const HOLD_HEADING_BUTTON: PadButton = PadButton::Cancel;
 
 /// The attach button, for prompts: on the keyboard E, the key for all that a ship does with
 /// what is in front of it.
 pub const ATTACH_KEY: &str = "E";
-pub const ATTACH_BUTTON: GamepadButton = GamepadButton::South;
+pub const ATTACH_BUTTON: PadButton = PadButton::Confirm;
 
 /// The take button, for prompts: E too ([`TakeButton`]), or the left bumper, which is free
 /// while flying.
@@ -278,7 +279,7 @@ enum ItemPress {
     },
 }
 
-/// Buttons that the item menu or the inventory overlay took while open (South, the left
+/// Buttons that the item menu or the inventory overlay took while open (confirm, the left
 /// click, the d-pad and the other face buttons): they stay off for the ship until
 /// released, so closing either doesn't drill, fire or call the evac.
 #[derive(Component, Default, Clone, Copy)]
@@ -632,8 +633,8 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             PreUpdate,
             (
-                follow_takeover
-                    .run_if(resource_exists_and_changed::<Roster>)
+                follow_device
+                    .run_if(resource_exists::<Roster>)
                     .after(DeviceTakeover)
                     .before(EnhancedInputSystems::Prepare)
                     .before(keep_own_device_bindings),
@@ -677,7 +678,7 @@ pub fn gamepad_filter(device: InputDevice) -> GamepadDevice {
 
 /// Removes keyboard and mouse bindings from contexts that belong to a gamepad player.
 /// (BEI filters gamepads per context with `GamepadDevice`, but not the keyboard.)
-fn keep_own_device_bindings(
+pub(crate) fn keep_own_device_bindings(
     mut commands: Commands,
     bindings: Query<(Entity, &Binding, &BindingOf), Added<Binding>>,
     ship_actions: Query<&ActionOf<PlayerController>>,
@@ -709,8 +710,13 @@ fn keep_own_device_bindings(
     }
 }
 
-/// The ship's actions, on every device: [`keep_own_device_bindings`] picks the bindings.
-fn ship_actions() -> impl Scene {
+/// The ship's actions, on every device: [`keep_own_device_bindings`] picks the bindings. On a
+/// gamepad they are bound for `layout`.
+fn ship_actions(layout: ButtonLayout) -> impl Scene {
+    let attach = layout.position(ATTACH_BUTTON);
+    let hold_heading = layout.position(HOLD_HEADING_BUTTON);
+    let confirm = layout.position(PadButton::Confirm);
+    let cancel = layout.position(PadButton::Cancel);
     bsn! {
             Actions<PlayerController> [
                 Action::<Thrust>::new()
@@ -746,7 +752,7 @@ fn ship_actions() -> impl Scene {
                 Bindings [
                     Binding(KeyCode::ShiftLeft)
                     --
-                    Binding(HOLD_HEADING_BUTTON)
+                    Binding({hold_heading})
                 ]
                 --
                 Action::<Fire>::new()
@@ -800,7 +806,7 @@ fn ship_actions() -> impl Scene {
                 Bindings [
                     Binding(KeyCode::KeyE)
                     --
-                    Binding(ATTACH_BUTTON)
+                    Binding({attach})
                 ]
                 --
                 Action::<Beacon>::new()
@@ -872,7 +878,7 @@ fn ship_actions() -> impl Scene {
                 Bindings [
                     Binding(KeyCode::Enter)
                     --
-                    Binding(GamepadButton::South)
+                    Binding({confirm})
                 ]
                 --
                 Action::<InventoryThrow>::new()
@@ -887,29 +893,36 @@ fn ship_actions() -> impl Scene {
                 Action::<InventoryBack>::new()
                 ControlName(ControlGroup::Inventory, "BACK / CLOSE")
                 ~Press::new(BUTTON_ACTUATION)
-                Bindings [ Binding(GamepadButton::East) ]
+                Bindings [ Binding({cancel}) ]
             ]
     }
 }
 
 /// The ship's actions on `device`, driving nothing yet.
-fn spawn_ship_actions<'a>(commands: &'a mut Commands, device: InputDevice) -> EntityCommands<'a> {
-    let mut controller = commands.spawn_scene(ship_actions());
-    controller.insert((PlayerController, device, gamepad_filter(device)));
+fn spawn_ship_actions<'a>(
+    commands: &'a mut Commands,
+    device: InputDevice,
+    layout: ButtonLayout,
+) -> EntityCommands<'a> {
+    let mut controller = commands.spawn_scene(ship_actions(layout));
+    controller.insert((PlayerController, device, layout, gamepad_filter(device)));
     controller
 }
 
-/// The ship of a player who is alone goes on with the device they took over with. Whatever
-/// the old one held is let go, and the new one's buttons stay off until released, so the
-/// press that took over does nothing. The lights, an open inventory overlay and a beam it
+/// The ship of a player who is alone goes on with the device they took over with, and every
+/// ship with the buttons of its gamepad's layout when that changes. Whatever was held is let
+/// go, and the buttons stay off until released, so the press that took over, or one that means
+/// something else now, does nothing. The lights, an open inventory overlay and a beam it
 /// locked stay as they are.
-fn follow_takeover(
+fn follow_device(
     mut commands: Commands,
     roster: Res<Roster>,
+    layouts: ButtonLayouts,
     mut controllers: Query<
         (
             Entity,
             &InputDevice,
+            &ButtonLayout,
             &mut ShipInputGate,
             &mut ItemMenu,
             &mut BeamLock,
@@ -920,13 +933,10 @@ fn follow_takeover(
         With<PlayerController>,
     >,
 ) {
-    let device = match roster.local_players() {
-        LocalPlayers::One(device) => device,
-        LocalPlayers::AddingSecond { .. } | LocalPlayers::Two { .. } => return,
-    };
     for (
         controller,
-        old_device,
+        &old_device,
+        &old_layout,
         mut gate,
         mut menu,
         mut beam_lock,
@@ -935,14 +945,19 @@ fn follow_takeover(
         mut presses,
     ) in &mut controllers
     {
-        if *old_device == device {
+        let device = match roster.local_players() {
+            LocalPlayers::One(device) => device,
+            LocalPlayers::AddingSecond { .. } | LocalPlayers::Two { .. } => old_device,
+        };
+        let layout = layouts.of_device(device);
+        if (device, layout) == (old_device, old_layout) {
             continue;
         }
         commands
             .entity(controller)
             .despawn_related::<Actions<PlayerController>>()
-            .insert((device, gamepad_filter(device)))
-            .apply_scene(ship_actions());
+            .insert((device, layout, gamepad_filter(device)))
+            .apply_scene(ship_actions(layout));
         match *gate {
             ShipInputGate::Passing => *gate = ShipInputGate::AwaitingRelease,
             ShipInputGate::Blocked | ShipInputGate::AwaitingRelease => {}
@@ -963,8 +978,9 @@ fn follow_takeover(
 pub fn spawn_listed_controls<'a>(
     commands: &'a mut Commands,
     device: InputDevice,
+    layout: ButtonLayout,
 ) -> EntityCommands<'a> {
-    let mut controller = spawn_ship_actions(commands, device);
+    let mut controller = spawn_ship_actions(commands, device, layout);
     controller.insert(ContextActivity::<PlayerController>::INACTIVE);
     controller
 }
@@ -972,10 +988,11 @@ pub fn spawn_listed_controls<'a>(
 pub fn spawn_local_controller(
     commands: &mut Commands,
     device: InputDevice,
+    layout: ButtonLayout,
     ship: Entity,
     camera: Entity,
 ) -> Entity {
-    spawn_ship_actions(commands, device)
+    spawn_ship_actions(commands, device, layout)
         .insert((
             ControlledShip(ship),
             ControllerCamera(camera),
@@ -1256,7 +1273,7 @@ fn write_ship_input(
                 .map(|p| p - ship_position),
         };
 
-        // While the menu is open, South and a right stick click (a left click on the
+        // While the menu is open, confirm and a right stick click (a left click on the
         // keyboard) use the highlighted item instead of drilling, toggling lights or firing.
         let menu_was_open = menu.is_open();
         let attach_pressed = pressed(ctrl_actions, &actions.attach);
@@ -1286,7 +1303,7 @@ fn write_ship_input(
         };
         let menu_open = menu_was_open || menu.is_open();
 
-        // The inventory overlay takes the d-pad and the face buttons while open (South only
+        // The inventory overlay takes the d-pad and the face buttons while open (confirm only
         // while the item menu isn't), and the clicks on it.
         let overlay_was_open = overlay.is_open();
         if beam_target.is_none() {
@@ -1347,7 +1364,7 @@ fn write_ship_input(
         spent.fire = cursor_fire && (spent.fire || menu_open);
         spent.beacon = beacon_pressed && (spent.beacon || overlay_open);
         spent.reel = reel_pressed && (spent.reel || overlay_open);
-        // The overlay takes East, but not Shift.
+        // The overlay takes the cancel button, but not Shift.
         let overlay_takes_hold_heading = overlay_open && matches!(device, InputDevice::Gamepad(_));
         spent.hold_heading =
             hold_heading_pressed && (spent.hold_heading || overlay_takes_hold_heading);
@@ -1748,7 +1765,7 @@ impl ShipControls<'_, '_> {
         };
         let layout = match device {
             InputDevice::KeyboardMouse => None,
-            InputDevice::Gamepad(gamepad) => Some(self.labels.layout(gamepad)),
+            InputDevice::Gamepad(gamepad) => Some(self.labels.layouts.of_gamepad(gamepad)),
         };
         let scheme = self.steering.scheme(device);
         self.actions
@@ -1892,6 +1909,7 @@ mod tests {
     use kyper_sim::salvage::{Loot, SalvageSpot};
 
     use super::*;
+    use crate::button_labels::LayoutChoice;
     use crate::device_takeover;
     use crate::inventory_overlay::{NearbyRow, RowKey};
 
@@ -1938,7 +1956,7 @@ mod tests {
             .id();
         let camera = world.spawn_empty().id();
         let mut commands = world.commands();
-        spawn_local_controller(&mut commands, device, ship, camera);
+        spawn_local_controller(&mut commands, device, ButtonLayout::Xbox, ship, camera);
         world.flush();
         app.update();
         ship
@@ -2943,12 +2961,127 @@ mod tests {
         app.finish();
         spawn_player(&mut app, InputDevice::KeyboardMouse);
         let world = app.world_mut();
-        crate::ui::spawn_menu_controller(&mut world.commands(), InputDevice::KeyboardMouse);
+        crate::ui::spawn_menu_controller(
+            &mut world.commands(),
+            InputDevice::KeyboardMouse,
+            ButtonLayout::Xbox,
+        );
         world.flush();
         for binding in world.query::<&Binding>().iter(world) {
             if let Binding::Keyboard { key, .. } = *binding {
                 assert!(device_takeover::TAKEOVER_KEYS.contains(&key), "{key:?}");
             }
         }
+    }
+
+    const LAYOUTS: [ButtonLayout; 3] = [
+        ButtonLayout::Xbox,
+        ButtonLayout::Nintendo,
+        ButtonLayout::PlayStation,
+    ];
+
+    fn choose_layout(app: &mut App, gamepad: Entity, layout: ButtonLayout) {
+        app.world_mut()
+            .entity_mut(gamepad)
+            .insert(LayoutChoice::Chosen(layout));
+        app.update();
+    }
+
+    /// A pad's player in a running match, steering by [`SteeringScheme::Relative`].
+    fn app_with_layout(layout: ButtonLayout) -> (App, Entity, Entity) {
+        let (mut app, ship, gamepad) = app_with_takeover();
+        app.world_mut().resource_mut::<SteeringByDevice>().gamepad = SteeringScheme::Relative;
+        choose_layout(&mut app, gamepad, layout);
+        for value in [1.0, 0.0] {
+            set_trigger(&mut app, gamepad, GamepadButton::Mode, value);
+        }
+        app.update();
+        (app, ship, gamepad)
+    }
+
+    /// Whether the ship attaches, and whether it holds its heading while the stick is right.
+    fn attaches_and_holds(app: &App, ship: Entity) -> (bool, bool) {
+        let (_, turn) = relative(app, ship);
+        (input(app, ship).attach, turn == 0.0)
+    }
+
+    #[test]
+    fn confirm_attaches_and_cancel_holds_the_heading_on_each_layout() {
+        for layout in LAYOUTS {
+            let (mut app, ship, gamepad) = app_with_layout(layout);
+            set_left_stick(&mut app, gamepad, Vec2::X);
+            for (button, expected) in [
+                (PadButton::Confirm, (true, false)),
+                (PadButton::Cancel, (false, true)),
+            ] {
+                let button = layout.position(button);
+                set_trigger(&mut app, gamepad, button, 1.0);
+                assert_eq!(attaches_and_holds(&app, ship), expected, "{layout:?}");
+                set_trigger(&mut app, gamepad, button, 0.0);
+                assert_eq!(attaches_and_holds(&app, ship), (false, false), "{layout:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn confirm_and_cancel_act_in_the_overlay_on_each_layout() {
+        for layout in LAYOUTS {
+            let (mut app, ship, gamepad) = app_with_layout(layout);
+            let flare = app
+                .world_mut()
+                .spawn((Pickup::Item(ItemKind::Flare), GlobalTransform::default()))
+                .id();
+            set_trigger(&mut app, gamepad, INVENTORY_BUTTON, 1.0);
+            set_trigger(&mut app, gamepad, INVENTORY_BUTTON, 0.0);
+            let confirm = layout.position(PadButton::Confirm);
+            set_trigger(&mut app, gamepad, confirm, 1.0);
+            let take = Some(InventoryAction::Take(flare));
+            assert_eq!(input(&app, ship).inventory, take, "{layout:?}");
+            assert!(overlay(&mut app).is_open(), "{layout:?}");
+            set_trigger(&mut app, gamepad, confirm, 0.0);
+            let cancel = layout.position(PadButton::Cancel);
+            set_trigger(&mut app, gamepad, cancel, 1.0);
+            assert!(!overlay(&mut app).is_open(), "{layout:?}");
+        }
+    }
+
+    /// South held while its meaning changes neither attaches nor holds the heading until it
+    /// is pressed again.
+    #[test]
+    fn changing_the_layout_waits_for_the_release_of_what_is_held() {
+        let (mut app, ship, gamepad) = app_with_layout(ButtonLayout::Nintendo);
+        let south = GamepadButton::South;
+        set_trigger(&mut app, gamepad, south, 1.0);
+        choose_layout(&mut app, gamepad, ButtonLayout::Xbox);
+        app.update();
+        assert!(!input(&app, ship).attach, "held through the change");
+        set_trigger(&mut app, gamepad, south, 0.0);
+        assert!(!input(&app, ship).attach);
+        set_trigger(&mut app, gamepad, south, 1.0);
+        assert!(input(&app, ship).attach);
+    }
+
+    /// In split-screen the one's choice leaves the other's buttons alone.
+    #[test]
+    fn two_pads_can_differ() {
+        let (mut app, ship, gamepad) = app_with_takeover();
+        let InputDevice::Gamepad(other) = connect_gamepad(&mut app) else {
+            unreachable!()
+        };
+        app.update();
+        let mut roster = Roster::default();
+        roster.take_over(InputDevice::Gamepad(gamepad));
+        roster.add_second(InputDevice::Gamepad(other));
+        // The first player's controller is on their pad before the second one joins.
+        set_trigger(&mut app, gamepad, GamepadButton::South, 1.0);
+        set_trigger(&mut app, gamepad, GamepadButton::South, 0.0);
+        app.insert_resource(roster);
+        let other_ship = spawn_player(&mut app, InputDevice::Gamepad(other));
+        choose_layout(&mut app, gamepad, ButtonLayout::Nintendo);
+        for pad in [gamepad, other] {
+            set_trigger(&mut app, pad, GamepadButton::South, 1.0);
+        }
+        assert!(!input(&app, ship).attach, "B on the first player's pad");
+        assert!(input(&app, other_ship).attach, "A on the second player's");
     }
 }

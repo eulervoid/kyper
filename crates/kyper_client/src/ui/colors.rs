@@ -16,7 +16,7 @@ pub const SECONDARY_TEXT: Color = rgb(0x8f8f80);
 pub const MENU_BACKGROUND: Color = faded(rgb(0x1a1a1a), 0.92);
 /// The HUD's panels, over the game.
 pub const HUD_BACKGROUND: Color = faded(rgb(0x050505), 0.55);
-/// What has the focus: Enter or South acts on it.
+/// What has the focus: Enter or the confirm button acts on it.
 pub const FOCUS: Color = rgb(0xb9c8b8);
 /// What stands out from the text around it: a setting being adjusted, a pressed button,
 /// what a choice would change, news.

@@ -4,7 +4,7 @@
 //! - A tap (released within [`MENU_HOLD_SECS`]) uses the ready item. It acts on release,
 //!   since a press may turn into a hold.
 //! - While the menu is open, the right stick (or the cursor) highlights a slice; the
-//!   highlight stays when the stick is let go. South or a right stick click (left click on
+//!   highlight stays when the stick is let go. Confirm or a right stick click (left click on
 //!   the keyboard) uses the highlighted item at once; releasing the button makes it the
 //!   ready item. The turret holds its aim meanwhile; the ship flies on.
 //! - Each kind has a fixed slice ([`ItemKind::ALL`] order, clockwise from the top), so the
@@ -52,7 +52,7 @@ pub struct MenuControls {
     pub item_button: bool,
     /// Where the right stick (or the cursor, from the ship) points, if anywhere.
     pub pointer: Option<Vec2>,
-    /// South, a right stick click or a left click: use the highlighted item.
+    /// Confirm, a right stick click or a left click: use the highlighted item.
     pub use_button: bool,
 }
 

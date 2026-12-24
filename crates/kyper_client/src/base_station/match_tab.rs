@@ -334,7 +334,7 @@ fn spawn_connection(parent: &mut ChildSpawnerCommands, font: &UiFont, connection
                 row.spawn((
                     CodeField,
                     TextInput,
-                    // Clicking focuses it, and the gamepad's focus reaches it: South pastes.
+                    // Clicking focuses it, and the gamepad's focus reaches it: confirm pastes.
                     TabIndex(0),
                     AutoDirectionalNavigation::default(),
                     EditableText::default(),
@@ -495,7 +495,7 @@ fn join(
     };
 }
 
-/// The gamepad's South on the code field pastes the clipboard into it (the keyboard pastes
+/// The gamepad's confirm button on the code field pastes the clipboard into it (the keyboard pastes
 /// with its own shortcut).
 fn paste_code(activate: On<Activate>, mut fields: Query<&mut EditableText, With<CodeField>>) {
     if let Ok(mut field) = fields.get_mut(activate.entity) {

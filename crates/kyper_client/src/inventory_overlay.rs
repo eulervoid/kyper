@@ -11,9 +11,9 @@
 //! - **Swapping is one step:** focusing a nearby thing that doesn't fit marks the hold rows
 //!   whose throwing out would make room; a press on one throws it out of the back and takes
 //!   the new one (two actions on consecutive ticks, `crate::input`).
-//! - **Crystals** go out 10 a press, all of the kind while held; South held moves them into
+//! - **Crystals** go out 10 a press, all of the kind while held; confirm held moves them into
 //!   or out of a towed canister, or one on a mount.
-//! - **Canisters on the hull** are HOLD rows: South held empties one, the throw button
+//! - **Canisters on the hull** are HOLD rows: confirm held empties one, the throw button
 //!   releases it out of the back.
 //!
 //! It only sends [`InventoryAction`]s (and item uses): the sim decides. The overlay's state
@@ -173,7 +173,7 @@ pub struct Listing {
     /// What the derelict the beam holds is, if there is or may be something left in it.
     pub derelict: Option<&'static str>,
     pub canister: Option<TowedCanister>,
-    /// The canister South on a hold crystal row fills: the towed one, or else the first on
+    /// The canister confirm on a hold crystal row fills: the towed one, or else the first on
     /// a mount, while it has room.
     pub fill_target: Option<CarriedCanister>,
 }
@@ -423,13 +423,13 @@ enum ThrowButton {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OverlayControls {
     pub toggle: bool,
-    /// East: back out of making room, or close.
+    /// The cancel button: back out of making room, or close.
     pub back: bool,
     pub up: bool,
     pub down: bool,
     pub left: bool,
     pub right: bool,
-    /// Held: South (or Enter, or a left click on a row).
+    /// Held: the confirm button (or Enter, or a left click on a row).
     pub confirm: bool,
     /// Held: West (or Backspace, or a right click on a row).
     pub throw: bool,
@@ -450,7 +450,7 @@ pub enum OverlayCommand {
     UseItem(ItemKind),
 }
 
-/// What South does on a row, for the prompt and for [`InventoryOverlay::step`].
+/// What the confirm button does on a row, for the prompt and for [`InventoryOverlay::step`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfirmAction {
     Take,
@@ -750,7 +750,7 @@ impl OpenOverlay {
         }
     }
 
-    /// What South does on `row`, if anything.
+    /// What the confirm button does on `row`, if anything.
     pub fn confirm_action(&self, listing: &Listing, row: &Row) -> Option<ConfirmAction> {
         match (row.key, row.contents) {
             (RowKey::Nearby(NearbyRow::Canister { .. }), _) => {
@@ -2110,7 +2110,7 @@ mod tests {
     }
 
     /// A canister on a mount is a HOLD row: South on a hold crystal row fills it (no
-    /// canister in tow), South held on it empties it, the most valuable kind first, and the
+    /// canister in tow), confirm held on it empties it, the most valuable kind first, and the
     /// throw button releases it.
     #[test]
     fn mounted_canisters_fill_empty_and_go_out_from_the_hold_column() {

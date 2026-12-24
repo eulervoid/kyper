@@ -15106,12 +15106,11 @@ fn machines_of(app: &mut App, owner: &str) -> Vec<(Entity, MachineKind)> {
 }
 
 /// A miner named "Miner" with two rigs and `support` aboard, by a big rock rich enough for both
-/// rigs and its own drill, and a zone 150 m off. Its rigs drill three times as fast as usual,
-/// which happens to keep the top berth of its depot free as it packs up: with a canister there it
-/// can't, and leaves the depot behind (#ojhpus; so it goes at 1.2, 1.6 and 2.0).
+/// rigs and its own drill, and a zone 150 m off. Its rigs drill so much faster than usual that a
+/// flank of its depot is full, up to the top berth, as it packs up.
 fn miner_scene(support: ItemKind) -> (App, Entity, Entity) {
     let mut app = empty_app();
-    app.world_mut().resource_mut::<RigConfig>().mining.speed = 1.5;
+    app.world_mut().resource_mut::<RigConfig>().mining.speed = 2.0;
     spawn_test_zone(&mut app, Vec2::new(150.0, 0.0));
     let ai = spawn_test_ai(&mut app, Vec2::ZERO);
     app.world_mut().entity_mut(ai).insert(Name::new("Miner"));
@@ -15333,6 +15332,42 @@ fn ai_robs_an_unguarded_operation() {
             "{temperament:?}, guarded {guarded}: {:?}",
             ai_goal(&app, ai)
         );
+    }
+}
+
+/// A hunter steals a depot whichever of its top berths are taken, from either side, without
+/// its beam catching one of the canisters. They are empty, so it doesn't want them.
+#[test]
+fn ai_steals_a_depot_with_canisters_in_its_top_berths() {
+    // With 7, the left flank is full and the top berth of the right one is free.
+    for moored in [8, 7] {
+        for x in [-25.0, 25.0] {
+            let (mut app, owner, depot) = depot_setup();
+            // The small rock would spin at the pull of the beam.
+            let rock = app.world().get::<Machine>(depot).unwrap().rock().unwrap();
+            app.world_mut()
+                .entity_mut(rock)
+                .insert(avian2d::prelude::RigidBody::Static);
+            let canisters = moor_canisters(&mut app, depot, moored, 0);
+            teleport(&mut app, owner, Vec2::new(0.0, 200.0));
+            let ai = spawn_test_ai(&mut app, Vec2::new(x, -12.0));
+            app.world_mut().entity_mut(ai).insert(Name::new("Robber"));
+            temper(&mut app, ai, Temperament::Hunter);
+            let mut caught_a_canister = false;
+            run_until(&mut app, 64 * 40, |app| {
+                let is_packed_up = app.world().get_entity(depot).is_err();
+                caught_a_canister |=
+                    !is_packed_up && !canisters.iter().all(|&canister| is_moored(app, canister));
+                is_packed_up
+            });
+            assert!(!caught_a_canister, "{moored} moored, from x = {x}");
+            assert_eq!(
+                item_count(&app, ai, ItemKind::CanisterDepot),
+                1,
+                "{moored} moored, from x = {x}: {:?}",
+                ai_goal(&app, ai)
+            );
+        }
     }
 }
 

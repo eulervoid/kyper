@@ -13,6 +13,7 @@ use crate::ai::flying::PackingAccess;
 use crate::ai::sentries::KnownSentry;
 use crate::ai::{AiGoal, Stance};
 use crate::hold::Thing;
+use crate::mooring::berths_taken;
 
 /// Whether a sentry in sight that `owner` set covers `spot`: it turns on whoever takes something
 /// of its owner's there.
@@ -60,6 +61,10 @@ pub(super) fn machines(situation: &Situation, world: &GoalWorld) -> impl Iterato
                 body,
                 position,
                 rotation,
+                &berths_taken(
+                    entity,
+                    world.canisters.iter().map(|(_, canister, _)| canister),
+                ),
                 situation.here,
                 config,
             );

@@ -35,6 +35,7 @@ use crate::inventory::InventoryConfig;
 use crate::light::Sight;
 use crate::machine::{Machine, MachineBodies, MachineBody, MachineKind};
 use crate::megastructure::{MegastructureOpenings, MegastructureSegment};
+use crate::mooring::{Moorings, berths_taken};
 use crate::pickup::Pickup;
 use crate::rocket::RocketConfig;
 use crate::salvage::{Derelict, HatchContents, HatchPart, SpotState};
@@ -1251,7 +1252,15 @@ fn pack_machine(
         return FlightCourse::STOP;
     };
     let body = world.machine_bodies.of(what.kind);
-    let access = PackingAccess::to(what.kind, body, target, rotation, cockpit.here, config);
+    let access = PackingAccess::to(
+        what.kind,
+        body,
+        target,
+        rotation,
+        &berths_taken(machine, &world.canisters),
+        cockpit.here,
+        config,
+    );
     let station = access.station;
     next.aim = access.spot - cockpit.here;
     // The station turns with the rock, but once it has the machine it stays.
@@ -1288,13 +1297,16 @@ pub(super) struct PackingAccess {
 }
 
 impl PackingAccess {
-    /// Off its outer end; one with moorings, where collectors wait off that end, from the side
-    /// nearer to `here`, above the canisters.
+    /// Off its outer end. One with moorings, where collectors wait off that end, from a flank,
+    /// above the canisters: the nearer to `here` of those with a free top berth, as a canister
+    /// there is in the way. With both of those in `berths_taken`, through the gap between the
+    /// collectors.
     pub fn to(
         kind: MachineKind,
         body: &MachineBody,
         position: &Position,
         rotation: &Rotation,
+        berths_taken: &[u8],
         here: Vec2,
         config: &AiConfig,
     ) -> Self {
@@ -1303,8 +1315,13 @@ impl PackingAccess {
         let (spot, away) = match kind {
             MachineKind::Rig(_) | MachineKind::Sentry => (Vec2::ZERO, Vec2::Y),
             MachineKind::CanisterDepot | MachineKind::Synthesizer => {
-                let side = (rotation.inverse() * (here - position.0)).x.signum();
-                (Vec2::Y * (body.half_size.y - BELOW_THE_END), Vec2::X * side)
+                let across = (rotation.inverse() * (here - position.0)).x;
+                let clear_flank = Moorings::flanks_clear_at_the_top(berths_taken)
+                    .max_by(|a, b| (a * across).total_cmp(&(b * across)));
+                match clear_flank {
+                    Some(side) => (Vec2::Y * (body.half_size.y - BELOW_THE_END), Vec2::X * side),
+                    None => (Vec2::Y * body.half_size.y, Vec2::Y),
+                }
             }
         };
         Self {

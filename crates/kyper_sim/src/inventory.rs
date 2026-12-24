@@ -4,13 +4,13 @@
 //! - **Taking:** nothing goes into the hold on contact. The pickup the ship's beam holds goes in
 //!   on a press, if it fits ([`can_take`]): at once within `stow_radius`; one further off is
 //!   pulled in first and goes in when it reaches the hull ([`BeamPull::TakeIn`]). Of a chunk of
-//!   crystals as many units go in as fit, and the rest stays loose.
+//!   substances as many units go in as fit, and the rest stays loose.
 //! - **Salvage:** an open hatch keeps what it holds ([`HatchContents`]); while the beam holds
 //!   the derelict, a ship takes from it what it wants, and the rest stays for anyone.
-//! - **Throwing out the back:** an item, weapon or module goes out as a pickup, crystals by
+//! - **Throwing out the back:** an item, weapon or module goes out as a pickup, substances by
 //!   kind in canisters, a canister on a mount as it is, with the ship's velocity and a push
 //!   backwards.
-//! - Equipping a spare weapon is [`crate::weapon::equip_weapons`]; moving crystals between
+//! - Equipping a spare weapon is [`crate::weapon::equip_weapons`]; moving substances between
 //!   the hold and a canister the beam holds or on a mount is
 //!   [`crate::canister::transfer_canisters`].
 //!
@@ -23,7 +23,6 @@ use bevy::{ecs::entity::EntityHashSet, prelude::*};
 use crate::beam::{BeamPull, TractorBeam, slow_down_beside};
 use crate::canister::{CanisterConfig, canister_loads, spawn_thrown_canister};
 use crate::canister_mount::{CanisterMounts, spawn_released_canister};
-use crate::crystal::Crystals;
 use crate::hold::{Hold, HoldConfig, Thing};
 use crate::input::{InventoryAction, PreviousShipInput, ShipInput};
 use crate::loadout::Loadout;
@@ -31,6 +30,7 @@ use crate::pickup::{Pickup, PickupConfig, PickupState, spawn_pickup};
 use crate::salvage::{Derelict, HatchContents, HatchPart, Loot, SpotState};
 use crate::ship::{Ship, ShipInactive};
 use crate::ship_stats::ShipStats;
+use crate::substance::Substances;
 use crate::weapon::Weapons;
 use crate::{SimRole, SimSet, SimTick, is_authoritative};
 
@@ -54,8 +54,8 @@ pub struct InventoryConfig {
     /// Speed (m/s) backwards, on top of the ship's velocity, at which a thing thrown out of
     /// the back leaves it.
     pub throw_speed: f32,
-    /// Crystal units players and AI pilots throw out at a time.
-    pub crystal_batch_units: u32,
+    /// Substance units players and AI pilots throw out at a time.
+    pub substance_batch_units: u32,
     /// How long (ticks) a weapon takes to equip, during which the gun can't fire.
     pub equip_ticks: u32,
 }
@@ -69,7 +69,7 @@ impl Default for InventoryConfig {
             take_in_gap: 0.25,
             take_in_ticks: 96,
             throw_speed: 1.5,
-            crystal_batch_units: 10,
+            substance_batch_units: 10,
             equip_ticks: 64,
         }
     }
@@ -121,7 +121,7 @@ fn stow(
         *state = PickupState::Stowed;
     } else if taken > 0
         && role.is_authoritative()
-        && let Pickup::Crystals { units, .. } = &mut **pickup
+        && let Pickup::Substances { units, .. } = &mut **pickup
     {
         *units -= taken;
     }
@@ -131,7 +131,7 @@ fn stow(
 /// A press of [`InventoryAction::Take`] puts the pickup it names into the hold, if the ship
 /// [`can_take`] it: at once within `stow_radius`. One further off is taken in: it flies to the
 /// ship and goes into the hold when it reaches the hull, or stays beside it if there is no room
-/// by then. What doesn't fit of a chunk of crystals stays there too.
+/// by then. What doesn't fit of a chunk of substances stays there too.
 ///
 /// A pickup goes to the first ship that presses: while one ship's beam takes it in, no other's
 /// can.
@@ -224,7 +224,7 @@ fn despawn_stowed_pickups(
 }
 
 /// A press of [`InventoryAction::TakeFromHatch`] takes what the open hatch keeps, while the
-/// beam holds its derelict: a thing if it fits, crystals and materials as many as fit. Only the
+/// beam holds its derelict: a thing if it fits, substances and materials as many as fit. Only the
 /// authoritative instance empties the hatch; clients predict the hold.
 pub(crate) fn take_from_hatches(
     role: Res<SimRole>,
@@ -286,12 +286,12 @@ fn take_loot(hold: &mut Hold, loot: Loot, config: &HoldConfig) -> Option<Loot> {
         | Loot::Module(_)
         | Loot::DamagedPart(_)
         | Loot::Valuable(_) => hold.add(loot.thing()?, config).then_some(Loot::Nothing),
-        Loot::Crystals { kind, units } => {
-            let took = hold.add_crystals(Crystals::of(kind, units), config);
+        Loot::Substances { kind, units } => {
+            let took = hold.add_substances(Substances::of(kind, units), config);
             match (took.units(), units - took.units()) {
                 (0, _) => None,
                 (_, 0) => Some(Loot::Nothing),
-                (_, units) => Some(Loot::Crystals { kind, units }),
+                (_, units) => Some(Loot::Substances { kind, units }),
             }
         }
     }
@@ -314,7 +314,7 @@ fn throw_direction(rotation: Rotation, to_held: Option<Vec2>) -> Vec2 {
     }
 }
 
-/// A press of [`InventoryAction::Drop`] throws things out of the back, crystals in canisters
+/// A press of [`InventoryAction::Drop`] throws things out of the back, substances in canisters
 /// and anything else as pickups, and [`InventoryAction::DropCanister`] releases a canister off
 /// its mount, with the ship's velocity and `throw_speed` backwards. The free ship's cannon, if it is the
 /// only one aboard, breaks up instead: nobody gets credits out of it.
@@ -361,16 +361,16 @@ pub(crate) fn throw_out_things(
         let throw_velocity = velocity.0 + outwards * config.throw_speed;
         match input.pressed_inventory(previous) {
             Some(InventoryAction::Drop {
-                thing: Thing::Crystal(kind),
+                thing: Thing::Substance(kind),
                 count,
             }) => {
-                let crystals = hold.take_crystals_of(kind, count);
-                if crystals.is_empty() || !role.is_authoritative() {
+                let substances = hold.take_substances_of(kind, count);
+                if substances.is_empty() || !role.is_authoritative() {
                     continue;
                 }
                 // One behind the other, out of the way of the ship.
                 let reach = stats.hull_reach() + canister_config.half_size.length();
-                for (index, load) in canister_loads(crystals, &canister_config)
+                for (index, load) in canister_loads(substances, &canister_config)
                     .into_iter()
                     .enumerate()
                 {

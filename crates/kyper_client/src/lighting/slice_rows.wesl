@@ -13,8 +13,6 @@ struct RowJob {
     directions: u32,
     /// How many of `parts` are this frame's: the buffer can hold stale ones past them.
     part_count: u32,
-    /// The occluder id of the body it shines out of, whose parts don't block it; 0 for none.
-    within: u32,
 }
 
 /// `GpuSectionPart` in `slice_rows.rs`: one convex part of a body's cross-section.
@@ -65,9 +63,6 @@ fn build_rows(@builtin(global_invocation_id) id: vec3<u32>) {
     var occluder = 0u;
     for (var i = 0u; i < job.part_count; i++) {
         let part = parts[i];
-        if part.occluder == job.within {
-            continue;
-        }
         // Skip parts the ray can't reach before what it already hit: behind it, beside it
         // or farther away.
         let to_center = part.center - job.origin;

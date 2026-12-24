@@ -367,7 +367,7 @@ pub enum PackRefusal {
     NoMachineOnBeam,
     /// The hold hasn't enough room for this kind of machine.
     NoRoom(MachineKind),
-    /// There are still crystals in the synthesizer: what it holds has to be taken out first.
+    /// There are still substances in the synthesizer: what it holds has to be taken out first.
     SynthesizerNotEmpty,
 }
 

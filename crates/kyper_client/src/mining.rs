@@ -9,9 +9,9 @@
 //! out of its guide while it drills.
 //! Both throw billows of rock dust where they bite. A drilling rig is lit up to be seen from afar: its
 //! beacon turns, sweeping an amber light round it, its running lamps chase towards the rock,
-//! floodlights light the rock round the bit and the hopper glows in its crystals' colour (the
+//! floodlights light the rock round the bit and the hopper glows in its substances' colour (the
 //! sim's `LightSource` adds its work lights' pool, `lighting::lamps`); a loose rig is dark.
-//! A compressing rig's jaws close on the glowing bed between them as the commons for the next
+//! A compressing rig's jaws close on the glowing bed between them as the Brack for the next
 //! unit come in, then slam shut with a flash and a thud, and open again ([`RigPressed`]).
 //! Presentation only: the sim's `Drill` and `Rig` say what happens.
 
@@ -34,8 +34,8 @@ use crate::models::{
     COMPRESSING_RIG_BIT_SEAT, COMPRESSING_RIG_PRESS_AT, Model, ModelLamp, Models, RIG_BEACON_SEAT,
     RIG_BIT_LENGTH, RIG_BIT_SEAT,
 };
-use crate::render::crystal_color;
-use crate::ui::colors;
+use crate::render::substance_light;
+use crate::ui::{self, colors};
 use crate::units;
 
 pub fn plugin(app: &mut App) {
@@ -93,12 +93,12 @@ const FLOOD_LIGHT: LightPool = LightPool {
     brightness: 3.0,
     color: LinearRgba::rgb(1.4, 1.3, 1.1),
 };
-/// The hopper's glow, coloured by its crystals.
+/// The hopper's glow, coloured by its substances.
 const HOPPER_LIGHT_RADIUS: f32 = 3.5;
 const HOPPER_LIGHT_BRIGHTNESS: f32 = 1.5;
 /// How far (m) a press's jaws stand from the middle of its bed, open and pressing.
 const JAW_GAP: (f32, f32) = (0.28, 0.05);
-/// How far (0..1) they have closed when all but the last commons for a unit are in: the rest
+/// How far (0..1) they have closed when all but the last Brack for a unit are in: the rest
 /// they do at once.
 const JAWS_BEFORE_PRESSING: f32 = 0.7;
 /// How fast (1/s) they follow what is in the store.
@@ -112,14 +112,16 @@ const PRESS_LIGHT_RADIUS: f32 = 5.0;
 const PRESS_LIGHT_BRIGHTNESS: (f32, f32, f32) = (0.6, 1.2, 7.0);
 
 /// Why a rig can't be set on a bare rock.
-const NO_CRYSTALS: &str = "NO CRYSTALS IN THIS ROCK: FIND ONE THAT GLOWS";
+pub const NOTHING_TO_DRILL: &str = "NOTHING TO DRILL IN THIS ROCK: FIND ONE WITH VEINS";
 
-/// Why a compressing rig can't be set on a rock with rare or exotic crystals.
-const WRONG_CRYSTALS: &str =
-    "THE COMPRESSING RIG PRESSES COMMON CRYSTALS ONLY: FIND A ROCK THAT GLOWS TEAL";
+/// Why a compressing rig can't be set on a rock with anything but Brack.
+fn only_presses_brack() -> String {
+    let brack = ui::substance_name(SubstanceKind::Brack);
+    format!("THE COMPRESSING RIG PRESSES {brack} ONLY: FIND A ROCK WITH GREY TEAL SEAMS")
+}
 
 /// Why a synthesizer can't be packed up.
-const NOT_EMPTY: &str = "TAKE THE CRYSTALS OUT OF THE SYNTHESIZER TO PACK IT UP";
+const NOT_EMPTY: &str = "EMPTY THE SYNTHESIZER TO PACK IT UP";
 
 /// A press of the interact button that starts nothing says why in the HUD, by the sim's own
 /// rules ([`dock_spot`], [`machine_to_pack`], [`clamp_spot`]).
@@ -218,8 +220,8 @@ fn explain_refused_rigs(
                     units::length(config.reach)
                 )
             }
-            Some(RigRefusal::NoCrystals) => NO_CRYSTALS.to_string(),
-            Some(RigRefusal::WrongCrystals) => WRONG_CRYSTALS.to_string(),
+            Some(RigRefusal::NoSubstances) => NOTHING_TO_DRILL.to_string(),
+            Some(RigRefusal::WrongSubstances) => only_presses_brack(),
         };
         notices.write(HudNotice {
             ship: used.ship,
@@ -275,7 +277,7 @@ enum RigLight {
     Beacon,
     /// The floodlights on the rock round the bit.
     Flood,
-    /// The hopper's glow, in its crystals' colour.
+    /// The hopper's glow, in its substances' colour.
     Hopper,
     /// The bed of a compressing rig's press, brighter the more is on it, flashing as it presses.
     Press,
@@ -310,7 +312,7 @@ impl RigLayout {
     }
 }
 
-/// A compressing rig pressed a unit of condensed crystal: its sound (`audio`).
+/// A compressing rig pressed a unit of pressed Brack: its sound (`audio`).
 #[derive(Message, Clone, Copy)]
 pub struct RigPressed {
     pub rig: Entity,
@@ -320,8 +322,8 @@ pub struct RigPressed {
 /// How a compressing rig's press is drawn now.
 #[derive(Component, Default)]
 struct PressLook {
-    /// The commons in its store when it was last drawn: fewer now means it has pressed.
-    commons: u32,
+    /// The Brack in its store when it was last drawn: fewer now means it has pressed.
+    brack: u32,
     /// How far (0..1) the jaws have closed.
     closed: f32,
     /// Seconds since it last pressed, if it has lately.
@@ -423,11 +425,11 @@ fn jaw_place(side: f32, closed: f32) -> Transform {
 }
 
 impl PressLook {
-    /// Follows the `commons` in the store, which fill the press to `fill` (0..1), for `secs`.
+    /// Follows the `brack` in the store, which fill the press to `fill` (0..1), for `secs`.
     /// Returns whether it has just pressed.
-    fn advance(&mut self, commons: u32, fill: f32, secs: f32) -> bool {
-        let presses = commons < self.commons;
-        self.commons = commons;
+    fn advance(&mut self, brack: u32, fill: f32, secs: f32) -> bool {
+        let presses = brack < self.brack;
+        self.brack = brack;
         self.pressed_secs = if presses {
             Some(0.0)
         } else {
@@ -453,7 +455,7 @@ impl PressLook {
         LightPool {
             radius: PRESS_LIGHT_RADIUS,
             brightness: idle + filled * fill + flash * flash_left.powi(2),
-            color: crystal_color(CrystalKind::Condensed).to_linear(),
+            color: substance_light(SubstanceKind::Pressed),
         }
     }
 }
@@ -477,9 +479,9 @@ fn run_presses(
         if !machine.is_working() {
             continue;
         }
-        let commons = rig.store.units_of(CrystalKind::Common);
+        let brack = rig.store.units_of(SubstanceKind::Brack);
         let fill = config.press_fill(&rig.store);
-        if look.advance(commons, fill, time.delta_secs()) {
+        if look.advance(brack, fill, time.delta_secs()) {
             pressed.write(RigPressed {
                 rig: entity,
                 at: rig_transform.translation().truncate(),
@@ -494,7 +496,7 @@ fn run_presses(
 }
 
 /// A drilling rig's lights: the beacon turns and sweeps its light round, the lamps glow (the
-/// running lamps chase by their blink, `models`), the hopper in its crystals' colour. A loose
+/// running lamps chase by their blink, `models`), the hopper in its substances' colour. A loose
 /// rig's are off and its beacon stands still.
 #[allow(clippy::type_complexity)]
 fn run_rig_lights(
@@ -502,7 +504,7 @@ fn run_rig_lights(
     models: Res<Models>,
     config: Res<RigConfig>,
     rigs: Query<(&Machine, &Rig, Option<&PressLook>, &Children)>,
-    deposits: Query<&CrystalDeposit>,
+    deposits: Query<&SubstanceDeposit>,
     mut beacons: Query<(&mut Transform, &Children), With<RigBeacon>>,
     mut lamps: Query<(
         &ModelLamp,
@@ -525,12 +527,12 @@ fn run_rig_lights(
             MachineState::Floating | MachineState::Loose => (false, None),
         };
         // What its hopper holds, and the look of the rim round it if that depends on the rock.
-        let (crystals, hopper) = match kind {
+        let (substances, hopper) = match kind {
             RigKind::Mining => (
-                deposit.map(DepositKind::crystal),
+                deposit.map(DepositKind::substance),
                 deposit.and_then(|kind| models.rig_hopper(kind)),
             ),
-            RigKind::Compressing => (Some(CrystalKind::Condensed), None),
+            RigKind::Compressing => (Some(SubstanceKind::Pressed), None),
         };
         switch_rig_lamps(&mut lamps, children, drilling, hopper);
         for &child in children {
@@ -553,8 +555,7 @@ fn run_rig_lights(
                 RigLight::Hopper => LightPool {
                     radius: HOPPER_LIGHT_RADIUS,
                     brightness: HOPPER_LIGHT_BRIGHTNESS,
-                    color: crystals
-                        .map_or(LinearRgba::BLACK, |kind| crystal_color(kind).to_linear()),
+                    color: substances.map_or(LinearRgba::BLACK, substance_light),
                 },
                 RigLight::Press => {
                     let Some(press) = press else { continue };

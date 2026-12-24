@@ -240,13 +240,13 @@ fn segment_thing(segment: OwnSegment) -> Thing {
     }
 }
 
-/// Crystals a step moves between the stash and the hold: they come by the hundred.
-pub(super) const CRYSTALS_PER_STEP: u32 = 10;
+/// Substances a step moves between the stash and the hold: they come by the hundred.
+pub(super) const SUBSTANCES_PER_STEP: u32 = 10;
 
 /// How many of `thing` a step moves between the stash and the hold, at most.
 fn step_count(thing: Thing) -> u32 {
     match thing {
-        Thing::Crystal(_) => CRYSTALS_PER_STEP,
+        Thing::Substance(_) => SUBSTANCES_PER_STEP,
         Thing::Item(_)
         | Thing::Weapon(_)
         | Thing::Module(_)
@@ -354,7 +354,7 @@ impl LoadoutDraft {
             | Thing::Module(_)
             | Thing::Valuable(_)
             | Thing::Material(_)
-            | Thing::Crystal(_) => None,
+            | Thing::Substance(_) => None,
         }
     }
 
@@ -518,7 +518,7 @@ impl LoadoutDraft {
             // Damaged or not.
             let whole = |thing: Thing| match thing {
                 Thing::DamagedPart(part) => Thing::Module(part.module),
-                Thing::Crystal(_)
+                Thing::Substance(_)
                 | Thing::Item(_)
                 | Thing::Weapon(_)
                 | Thing::Module(_)
@@ -724,7 +724,7 @@ impl LoadoutDraft {
         modules: &ModuleConfig,
     ) -> Option<Self> {
         match thing {
-            Thing::Crystal(_) | Thing::Item(_) | Thing::Weapon(_) => {}
+            Thing::Substance(_) | Thing::Item(_) | Thing::Weapon(_) => {}
             Thing::Module(_) | Thing::DamagedPart(_) | Thing::Valuable(_) | Thing::Material(_) => {
                 return None;
             }
@@ -896,14 +896,14 @@ pub(super) mod tests {
 
     /// Ten at a time, and what is left of the stack or fits at the end.
     #[test]
-    fn crystals_move_by_the_ten() {
-        const COMMON: Thing = Thing::Crystal(CrystalKind::Common);
+    fn substances_move_by_the_ten() {
+        const COMMON: Thing = Thing::Substance(SubstanceKind::Brack);
         let (hold_config, modules) = configs();
         let stash_of = |count| {
-            let mut crystals = Gear::default();
-            crystals.add(COMMON, count);
+            let mut substances = Gear::default();
+            substances.add(COMMON, count);
             let mut stash = Stash::default();
-            stash.put(&crystals);
+            stash.put(&substances);
             stash
         };
         let few = stash_of(25);

@@ -4,13 +4,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kyper_sim::crystal::{CrystalKind, Crystals};
 use kyper_sim::fitting::{Bow, Core, Engine, Jets, Module};
 use kyper_sim::hold::Thing;
 use kyper_sim::item::ItemKind;
 use kyper_sim::loadout::Gear;
 use kyper_sim::material::{MaterialKind, Materials};
 use kyper_sim::rarity::Rarity;
+use kyper_sim::substance::{SubstanceKind, Substances};
 use kyper_sim::valuable::Valuable;
 use kyper_sim::weapon::WeaponKind;
 use rand::seq::IteratorRandom;
@@ -77,7 +77,7 @@ impl FabricatorLevel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cost {
     pub credits: u64,
-    pub crystals: Crystals,
+    pub substances: Substances,
     pub materials: Materials,
 }
 
@@ -86,13 +86,13 @@ impl Cost {
     fn credits(credits: u64) -> Self {
         Self {
             credits,
-            crystals: Crystals::NONE,
+            substances: Substances::NONE,
             materials: Materials::NONE,
         }
     }
 
-    fn crystals(mut self, kind: CrystalKind, units: u32) -> Self {
-        self.crystals.add(Crystals::of(kind, units));
+    fn substance(mut self, kind: SubstanceKind, units: u32) -> Self {
+        self.substances.add(Substances::of(kind, units));
         self
     }
 
@@ -101,10 +101,10 @@ impl Cost {
         self
     }
 
-    /// The crystals and materials, as the stash counts them.
+    /// The substances and materials, as the stash counts them.
     pub fn gear(&self) -> Gear {
         Gear {
-            crystals: self.crystals,
+            substances: self.substances,
             materials: self.materials,
             ..Gear::default()
         }
@@ -141,11 +141,15 @@ pub fn source(thing: Thing) -> Source {
         },
         Thing::Weapon(kind) => (FabricatorKind::Weapons, weapon_cost(kind)),
         Thing::Module(module) => (FabricatorKind::ShipParts, module_cost(module)),
-        Thing::Crystal(CrystalKind::Common | CrystalKind::Rare | CrystalKind::Exotic) => {
+        Thing::Substance(
+            SubstanceKind::Brack | SubstanceKind::Halcene | SubstanceKind::Morvane,
+        ) => {
             return Source::Bought;
         }
         // Machines make them, in a match.
-        Thing::Crystal(CrystalKind::Condensed | CrystalKind::Fused) => return Source::FoundOnly,
+        Thing::Substance(SubstanceKind::Pressed | SubstanceKind::Fused) => {
+            return Source::FoundOnly;
+        }
         // A part is only ever made whole.
         Thing::DamagedPart(_) | Thing::Valuable(_) | Thing::Material(_) => {
             return Source::FoundOnly;
@@ -160,13 +164,13 @@ pub fn source(thing: Thing) -> Source {
 
 /// `None` for what can only be found.
 fn item_cost(kind: ItemKind) -> Option<Cost> {
-    use CrystalKind::{Common, Rare};
     use MaterialKind::{DroneCore, Electronics, Scrap};
+    use SubstanceKind::{Brack, Halcene};
     let cost = match kind {
         ItemKind::ShieldCharge => Cost::credits(10)
-            .crystals(Common, 15)
+            .substance(Brack, 15)
             .material(Electronics, 1),
-        ItemKind::RepairKit => Cost::credits(15).crystals(Common, 20).material(Scrap, 3),
+        ItemKind::RepairKit => Cost::credits(15).substance(Brack, 20).material(Scrap, 3),
         ItemKind::BasicProbe => Cost::credits(5).material(Electronics, 1),
         ItemKind::DroneProbe => Cost::credits(25)
             .material(Electronics, 1)
@@ -175,23 +179,23 @@ fn item_cost(kind: ItemKind) -> Option<Cost> {
             .material(Scrap, 3)
             .material(Electronics, 3)
             .material(DroneCore, 1),
-        ItemKind::Rocket => Cost::credits(20).crystals(Common, 20).material(Scrap, 2),
-        ItemKind::Mine => Cost::credits(15).crystals(Common, 15).material(Scrap, 2),
+        ItemKind::Rocket => Cost::credits(20).substance(Brack, 20).material(Scrap, 2),
+        ItemKind::Mine => Cost::credits(15).substance(Brack, 15).material(Scrap, 2),
         ItemKind::EmpRocket => Cost::credits(20)
-            .crystals(Rare, 5)
+            .substance(Halcene, 5)
             .material(Scrap, 2)
             .material(Electronics, 2),
         ItemKind::EmpMine => Cost::credits(15)
-            .crystals(Rare, 5)
+            .substance(Halcene, 5)
             .material(Scrap, 1)
             .material(Electronics, 1),
-        ItemKind::Flare => Cost::credits(10).crystals(Common, 10).material(Scrap, 1),
-        ItemKind::Smoke => Cost::credits(15).crystals(Common, 15).material(Scrap, 1),
+        ItemKind::Flare => Cost::credits(10).substance(Brack, 10).material(Scrap, 1),
+        ItemKind::Smoke => Cost::credits(15).substance(Brack, 15).material(Scrap, 1),
         ItemKind::Decoy => Cost::credits(10)
             .material(Scrap, 1)
             .material(Electronics, 2),
         ItemKind::MiningRig => Cost::credits(80)
-            .crystals(Common, 40)
+            .substance(Brack, 40)
             .material(Scrap, 6)
             .material(Electronics, 2),
         ItemKind::CanisterDepot => Cost::credits(20)
@@ -199,16 +203,16 @@ fn item_cost(kind: ItemKind) -> Option<Cost> {
             .material(Electronics, 1)
             .material(DroneCore, 3),
         ItemKind::CompressingRig => Cost::credits(160)
-            .crystals(Rare, 20)
+            .substance(Halcene, 20)
             .material(Scrap, 12)
             .material(Electronics, 6),
         ItemKind::Synthesizer => Cost::credits(40)
-            .crystals(Rare, 15)
+            .substance(Halcene, 15)
             .material(Scrap, 10)
             .material(Electronics, 4)
             .material(DroneCore, 2),
         ItemKind::SentryKit => Cost::credits(100)
-            .crystals(Rare, 5)
+            .substance(Halcene, 5)
             .material(Scrap, 6)
             .material(Electronics, 4),
         ItemKind::WarpBeacon => return None,
@@ -217,79 +221,79 @@ fn item_cost(kind: ItemKind) -> Option<Cost> {
 }
 
 fn weapon_cost(kind: WeaponKind) -> Cost {
-    use CrystalKind::{Common, Exotic, Rare};
     use MaterialKind::{Electronics, Scrap};
+    use SubstanceKind::{Brack, Halcene, Morvane};
     match kind {
         WeaponKind::MiningLaser => Cost::credits(45)
-            .crystals(Rare, 10)
+            .substance(Halcene, 10)
             .material(Scrap, 2)
             .material(Electronics, 1),
-        WeaponKind::Cannon => Cost::credits(35).crystals(Common, 20).material(Scrap, 4),
+        WeaponKind::Cannon => Cost::credits(35).substance(Brack, 20).material(Scrap, 4),
         WeaponKind::GrenadeLauncher => Cost::credits(80)
-            .crystals(Rare, 10)
+            .substance(Halcene, 10)
             .material(Scrap, 6)
             .material(Electronics, 1),
         WeaponKind::IonCannon => Cost::credits(150)
-            .crystals(Exotic, 10)
+            .substance(Morvane, 10)
             .material(Scrap, 4)
             .material(Electronics, 5),
         WeaponKind::ChargeCannon => Cost::credits(70)
-            .crystals(Exotic, 3)
+            .substance(Morvane, 3)
             .material(Scrap, 4)
             .material(Electronics, 3),
     }
 }
 
 fn module_cost(module: Module) -> Cost {
-    use CrystalKind::{Common, Exotic, Rare};
     use MaterialKind::{DroneCore, Electronics, Scrap};
+    use SubstanceKind::{Brack, Halcene, Morvane};
     match module {
-        Module::Bow(Bow::Basic) => Cost::credits(15).crystals(Common, 10).material(Scrap, 2),
-        Module::Bow(Bow::Ram) => Cost::credits(40).crystals(Rare, 8).material(Scrap, 8),
+        Module::Bow(Bow::Basic) => Cost::credits(15).substance(Brack, 10).material(Scrap, 2),
+        Module::Bow(Bow::Ram) => Cost::credits(40).substance(Halcene, 8).material(Scrap, 8),
         Module::Bow(Bow::Scanner) => Cost::credits(130)
-            .crystals(Exotic, 8)
+            .substance(Morvane, 8)
             .material(Scrap, 4)
             .material(Electronics, 8),
         Module::Bow(Bow::Salvage) => Cost::credits(70)
-            .crystals(Rare, 10)
+            .substance(Halcene, 10)
             .material(Scrap, 8)
             .material(Electronics, 1),
         Module::Core(Core::Basic) => Cost::credits(50)
-            .crystals(Common, 30)
+            .substance(Brack, 30)
             .material(Scrap, 2)
             .material(Electronics, 1),
         Module::Core(Core::Large) => Cost::credits(150)
-            .crystals(Exotic, 10)
+            .substance(Morvane, 10)
             .material(Scrap, 6)
             .material(Electronics, 5),
         Module::Core(Core::Fusion) => Cost::credits(300)
-            .crystals(Exotic, 25)
+            .substance(Morvane, 25)
             .material(Scrap, 10)
             .material(Electronics, 8)
             .material(DroneCore, 2),
-        Module::Frame | Module::Stern => Cost::credits(10).crystals(Common, 10).material(Scrap, 3),
-        Module::CargoPod => Cost::credits(15).crystals(Common, 15).material(Scrap, 5),
-        Module::Engine(Engine::Small) => Cost::credits(20).crystals(Common, 15).material(Scrap, 3),
+        Module::Frame | Module::Stern => Cost::credits(10).substance(Brack, 10).material(Scrap, 3),
+        Module::CargoPod => Cost::credits(15).substance(Brack, 15).material(Scrap, 5),
+        Module::Engine(Engine::Small) => Cost::credits(20).substance(Brack, 15).material(Scrap, 3),
         Module::Engine(Engine::Large) => Cost::credits(35)
-            .crystals(Common, 30)
+            .substance(Brack, 30)
             .material(Scrap, 3)
             .material(Electronics, 1),
         Module::Engine(Engine::Double) => Cost::credits(100)
-            .crystals(Rare, 20)
+            .substance(Halcene, 20)
             .material(Scrap, 6)
             .material(Electronics, 1),
         Module::Engine(Engine::Vectored) => Cost::credits(200)
-            .crystals(Exotic, 15)
+            .substance(Morvane, 15)
             .material(Scrap, 6)
             .material(Electronics, 4)
             .material(DroneCore, 1),
-        Module::Jets(Jets::Basic) => Cost::credits(5).crystals(Common, 5).material(Scrap, 1),
+        Module::Jets(Jets::Basic) => Cost::credits(5).substance(Brack, 5).material(Scrap, 1),
         Module::Jets(Jets::Strong) => Cost::credits(100)
-            .crystals(Rare, 20)
+            .substance(Halcene, 20)
             .material(Scrap, 4)
             .material(Electronics, 2),
         Module::Jets(Jets::Vectored) => Cost::credits(150)
-            .crystals(Exotic, 12)
+            .substance(Morvane, 12)
             .material(Scrap, 4)
             .material(Electronics, 4)
             .material(DroneCore, 1),
@@ -457,7 +461,7 @@ mod tests {
 
     use super::*;
     use crate::{gear_worth, is_for_sale, price, sell_price};
-    use kyper_sim::crystal::DepositKind;
+    use kyper_sim::substance::DepositKind;
 
     const LAUNCHER: Thing = Thing::Weapon(WeaponKind::GrenadeLauncher);
     const VECTORED_ENGINE: Thing = Thing::Module(Module::Engine(Engine::Vectored));
@@ -501,12 +505,12 @@ mod tests {
     }
 
     #[test]
-    fn the_trader_has_common_things_and_mined_crystals_only() {
+    fn the_trader_has_common_things_and_mined_substances_only() {
         for thing in things_with_recipe() {
             assert_eq!(is_for_sale(thing), thing.rarity() == Rarity::Common);
         }
         for kind in DepositKind::BY_WORTH {
-            assert!(is_for_sale(Thing::Crystal(kind.crystal())));
+            assert!(is_for_sale(Thing::Substance(kind.substance())));
         }
         assert!(!is_for_sale(Thing::Item(ItemKind::WarpBeacon)));
     }
@@ -525,7 +529,7 @@ mod tests {
         }
     }
 
-    /// Against what a match pays on average, crystals, loot and materials together
+    /// Against what a match pays on average, substances, loot and materials together
     /// (`tests/balance.rs`).
     #[test]
     fn fabricators_take_a_few_good_matches_and_all_of_them_a_few_dozen() {
@@ -581,7 +585,7 @@ mod tests {
         short[1]
             .loadout
             .carried
-            .add(Thing::Crystal(CrystalKind::Common), 1);
+            .add(Thing::Substance(SubstanceKind::Brack), 1);
         for (thing, _) in cost.gear().entries() {
             let mut lacking = stocked.clone();
             lacking.stash.take_up_to(thing, 1);
@@ -643,7 +647,7 @@ mod tests {
             Thing::Item(ItemKind::WarpBeacon),
             Thing::Valuable(Valuable::Relic),
             Thing::Material(MaterialKind::DroneCore),
-            Thing::Crystal(CrystalKind::Exotic),
+            Thing::Substance(SubstanceKind::Morvane),
             Thing::Item(ItemKind::RepairKit),
         ] {
             station.learn(thing);

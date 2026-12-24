@@ -19,7 +19,6 @@ use bevy::prelude::*;
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
-use crate::crystal::{CrystalConfig, Spill, spawn_crystal_pickups};
 use crate::fitting::Module;
 use crate::geometry::convex_distance;
 use crate::health::{Damage, Health, HitArea};
@@ -30,6 +29,7 @@ use crate::pickup::{Pickup, PickupConfig, spawn_pickup};
 use crate::rng::SimRng;
 use crate::ship::{Ship, ShipInactive};
 use crate::ship_stats::{Durability, ModuleConfig, ShipOutput, ShipStats};
+use crate::substance::{Spill, SubstanceConfig, spawn_substance_pickups};
 use crate::{SimSet, is_authoritative};
 
 /// The condition of each part of a ship that can break, in the order of
@@ -417,7 +417,7 @@ fn spill_holds(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
     pickup_config: Res<PickupConfig>,
-    crystal_config: Res<CrystalConfig>,
+    substance_config: Res<SubstanceConfig>,
     mut spilled: MessageReader<HoldSpilled>,
     ships: Query<(&Position, &LinearVelocity)>,
 ) {
@@ -425,9 +425,9 @@ fn spill_holds(
         let Ok((position, velocity)) = ships.get(spill.ship) else {
             continue;
         };
-        // Crystals scatter in chunks, everything else comes out one by one.
+        // Substances scatter in chunks, everything else comes out one by one.
         let mut gear = spill.gear.clone();
-        let crystals = std::mem::take(&mut gear.crystals);
+        let substances = std::mem::take(&mut gear.substances);
         for thing in gear.things() {
             let heading = Vec2::from_angle(rng.random_range(0.0..TAU));
             let motion = velocity.0 + heading * pickup_config.drop_speed;
@@ -440,13 +440,13 @@ fn spill_holds(
                 motion,
             );
         }
-        spawn_crystal_pickups(
+        spawn_substance_pickups(
             &mut commands,
             &mut rng,
             &pickup_config,
-            &crystal_config,
+            &substance_config,
             Spill {
-                crystals,
+                substances,
                 origin: position.0,
                 velocity: velocity.0,
                 direction: Vec2::ZERO,

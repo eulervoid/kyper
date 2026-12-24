@@ -653,7 +653,7 @@ fn plan_quiet_way(pilot: &mut AiPilot, here: Vec2, hold: &Hold, world: &FlightWo
     {
         return;
     }
-    let cargo = hold.crystal_share(&world.hold_config);
+    let cargo = hold.substance_share(&world.hold_config);
     let light_cost = (config.light_cost + config.light_cost_full_hold * cargo)
         * config.leanings(pilot.temperament).light_cost;
     let way = world.hiding.quiet_way(
@@ -1091,7 +1091,7 @@ fn stash(
     canister: CarriedCanister,
 ) -> FlightCourse {
     let config = &world.config;
-    let best_kind = cockpit.hold.crystals().best_kind();
+    let best_kind = cockpit.hold.substances().best_kind();
     match canister {
         CarriedCanister::Mounted(mount) => {
             // Fill it where it hangs, holding still.
@@ -1225,7 +1225,7 @@ fn take_canister(
                 .canisters
                 .get(canister)
                 .ok()
-                .and_then(|canister| canister.crystals.best_kind())
+                .and_then(|canister| canister.substances.best_kind())
                 .map(|kind| InventoryAction::EmptyCanister {
                     canister: CarriedCanister::Towed(canister),
                     kind,

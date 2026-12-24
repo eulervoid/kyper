@@ -12,7 +12,7 @@
 //! window), and the torn-open roof of each transport container, shown once it is shot
 //! open. They are told apart by their material name, a contract with
 //! `tools/cad/kyper_cad/style.py`. Navigation lamps blink; a canister's signal lamps blink
-//! by its state; a mining rig's hopper rim glows in its crystals' colour and its running lamps
+//! by its state; a mining rig's hopper rim glows in its substances' colour and its running lamps
 //! chase.
 //!
 //! A model that fails to load is logged and left undrawn.
@@ -29,11 +29,12 @@ use crate::canister::MountedCanisterModel;
 use crate::lighting::{
     ModelTexture, SceneBuffers, SceneMaterial, SightFog, model_scene_material, scene_material,
 };
-use crate::render::crystal_color;
+use crate::render::substance_light;
 use crate::sentry::SentryStance;
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<Models>()
+        .init_resource::<FillMaterials>()
         .add_systems(Update, (blink_lamps, fill_strips, show_container_breaches));
 }
 
@@ -404,24 +405,24 @@ impl Model {
 pub enum CanisterSignal {
     /// Empty: a quick blink, to be found.
     Empty,
-    /// Holding crystals: in the colour of the most valuable kind it holds, steady for a mined
+    /// Holding substances: in the colour of the most valuable kind it holds, steady for a mined
     /// kind, winking for a compact one.
-    Holding(CrystalKind),
+    Holding(SubstanceKind),
 }
 
 impl CanisterSignal {
     const ALL: [CanisterSignal; 6] = [
         CanisterSignal::Empty,
-        CanisterSignal::Holding(CrystalKind::Common),
-        CanisterSignal::Holding(CrystalKind::Rare),
-        CanisterSignal::Holding(CrystalKind::Exotic),
-        CanisterSignal::Holding(CrystalKind::Condensed),
-        CanisterSignal::Holding(CrystalKind::Fused),
+        CanisterSignal::Holding(SubstanceKind::Brack),
+        CanisterSignal::Holding(SubstanceKind::Halcene),
+        CanisterSignal::Holding(SubstanceKind::Morvane),
+        CanisterSignal::Holding(SubstanceKind::Pressed),
+        CanisterSignal::Holding(SubstanceKind::Fused),
     ];
 
-    /// Of a canister holding `crystals`.
-    pub fn of(crystals: Crystals) -> Self {
-        crystals
+    /// Of a canister holding `substances`.
+    pub fn of(substances: Substances) -> Self {
+        substances
             .best_kind()
             .map_or(CanisterSignal::Empty, CanisterSignal::Holding)
     }
@@ -435,15 +436,17 @@ impl CanisterSignal {
                 brightness: 6.0,
             },
             CanisterSignal::Holding(
-                CrystalKind::Common | CrystalKind::Rare | CrystalKind::Exotic,
+                SubstanceKind::Brack | SubstanceKind::Halcene | SubstanceKind::Morvane,
             ) => Blink::Steady,
             // Mostly on, so that it doesn't pass for an empty one.
-            CanisterSignal::Holding(CrystalKind::Condensed | CrystalKind::Fused) => Blink::Flash {
-                period: 1.6,
-                duration: 1.3,
-                phase: 0.0,
-                brightness: 2.0 * STEADY_BRIGHTNESS,
-            },
+            CanisterSignal::Holding(SubstanceKind::Pressed | SubstanceKind::Fused) => {
+                Blink::Flash {
+                    period: 1.6,
+                    duration: 1.3,
+                    phase: 0.0,
+                    brightness: 2.0 * STEADY_BRIGHTNESS,
+                }
+            }
         }
     }
 
@@ -451,7 +454,7 @@ impl CanisterSignal {
     fn color(self, lamp: LinearRgba) -> LinearRgba {
         match self {
             CanisterSignal::Empty => lamp,
-            CanisterSignal::Holding(kind) => crystal_color(kind).to_linear(),
+            CanisterSignal::Holding(kind) => substance_light(kind),
         }
     }
 }
@@ -547,11 +550,11 @@ enum Lamp {
     Signal,
     /// A mining rig's turning beacon.
     Beacon,
-    /// The rim of a mining rig's hopper, glowing in its crystals' colour.
+    /// The rim of a mining rig's hopper, glowing in its substances' colour.
     Hopper,
-    /// The bed of a compressing rig's press, in condensed crystal's colour.
+    /// The bed of a compressing rig's press, in pressed Brack's colour.
     Press,
-    /// The glass of a synthesizer's core, in fused crystal's colour.
+    /// The glass of a synthesizer's core, in fused substance's colour.
     Core,
     /// A rig's or canister depot's running lamps, the `n`th of each row; they light in turn.
     Chase(usize),
@@ -877,7 +880,7 @@ impl Models {
         self.lamp_look(model, lamp.0, look)
     }
 
-    /// The material of a mining rig's hopper rim on crystals of `kind`, if the rig loaded.
+    /// The material of a mining rig's hopper rim on substances of `kind`, if the rig loaded.
     pub fn rig_hopper(&self, kind: DepositKind) -> Option<&Handle<SceneMaterial>> {
         let look = DepositKind::BY_WORTH
             .iter()
@@ -960,16 +963,16 @@ impl FromWorld for Models {
                         (Model::RigBase, Lamp::Hopper) => DepositKind::BY_WORTH
                             .iter()
                             .map(|&kind| {
-                                let color = crystal_color(kind.crystal()).to_linear();
+                                let color = substance_light(kind.substance());
                                 (color, model.blink(lamp))
                             })
                             .collect(),
                         (Model::CompressingRigBase, Lamp::Hopper | Lamp::Press) => {
-                            let color = crystal_color(CrystalKind::Condensed).to_linear();
+                            let color = substance_light(SubstanceKind::Pressed);
                             vec![(color, model.blink(lamp))]
                         }
                         (Model::Synthesizer, Lamp::Core) => {
-                            let color = crystal_color(CrystalKind::Fused).to_linear();
+                            let color = substance_light(SubstanceKind::Fused);
                             vec![(color, model.blink(lamp))]
                         }
                         // The searchlight's lens and the beacon glow in its light's colour,
@@ -997,15 +1000,9 @@ impl FromWorld for Models {
                 .collect();
             let cargo_fills = fill_meshes
                 .into_iter()
-                .enumerate()
-                .map(|(index, (color, shape, mesh))| CargoFillAssets {
+                .map(|(color, shape, mesh)| CargoFillAssets {
                     mesh,
-                    material: glowing(
-                        match model {
-                            Model::Synthesizer => tank_color(index),
-                            _ => color,
-                        } * CARGO_FILL_BRIGHTNESS,
-                    ),
+                    material: glowing(color * CARGO_FILL_BRIGHTNESS),
                     shape,
                 })
                 .collect();
@@ -1022,11 +1019,36 @@ impl FromWorld for Models {
 }
 
 /// What the windows of a synthesizer's tanks show, in the order of their strips.
-const TANKS: [CrystalKind; 2] = [CrystalKind::Common, CrystalKind::Rare];
+const TANKS: [SubstanceKind; 2] = [SubstanceKind::Brack, SubstanceKind::Halcene];
 
-fn tank_color(index: usize) -> LinearRgba {
-    let kind = TANKS.get(index).copied().unwrap_or_default();
-    crystal_color(kind).to_linear()
+/// What a fill strip that shows what it holds glows in, in the order of
+/// [`SubstanceKind::BY_WORTH`].
+#[derive(Resource)]
+struct FillMaterials([Handle<SceneMaterial>; SubstanceKind::BY_WORTH.len()]);
+
+impl FromWorld for FillMaterials {
+    fn from_world(world: &mut World) -> Self {
+        let scene_buffers = world.resource::<SceneBuffers>().clone();
+        let mut materials = world.resource_mut::<Assets<SceneMaterial>>();
+        Self(SubstanceKind::BY_WORTH.map(|kind| {
+            let base = StandardMaterial {
+                base_color: Color::BLACK,
+                emissive: substance_light(kind) * CARGO_FILL_BRIGHTNESS,
+                ..default()
+            };
+            materials.add(scene_material(&scene_buffers, base, SightFog::Fogged))
+        }))
+    }
+}
+
+impl FillMaterials {
+    fn of(&self, kind: SubstanceKind) -> &Handle<SceneMaterial> {
+        let index = SubstanceKind::BY_WORTH
+            .iter()
+            .position(|&candidate| candidate == kind)
+            .expect("every kind is in BY_WORTH");
+        &self.0[index]
+    }
 }
 
 /// Switches blinking lamps on and off. Their materials only change on a switch, which
@@ -1051,9 +1073,19 @@ fn blink_lamps(time: Res<Time>, models: Res<Models>, mut materials: ResMut<Asset
 }
 
 /// Grows each fill strip with the share of the whole that its pod holds: of a ship's
-/// hold or a canister (loose or on a mount), or how full its transport's container is.
+/// hold or a canister (loose or on a mount), or how full its transport's container is. All but a
+/// ship's pods are in the colour of the most valuable substance they hold: what a ship carries is
+/// for a scanner to find out.
+#[allow(clippy::too_many_arguments)]
 fn fill_strips(
-    mut fills: Query<(&CargoFill, &ChildOf, &mut Transform, &mut Visibility)>,
+    mut fills: Query<(
+        &CargoFill,
+        &ChildOf,
+        &mut Transform,
+        &mut Visibility,
+        &mut MeshMaterial3d<SceneMaterial>,
+    )>,
+    materials: Res<FillMaterials>,
     ships: Query<&Hold>,
     transports: Query<&Transport>,
     canisters: Query<&Canister>,
@@ -1066,40 +1098,52 @@ fn fill_strips(
     rig_config: Res<RigConfig>,
     synthesizer_config: Res<SynthesizerConfig>,
 ) {
-    for (fill, parent, mut transform, mut visibility) in &mut fills {
+    for (fill, parent, mut transform, mut visibility, mut material) in &mut fills {
         // Of the whole the pods share, in order.
         let pod_share = |filled: f32| filled * fill.pods as f32 - fill.index as f32;
-        let share = if let Ok(hold) = ships.get(parent.parent()) {
-            pod_share(hold.fill(&hold_config))
+        let (share, shown) = if let Ok(hold) = ships.get(parent.parent()) {
+            (pod_share(hold.fill(&hold_config)), None)
         } else if let Ok(transport) = transports.get(parent.parent()) {
-            let units = transport
-                .containers
-                .get(fill.index)
-                .map_or(0, |container| container.crystals().units());
-            units as f32 / transport_config.container_capacity.max(1) as f32
-        } else if let Ok(crystals) = canisters
+            let container = transport.containers.get(fill.index);
+            let substances = container.map_or(Substances::NONE, |container| container.substances());
+            let capacity = transport_config.container_capacity.max(1);
+            (
+                substances.units() as f32 / capacity as f32,
+                substances.best_kind(),
+            )
+        } else if let Ok(substances) = canisters
             .get(parent.parent())
-            .map(|canister| canister.crystals)
+            .map(|canister| canister.substances)
             .or_else(|_| {
                 mounted_canisters
                     .get(parent.parent())
-                    .map(|model| model.crystals)
+                    .map(|model| model.substances)
             })
         {
-            pod_share(crystals.units() as f32 / canister_config.capacity.max(1) as f32)
+            let filled = substances.units() as f32 / canister_config.capacity.max(1) as f32;
+            (pod_share(filled), substances.best_kind())
         } else if let Ok((rig, machine)) = rigs.get(parent.parent()) {
             let MachineKind::Rig(kind) = machine.kind else {
                 continue;
             };
-            pod_share(rig_config.store_fill(kind, &rig.store))
+            (
+                pod_share(rig_config.store_fill(kind, &rig.store)),
+                rig.store.best_kind(),
+            )
         } else if let Ok(synthesizer) = synthesizers.get(parent.parent())
             && let Some(&kind) = TANKS.get(fill.index)
         {
             let capacity = synthesizer_config.capacity(kind).max(1);
-            synthesizer.store.units_of(kind) as f32 / capacity as f32
+            let units = synthesizer.store.units_of(kind);
+            (units as f32 / capacity as f32, Some(kind))
         } else {
             continue;
         };
+        if let Some(kind) = shown
+            && material.0 != *materials.of(kind)
+        {
+            material.0 = materials.of(kind).clone();
+        }
         let share = share.clamp(0.0, 1.0);
         transform.set_if_neq(fill.shape.transform(share));
         visibility.set_if_neq(if share > 0.0 {

@@ -14,12 +14,12 @@ use bevy::prelude::*;
 use crate::ai::AiPilot;
 use serde::{Deserialize, Serialize};
 
-use crate::crystal::Crystals;
 use crate::guards::{GuardConfig, GuardSchedule, GuardShip};
 use crate::loadout::{Gear, Haul, Loadout, TakenIn};
 use crate::rng::SimRng;
 use crate::ship::{Ship, ShipInactive};
 use crate::ship_color::ShipColor;
+use crate::substance::Substances;
 use crate::tally::{Killer, Tally};
 use crate::{SimRole, SimSet, SimTick, TICK_HZ, is_authoritative};
 
@@ -146,8 +146,8 @@ pub struct ShipResult {
     pub fate: ShipFate,
     /// Other ships it destroyed ([`Tally::kills`]).
     pub kills: u32,
-    /// Crystals it drilled, banked or not ([`Tally::drilled`]).
-    pub drilled: Crystals,
+    /// Substances it drilled, banked or not ([`Tally::drilled`]).
+    pub drilled: Substances,
 }
 
 /// Where a ship was when the match ended.

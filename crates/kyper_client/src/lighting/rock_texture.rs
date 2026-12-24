@@ -2,7 +2,7 @@
 //! the rock's source space, so it sticks to a spinning rock, runs on across the faces a chip
 //! cuts, and continues from one fragment to the next. They hold no stone of their own, only
 //! building blocks: grain, a cell pattern and round nodules, which `rock_surface.wesl` puts
-//! together into beds, clasts, crusts and so on, by the kind of stone. The crystals in a rock
+//! together into beds, clasts, crusts and so on, by the kind of stone. The substances in a rock
 //! are drawn from them too. Detail normals throw no shadows, so at the low star they add relief
 //! without the dark blotches bumps in the mesh would.
 
@@ -30,7 +30,7 @@ pub struct RockTextures {
     /// a = its height (0..1, low in pits and cracks).
     pub grain: Handle<Image>,
     /// A cell pattern: r = distance to the nearest edge of the cell (in cells), g = how thickly
-    /// crystals grow there (0..1), b and a = two random values per cell.
+    /// substances grow there (0..1), b and a = two random values per cell.
     pub cells: Handle<Image>,
     /// rgb = the gradient of the cell pattern's distance (scaled into 0..1), pointing into the
     /// cell.
@@ -66,7 +66,7 @@ fn bake_rock_textures() -> [Image; 4] {
     );
     let cracked = tiling_value_noise(&mut random, ROCK_TEXELS, &[(2, 0.6), (4, 0.4)]);
     let cells = cell_pattern(&mut random, ROCK_TEXELS, CRACK_CELLS);
-    // Fine enough that no rock with crystals, down to about 2 m, lies in a bare stretch as a
+    // Fine enough that no rock with substances, down to about 2 m, lies in a bare stretch as a
     // whole and looks like one without.
     let growth = tiling_value_noise(&mut random, ROCK_TEXELS, &[(4, 0.3), (8, 0.7)]);
     let nodules = nodule_heights(&mut random);

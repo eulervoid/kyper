@@ -460,8 +460,8 @@ pub(crate) fn run_docking(
     }
 }
 
-/// The caller's crystals and the canisters on its mounts go into the transport, joining the
-/// canisters it collected. With every container shot open, the caller keeps its crystals (it
+/// The caller's substances and the canisters on its mounts go into the transport, joining the
+/// canisters it collected. With every container shot open, the caller keeps its substances (it
 /// can't bank them).
 fn board(
     transport: &mut Transport,
@@ -469,12 +469,12 @@ fn board(
     mounts: &mut CanisterMounts,
     config: &TransportConfig,
 ) {
-    let mut load = hold.crystals();
+    let mut load = hold.substances();
     for (_, canister) in mounts.release_all() {
-        load.add(canister.crystals);
+        load.add(canister.substances);
     }
     let left = transport.stow(load, config.container_capacity);
-    hold.set_crystals(left);
+    hold.set_substances(left);
 }
 
 /// The caller rides along in the arms of its transport, also so that its camera follows it

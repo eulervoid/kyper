@@ -7,7 +7,7 @@
 //! ([`crate::pickup::Pickup::Weapon`]), dropped by a destroyed ship, extracted with it.
 //!
 //! - The **mining laser** is a continuous beam while the trigger is held: it eats through
-//!   rocks and knocks crystals off them, but barely scratches a shield. It fires no
+//!   rocks and knocks substances off them, but barely scratches a shield. It fires no
 //!   projectile: every tick its beam damages the first thing along it ([`MiningLaserBeam`]).
 //! - The **cannon** (the free loadout's weapon) fires bolts as long as the trigger is held, but every shot heats it up:
 //!   a few shots in a row overheat it, and it is locked until it has cooled down.
@@ -80,7 +80,7 @@ impl Default for MiningLaserConfig {
         Self {
             range: 30.0,
             // Well past the AI's mining standoff (`AiConfig::mining_standoff`, 9 m from the
-            // crystal, about 7 m from the muzzle).
+            // substance, about 7 m from the muzzle).
             full_strength_range: 12.0,
             // A 3 m rock (about 42 health) breaks in about a second.
             rock_damage_per_second: 40.0,
@@ -1164,7 +1164,7 @@ pub struct MiningLaserBeam {
 
 impl MiningLaserBeam {
     /// The beam of `shooter`'s laser, its ship at `position` with its turret along `barrel`.
-    /// It passes through pickups, so the crystals it knocks off don't block it.
+    /// It passes through pickups, so the substances it knocks off don't block it.
     pub fn cast(
         spatial: &SpatialQuery,
         config: &MiningLaserConfig,

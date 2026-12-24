@@ -3,12 +3,12 @@
 //! with what it is above (its icon in its colour, its name in its class's, PLAN §12.2) and its
 //! weight below, or
 //! `NO ROOM` and dimmed when the hold can't take any of it (PLAN §3.4). Every pickup gets one,
-//! crystals with their units, and canisters (their units).
+//! substances with their units, and canisters (their units).
 //! Only the pickup on the ship's beam can be taken (PLAN §6.9): it names the button that does,
 //! `[A] TAKE`, and any other one that of the beam while that is free, `[LT] BEAM`, as the view's
 //! player has them.
 //!
-//! The rocks with crystals that the ship's prospectors found (PLAN §3.4) get one too, wherever
+//! The rocks with substances that the ship's prospectors found (PLAN §3.4) get one too, wherever
 //! they are in view, but not the one the ship is clamped to.
 //!
 //! Only what the view draws gets one (PLAN §7.3): a pickup is drawn wherever its ship has
@@ -37,7 +37,7 @@ use crate::icons::{Icon, IconNode, accent_color};
 use crate::input::{ControlledShip, InventoryWorld};
 use crate::inventory_overlay::{InventoryOverlay, OverlayNodes};
 use crate::prompt::{PromptText, prompt};
-use crate::render::{LOOSE_MODULE_COLOR, LocalSight, crystal_color};
+use crate::render::{LOOSE_MODULE_COLOR, LocalSight, substance_color};
 use crate::roster::InputDevice;
 use crate::ui::{self, UiFont, colors};
 use crate::units;
@@ -58,7 +58,7 @@ const NO_ROOM_DIM: f32 = 0.45;
 /// The leader and the shelf are hairlines a little fainter than the text.
 const LINE_ALPHA: f32 = 0.7;
 
-/// Behind the label on a rock, whose crystals glow too brightly to read it on.
+/// Behind the label on a rock, whose substances glow too brightly to read it on.
 const FIND_BACKING: Color = Color::srgba(0.01, 0.015, 0.03, 0.75);
 
 /// The leader rises at this angle from the horizontal, at least [`LEADER_RISE`] (px).
@@ -162,8 +162,8 @@ fn describe_pickup(
     let name = ui::thing_name(thing);
     let weight = units::mass(kilograms(config.grams(thing) * pickup.units()));
     let weight = match pickup {
-        Pickup::Crystals { units: 1, .. } => format!("1 UNIT  {weight}"),
-        Pickup::Crystals { units, .. } => format!("{units} UNITS  {weight}"),
+        Pickup::Substances { units: 1, .. } => format!("1 UNIT  {weight}"),
+        Pickup::Substances { units, .. } => format!("{units} UNITS  {weight}"),
         Pickup::Item(_)
         | Pickup::Weapon(_)
         | Pickup::Module(_)
@@ -192,31 +192,46 @@ fn describe_pickup(
     }
 }
 
+/// How full it is and of what, the most valuable first.
+fn canister_contents(canister: &Canister, config: &CanisterConfig) -> String {
+    let (units, capacity) = (canister.substances.units(), config.capacity);
+    let kinds: Vec<&str> = canister
+        .substances
+        .kinds()
+        .map(|(kind, _)| ui::substance_name(kind))
+        .collect();
+    match kinds.as_slice() {
+        [] => format!("{units} / {capacity} UNITS"),
+        [only] => format!("{units} / {capacity} UNITS  {only}"),
+        [best, ..] => format!("{units} / {capacity} UNITS  {best} +{}", kinds.len() - 1),
+    }
+}
+
 fn describe_canister(canister: &Canister, config: &CanisterConfig) -> Description {
-    let best_kind = canister.crystals.best_kind().unwrap_or_default();
+    let best_kind = canister.substances.best_kind().unwrap_or_default();
     Description {
         icon: None,
-        accent: crystal_color(best_kind),
-        rarity: Thing::Crystal(best_kind).rarity(),
+        accent: substance_color(best_kind),
+        rarity: Thing::Substance(best_kind).rarity(),
         name: "CANISTER".into(),
-        detail: prompt![format!(
-            "{} / {} UNITS",
-            canister.crystals.units(),
-            config.capacity
-        )],
+        detail: prompt![canister_contents(canister, config)],
         room: Room::Fits,
         backing: Color::NONE,
     }
 }
 
-/// What the callout on a rock says that the ship's prospectors found: as long as its crystals
+/// What the callout on a rock says that the ship's prospectors found: as long as its substances
 /// don't show, that nobody else knows of them.
-fn describe_find(deposit: &CrystalDeposit, shows: bool, drill_config: &DrillConfig) -> Description {
-    let thing = Thing::Crystal(deposit.kind.crystal());
+fn describe_find(
+    deposit: &SubstanceDeposit,
+    shows: bool,
+    drill_config: &DrillConfig,
+) -> Description {
+    let thing = Thing::Substance(deposit.kind.substance());
     let feeds = format!("FEEDS {:.1} DRILLS", deposit.drills_fed(drill_config));
     Description {
         icon: Some(Icon::Thing(thing)),
-        accent: crystal_color(deposit.kind.crystal()),
+        accent: substance_color(deposit.kind.substance()),
         rarity: thing.rarity(),
         name: ui::thing_name(thing),
         detail: if shows {
@@ -234,7 +249,7 @@ fn describe_find(deposit: &CrystalDeposit, shows: bool, drill_config: &DrillConf
 struct Finds<'w, 's> {
     drill_config: Res<'w, DrillConfig>,
     surveys: Query<'w, 's, &'static Survey>,
-    rocks: Query<'w, 's, (&'static GlobalTransform, Has<CrystalDeposit>), With<Asteroid>>,
+    rocks: Query<'w, 's, (&'static GlobalTransform, Has<SubstanceDeposit>), With<Asteroid>>,
 }
 
 impl Finds<'_, '_> {
@@ -946,11 +961,11 @@ mod tests {
     }
 
     /// A rock its prospector found is called out for the ship, however far off in view, until it
-    /// is clamped to it; that its vein is hidden, until the crystals show.
+    /// is clamped to it; that its vein is hidden, until the substances show.
     #[test]
     fn finds_of_the_ships_prospectors_are_called_out() {
         let (mut app, ship) = app_with_view();
-        let deposit = CrystalDeposit::feeding(DepositKind::Rare, 1.3, &DrillConfig::default());
+        let deposit = SubstanceDeposit::feeding(DepositKind::Halcene, 1.3, &DrillConfig::default());
         let place = |distance: f32| (Asteroid, GlobalTransform::from_xyz(distance, 0.0, 0.0));
         let rock = app.world_mut().spawn(place(40.0)).id();
         let out_of_view = app.world_mut().spawn(place(80.0)).id();
@@ -1086,7 +1101,7 @@ mod tests {
         let canister = app
             .world_mut()
             .spawn((
-                Canister::unowned(Crystals::of(CrystalKind::Rare, 10)),
+                Canister::unowned(Substances::of(SubstanceKind::Halcene, 10)),
                 DrawnClarity([0.0; crate::camera::MAX_VIEWS]),
                 GlobalTransform::from_xyz(25.0, 0.0, 0.0),
             ))
@@ -1102,16 +1117,16 @@ mod tests {
     }
 
     #[test]
-    fn a_chunk_of_crystals_says_how_many_units_it_is() {
+    fn a_chunk_of_substances_says_how_many_units_it_is() {
         let (config, chunk) = (
             HoldConfig::default(),
-            Pickup::Crystals {
-                kind: CrystalKind::Rare,
+            Pickup::Substances {
+                kind: SubstanceKind::Halcene,
                 units: 5,
             },
         );
         let detail = |capacity_units: u32| {
-            let hold = Hold::with_capacity(capacity_units * config.crystal_grams);
+            let hold = Hold::with_capacity(capacity_units * config.substance_grams);
             describe_pickup(&chunk, &hold, &config, None)
         };
         for (capacity_units, expected) in [

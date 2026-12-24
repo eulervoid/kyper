@@ -168,7 +168,7 @@ pub struct ModuleConfig {
 
 impl Default for ModuleConfig {
     /// Tuned so the medium stock fitting flies like the original ship: 600 kg, 15 kN
-    /// forwards, 7.5 kN backwards, 6 kN sideways, a hold of 480 kg (150 crystals). Its main parts
+    /// forwards, 7.5 kN backwards, 6 kN sideways, a hold of 480 kg (150 units). Its main parts
     /// take 40 damage, four cannon hits; an engine or jets break sooner.
     fn default() -> Self {
         Self {

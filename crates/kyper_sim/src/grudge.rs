@@ -2,7 +2,7 @@
 //! ([`crate::sentry`]), which fire at no other ship without one.
 //!
 //! A ship earns one from another by harming it or one of its machines, by tearing a machine off
-//! its rock, packing it up or taking crystals out of it, and by taking a canister of its with the
+//! its rock, packing it up or taking substances out of it, and by taking a canister of its with the
 //! beam ([`Custody`](crate::canister::Custody)). A machine's collectors count as the machine.
 //! It lasts [`SentryConfig::grudge_ticks`] from the last time. Ships that run into each other
 //! have only the one that closed in to blame, so ramming a neighbour doesn't turn one's

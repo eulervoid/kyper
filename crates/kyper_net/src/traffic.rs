@@ -59,7 +59,7 @@ pub fn plugin(app: &mut App) {
                     count::<BeaconCharge>,
                     count::<Haul>,
                     count::<Exposure>,
-                    count::<CrystalDeposit>,
+                    count::<SubstanceDeposit>,
                     count::<Hold>,
                     count::<CanisterMounts>,
                     count::<ItemUse>,

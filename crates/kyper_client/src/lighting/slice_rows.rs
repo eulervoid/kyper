@@ -76,18 +76,6 @@ pub struct PlaneLamp {
     /// `kyper_sim::Lamp::softening` (m).
     pub softening: f32,
     pub shows: LampShows,
-    pub place: LampPlace,
-}
-
-/// Whether a lamp shines from within the body it is a child of.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum LampPlace {
-    /// Every cross-section blocks it.
-    #[default]
-    Outside,
-    /// Its body's own cross-section doesn't block it: the body glows, and lights what lies
-    /// around it.
-    WithinBody,
 }
 
 /// Where a view that doesn't draw a lamp's owner still draws its light.
@@ -118,8 +106,6 @@ pub struct ExtractedSliceLamp {
     /// Per view, a byte of how faint its owner is drawn (`DrawnClarity::mesh_tag`).
     pub(super) faintness: u32,
     pub(super) shows: LampShows,
-    /// The occluder id of the body it shines out of (`LampPlace::WithinBody`), 0 for none.
-    pub(super) within: u32,
     /// The views that draw it: only they get its light.
     pub(super) layers: RenderLayers,
 }
@@ -193,10 +179,6 @@ impl ExtractComponent<RenderApp> for PlaneLamp {
             // (`tag_occluder`).
             faintness: tag.map_or(0, |tag| tag.value & 0xffff),
             shows: lamp.shows,
-            within: match lamp.place {
-                LampPlace::Outside => 0,
-                LampPlace::WithinBody => tag.map_or(0, |tag| tag.value >> 16),
-            },
             layers: layers.cloned().unwrap_or_default(),
         })
     }

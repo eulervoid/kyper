@@ -59,7 +59,7 @@ use crate::{
     shield::ShieldImpact,
     ship_breakdown::BreakdownBurst,
     shot::ShotFired,
-    synthesizer::CrystalFused,
+    synthesizer::SubstanceFused,
     warp::{OPENING_SECS, RiftOpens, RiftPassed, WarpTraveller},
 };
 use thruster::ThrusterNode;
@@ -122,7 +122,7 @@ pub fn plugin(app: &mut App) {
                     play_gathering_space,
                     play_torn_space,
                     play_docking_steps,
-                    (play_rig_presses, play_fused_crystals),
+                    (play_rig_presses, play_fused_substances),
                 ),
                 mute_while_paused,
             ),
@@ -247,7 +247,7 @@ enum SampledLoop {
     Drill,
     /// A canister depot at work.
     Winches,
-    /// A synthesizer making crystal.
+    /// A synthesizer making substance.
     Synthesis,
 }
 
@@ -323,10 +323,10 @@ enum SoundFile {
     DockingGas,
     /// Docking claws or a berth's clamps closing on a hull.
     DockingClamps,
-    /// A compressing rig's jaws slamming shut on a unit of crystal.
+    /// A compressing rig's jaws slamming shut on a unit of substance.
     RigPress,
-    /// A synthesizer's core finishing a unit of crystal.
-    CrystalFused,
+    /// A synthesizer's core finishing a unit of substance.
+    SubstanceFused,
 }
 
 impl SoundFile {
@@ -358,7 +358,7 @@ impl SoundFile {
         Self::DockingGas,
         Self::DockingClamps,
         Self::RigPress,
-        Self::CrystalFused,
+        Self::SubstanceFused,
     ];
 
     /// The files' path in `assets/sounds`, before the variation's number, and how many
@@ -394,7 +394,7 @@ impl SoundFile {
             Self::DockingArms => ("kyper/arms_move", 1),
             Self::DockingGas => ("kyper/gas_hiss", 1),
             Self::RigPress => ("kyper/press_slam", 1),
-            Self::CrystalFused => ("kyper/crystal_fused", 1),
+            Self::SubstanceFused => ("kyper/substance_fused", 1),
         }
     }
 
@@ -510,7 +510,7 @@ impl SoundFile {
                 hearing_range: NoiseKind::Drill.hearing_range(),
             },
             // Over the station's own hum.
-            Self::CrystalFused => Mix {
+            Self::SubstanceFused => Mix {
                 volume: 0.7,
                 hearing_range: NoiseKind::Synthesis.hearing_range(),
             },
@@ -665,7 +665,7 @@ fn play_discoveries(
     let in_hatches = hatches.read().map(|hatch| (hatch.ship, hatch.class));
     let in_rocks = prospector_finds
         .read()
-        .map(|find| (find.ship, Thing::Crystal(find.kind).rarity()));
+        .map(|find| (find.ship, Thing::Substance(find.kind).rarity()));
     for (ship, class) in in_hatches.chain(in_rocks) {
         let sample = match class {
             // In a hatch never told, in a rock it chirps ([`play_common_finds`]).
@@ -1310,10 +1310,10 @@ fn play_rig_presses(mut pressed: MessageReader<RigPressed>, mut sounds: OneShots
     }
 }
 
-fn play_fused_crystals(mut fused: MessageReader<CrystalFused>, mut sounds: OneShots) {
-    for crystal in fused.read() {
-        let seed = crystal.synthesizer.to_bits();
-        sounds.play(SoundFile::CrystalFused, crystal.at, Playing::new(seed));
+fn play_fused_substances(mut fused: MessageReader<SubstanceFused>, mut sounds: OneShots) {
+    for substance in fused.read() {
+        let seed = substance.synthesizer.to_bits();
+        sounds.play(SoundFile::SubstanceFused, substance.at, Playing::new(seed));
     }
 }
 
@@ -1711,11 +1711,11 @@ fn play_slowed_engines(mut slowed: MessageReader<EnginesSlowed>, mut sounds: One
     }
 }
 
-/// A prospector found common crystals for a local player: a quiet chirp, higher than a track's.
+/// A prospector found Brack for a local player: a quiet chirp, higher than a track's.
 /// Better ones are discoveries ([`play_discoveries`]).
 fn play_common_finds(mut found: MessageReader<ProspectorFound>, mut sounds: OneShots) {
     for find in found.read() {
-        if Thing::Crystal(find.kind).rarity() == Rarity::Common {
+        if Thing::Substance(find.kind).rarity() == Rarity::Common {
             sounds.play(
                 SoundFile::ScavengerSpots,
                 find.ship_position,

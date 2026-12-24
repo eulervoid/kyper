@@ -161,8 +161,8 @@ fn record_pre_step_velocity(
 /// A body and the beam holder towing it (or that just threw it) don't hurt each other: the
 /// beam yanks light catches into the holder, and reeling in is no attack.
 ///
-/// Pickups neither deal nor take impact damage: spilled crystals fly off fast, and every
-/// hit near a crystal knocks more loose, which would feed itself.
+/// Pickups neither deal nor take impact damage: spilled substances fly off fast, and every
+/// hit near a substance knocks more loose, which would feed itself.
 ///
 /// A hit on a ship's bow, head on, is scaled by the bow's [`BowImpact`] on both sides: what
 /// the ship takes, and what it deals to the other body. A ram bow's sends [`Rammed`].

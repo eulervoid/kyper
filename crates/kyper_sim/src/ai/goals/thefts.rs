@@ -80,7 +80,7 @@ pub(super) fn machines(situation: &Situation, world: &GoalWorld) -> impl Iterato
         })
 }
 
-/// Canisters with crystals in sight that aren't the pilot's own, if it has a mount or room for
+/// Canisters with substances in sight that aren't the pilot's own, if it has a mount or room for
 /// them. Those it takes from a rival's machines count as raids, and so do the ones that are
 /// nobody's any more: that is what a canister becomes once a thief has it on the beam.
 pub(super) fn canisters(situation: &Situation, world: &GoalWorld) -> impl Iterator<Item = Job> {
@@ -104,11 +104,11 @@ pub(super) fn canisters(situation: &Situation, world: &GoalWorld) -> impl Iterat
             {
                 return None;
             }
-            let mut left = canister.crystals;
+            let mut left = canister.substances;
             let (taken, unload_secs) = if has_mount {
                 (left, 0.0)
             } else {
-                let taken = left.take(situation.crystal_room);
+                let taken = left.take(situation.substance_room);
                 let ticks = taken.units() * world.canister_config.fill_ticks;
                 (taken, ticks as f32 / TICK_HZ as f32)
             };

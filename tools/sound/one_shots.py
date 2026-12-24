@@ -294,8 +294,8 @@ def decoded_legendary() -> np.ndarray:
     return decoded(discovery_legendary())
 
 
-def crystal_fused() -> np.ndarray:
-    """A synthesizer's core finishing a crystal: a rising charge that snaps shut, and a glassy ring."""
+def substance_fused() -> np.ndarray:
+    """A synthesizer's core finishing a unit: a rising charge that snaps shut, and a glassy ring."""
     time = seconds(1.6)
     snap = 0.35
     after = np.maximum(time - snap, 0)
@@ -340,6 +340,6 @@ for make in (
     decoded_rare,
     decoded_exotic,
     decoded_legendary,
-    crystal_fused,
+    substance_fused,
 ):
     save(make.__name__, make())

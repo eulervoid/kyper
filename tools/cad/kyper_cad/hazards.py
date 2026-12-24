@@ -213,7 +213,7 @@ def drone_probe():
 
 
 def prospector():
-    """A drone that looks for crystals: a round body between four ducted thrusters, like the
+    """A drone that looks for substances: a round body between four ducted thrusters, like the
     drone probe, under a wide detector hoop with coils on it."""
     r = PROBE_RADIUS
     pieces = [paint(half, style.PANEL, "body") for half in _prism(_regular(r * 0.78, 12), -r * 0.34, r * 0.34, 30)]

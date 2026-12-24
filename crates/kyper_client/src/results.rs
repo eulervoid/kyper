@@ -428,7 +428,7 @@ fn taken_in_name(thing: Thing) -> Cow<'static, str> {
         | Thing::Weapon(_)
         | Thing::Valuable(_)
         | Thing::Material(_)
-        | Thing::Crystal(_) => ui::thing_name(thing),
+        | Thing::Substance(_) => ui::thing_name(thing),
     }
 }
 
@@ -841,13 +841,13 @@ mod tests {
             },
             fate: ShipFate::Extracted,
             kills: 0,
-            drilled: Crystals::NONE,
+            drilled: Substances::NONE,
         }
     }
 
-    fn crystals(units: u32) -> Gear {
+    fn substances(units: u32) -> Gear {
         Gear {
-            crystals: Crystals::of(CrystalKind::Common, units),
+            substances: Substances::of(SubstanceKind::Brack, units),
             ..default()
         }
     }
@@ -868,14 +868,14 @@ mod tests {
             own_weapon: Some(WeaponKind::Cannon),
             carried: Gear {
                 items: vec![ItemKind::RepairKit, ItemKind::Rocket, ItemKind::Rocket],
-                ..crystals(10)
+                ..substances(10)
             },
         };
         let mut extracted = loadout.gear();
         extracted.take(Thing::Item(ItemKind::Rocket), 2);
         extracted.push(Thing::Item(ItemKind::RepairKit));
         extracted.push(Thing::Module(Module::Frame));
-        extracted.append(crystals(15));
+        extracted.append(substances(15));
 
         let ship = result("P1", loadout.gear(), extracted);
         let balance = MatchBalance::of(&ship);
@@ -889,11 +889,11 @@ mod tests {
                     Some(worth(Thing::Item(ItemKind::RepairKit)))
                 ),
                 ("FRAME", 1, Some(worth(Thing::Module(Module::Frame)))),
-                (ui::crystal_name(CrystalKind::Common), 15, Some(15)),
+                (ui::substance_name(SubstanceKind::Brack), 15, Some(15)),
                 ("SHIP MODULES", modules, None),
                 ("CANNON", 1, None),
                 ("REPAIR KIT", 1, None),
-                (ui::crystal_name(CrystalKind::Common), 10, None),
+                (ui::substance_name(SubstanceKind::Brack), 10, None),
             ]
             .map(|(name, count, value)| (name.to_owned(), count, value))
         );
@@ -998,13 +998,13 @@ mod tests {
 
     #[test]
     fn ships_rank_by_value_gained_and_unknown_fates_come_last_without_one() {
-        let mut unknown = result("AI 3", crystals(70), Gear::default());
+        let mut unknown = result("AI 3", substances(70), Gear::default());
         unknown.fate = ShipFate::Unknown;
         let ships = [
             unknown,
-            result("AI 1", crystals(50), Gear::default()),
-            result("AI 2", crystals(90), crystals(100)),
-            result("P1", Gear::default(), crystals(30)),
+            result("AI 1", substances(50), Gear::default()),
+            result("AI 2", substances(90), substances(100)),
+            result("P1", Gear::default(), substances(30)),
             result("P2", Gear::default(), Gear::default()),
         ];
         let ranked: Vec<(&str, Option<i64>)> = ranked(&ships)

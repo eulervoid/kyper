@@ -1,10 +1,10 @@
 //! Scavengers: drones that steal unattended loot and tow it home to their nest (PLAN §6.6).
 //!
-//! A [`Nest`] is a stationary, shootable body that keeps a store of crystals. Shooting it
+//! A [`Nest`] is a stationary, shootable body that keeps a store of substances. Shooting it
 //! open spills the store as pickups, so following a drone home is a raid worth doing.
 //!
 //! Its scavengers are [`Tug`]s ([`crate::tug`]): they go for loot within `forage_range` of the
-//! nest, a canister or a crystal pickup, and once home the load goes into the store.
+//! nest, a canister or a substance pickup, and once home the load goes into the store.
 
 use avian2d::prelude::*;
 use bevy::prelude::*;
@@ -15,8 +15,6 @@ use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::beam::TractorBeam;
 use crate::breakup::Breakable;
 use crate::canister::Canister;
-use crate::crystal::{CrystalConfig, Spill, spawn_crystal_pickups};
-use crate::crystal::{CrystalKind, Crystals};
 use crate::extraction_zone::ExtractionZone;
 use crate::grappler::Grappler;
 use crate::health::{Destroyed, Health};
@@ -28,7 +26,9 @@ use crate::pickup::{Pickup, PickupConfig};
 use crate::rng::SimRng;
 use crate::salvage::Derelict;
 use crate::seeker::Seeker;
-use crate::transport::loot_crystals;
+use crate::substance::{Spill, SubstanceConfig, spawn_substance_pickups};
+use crate::substance::{SubstanceKind, Substances};
+use crate::transport::loot_substances;
 use crate::tug::{Tug, TugConfig, TugKind, TugTask, tug_bundle};
 use crate::{SimSet, is_authoritative};
 
@@ -39,7 +39,7 @@ pub struct ScavengerConfig {
     pub nest_count: usize,
     pub nest_radius: f32,
     pub nest_max_health: f32,
-    /// Crystals in a nest's store when the match starts.
+    /// Substances in a nest's store when the match starts.
     pub nest_start_units: u32,
     /// Drones per nest.
     pub drones_per_nest: usize,
@@ -71,8 +71,8 @@ impl Default for ScavengerConfig {
 #[reflect(Component)]
 #[require(Observable, Breakable = Breakable::Nest, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 pub struct Nest {
-    /// Crystals in store.
-    pub crystals: Crystals,
+    /// Substances in store.
+    pub substances: Substances,
 }
 
 pub(crate) fn plugin(app: &mut App) {
@@ -104,7 +104,7 @@ pub fn nest_bundle(config: &ScavengerConfig, position: Vec2) -> impl Bundle + us
     (
         Name::new("Nest"),
         Nest {
-            crystals: Crystals::of(CrystalKind::Common, config.nest_start_units),
+            substances: Substances::of(SubstanceKind::Brack, config.nest_start_units),
         },
         nest_physics(config),
         Health::new(config.nest_max_health),
@@ -182,7 +182,8 @@ fn deliver_loot(
         if !canisters.contains(loot) && !pickups.contains(loot) {
             continue;
         }
-        nest.crystals.add(loot_crystals(loot, &canisters, &pickups));
+        nest.substances
+            .add(loot_substances(loot, &canisters, &pickups));
         commands.entity(loot).despawn();
         tug.task = TugTask::Waiting;
     }
@@ -193,7 +194,7 @@ fn burst_destroyed_nests(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
     pickup_config: Res<PickupConfig>,
-    crystal_config: Res<CrystalConfig>,
+    substance_config: Res<SubstanceConfig>,
     mut destroyed: MessageReader<Destroyed>,
     nests: Query<(&Nest, &Position)>,
 ) {
@@ -201,13 +202,13 @@ fn burst_destroyed_nests(
         let Ok((nest, position)) = nests.get(event.entity) else {
             continue;
         };
-        spawn_crystal_pickups(
+        spawn_substance_pickups(
             &mut commands,
             &mut rng,
             &pickup_config,
-            &crystal_config,
+            &substance_config,
             Spill {
-                crystals: nest.crystals,
+                substances: nest.substances,
                 origin: position.0,
                 velocity: Vec2::ZERO,
                 direction: Vec2::ZERO,

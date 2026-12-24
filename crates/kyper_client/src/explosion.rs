@@ -544,7 +544,7 @@ fn expire_effects(
 
 /// Blast radius of the small explosion where a container is shot open.
 const BREACH_BLAST_RADIUS: f32 = 1.3;
-/// How far the crystal sparks and dust of a breach are thrown, as a chip's `strength`.
+/// How far the substance sparks and dust of a breach are thrown, as a chip's `strength`.
 const BREACH_BURST_STRENGTH: f32 = 2.5;
 
 /// The containers of a transport shown shot open so far.
@@ -562,7 +562,7 @@ impl ShownBreaches {
 }
 
 /// A container shot open: a small explosion on its flank and sparks and dust thrown out of
-/// it, as its crystals tumble out. Transports are always visible, so everyone sees it.
+/// it, as its substances tumble out. Transports are always visible, so everyone sees it.
 /// Containers already open when the client first sees the transport show nothing.
 fn show_container_breaches(
     mut transports: Query<

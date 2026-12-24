@@ -2,7 +2,7 @@
 //! rule players can learn, not by a roll ([`ShipEndConfig::end`]).
 //!
 //! - An **explosion** or a hard hit blows it up. Each thing aboard survives with a chance and
-//!   flies off as a pickup, and that share of its crystals in canisters; the rest is gone.
+//!   flies off as a pickup, and that share of its substances in canisters; the rest is gone.
 //! - Anything weaker leaves it a **derelict ship** ([`crate::salvage`]), which drifts on with
 //!   everything it carried behind its hatches, and some of its plating and electronics.
 //!
@@ -19,7 +19,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::breakup::{Breakable, spawn_breakup};
 use crate::canister::{CanisterConfig, canister_loads, spawn_thrown_canister};
-use crate::crystal::Crystals;
 use crate::fitting::Fitting;
 use crate::guards::GuardShip;
 use crate::health::{DamageKind, Destroyed, HitArea};
@@ -34,6 +33,7 @@ use crate::salvage::{
 };
 use crate::ship::{Ship, ShipInactive};
 use crate::ship_stats::ModuleConfig;
+use crate::substance::Substances;
 use crate::weapon::Weapons;
 use crate::{SimSet, SimTick, is_authoritative};
 
@@ -56,7 +56,7 @@ pub struct ShipEndConfig {
     pub rocket_share: f32,
     pub mine_share: f32,
     /// The chance (0..=1) of each thing aboard to survive an explosion, and the share of the
-    /// crystals that does.
+    /// substances that does.
     pub survival_chance: f32,
     /// With more derelicts of destroyed ships than this in the arena, the oldest empty ones
     /// break up. Those with something left in them stay.
@@ -110,10 +110,10 @@ impl ShipEndConfig {
         let mut left = Gear::default();
         for (thing, count) in gear.entries() {
             match thing {
-                Thing::Crystal(kind) => {
+                Thing::Substance(kind) => {
                     // A share of a unit is a chance of a whole one.
                     let units = count as f32 * chance + rng.random_range(0.0..1.0);
-                    left.crystals.add(Crystals::of(kind, units as u32));
+                    left.substances.add(Substances::of(kind, units as u32));
                 }
                 Thing::Item(_)
                 | Thing::Weapon(_)
@@ -259,7 +259,7 @@ pub(crate) fn destroy_ships(
     }
 }
 
-/// `gear` flies off a ship that blew up at `origin`, moving at `velocity`: crystals in
+/// `gear` flies off a ship that blew up at `origin`, moving at `velocity`: substances in
 /// canisters, as many as they fill, not as a cloud of single ones, and everything else as
 /// pickups.
 fn scatter(
@@ -280,7 +280,7 @@ fn scatter(
             velocity + heading * speed,
         )
     };
-    for load in canister_loads(std::mem::take(&mut gear.crystals), canister_config) {
+    for load in canister_loads(std::mem::take(&mut gear.substances), canister_config) {
         let (spot, motion) = fly_off(rng, canister_config.half_size.length());
         let rotation = Rot2::radians(rng.random_range(0.0..TAU));
         spawn_thrown_canister(commands, canister_config, load, spot, rotation, motion);
@@ -396,19 +396,19 @@ mod tests {
         }
     }
 
-    /// Four in ten things and crystals, none of them made up.
+    /// Four in ten things and substances, none of them made up.
     #[test]
     fn a_share_of_what_was_aboard_survives_an_explosion() {
         let config = ShipEndConfig::default();
         let mut rng = SimRng::from_seed(5);
         let gear = Gear {
             items: vec![ItemKind::Flare; 1000],
-            crystals: Crystals::of(crate::crystal::CrystalKind::Rare, 101),
+            substances: Substances::of(crate::substance::SubstanceKind::Halcene, 101),
             ..default()
         };
         let left = config.survivors(&gear, &mut rng);
         assert!((350..450).contains(&left.items.len()), "{left:?}");
-        assert!((40..=41).contains(&left.crystals.units()), "{left:?}");
+        assert!((40..=41).contains(&left.substances.units()), "{left:?}");
         assert!(left.weapons.is_empty() && left.modules.is_empty());
         for (survival_chance, expected) in [(0.0, Gear::default()), (1.0, gear.clone())] {
             let config = ShipEndConfig {

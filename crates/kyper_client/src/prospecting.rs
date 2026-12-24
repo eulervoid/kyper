@@ -1,7 +1,7 @@
 //! Prospectors on the client (`docs/PLAN.md` §3.4): what a ship's drones found
 //! ([`Survey`]) is news to its player alone. Each new find is a notice in their view
 //! ([`HudNotice`]) and a sound ([`ProspectorFound`], `crate::audio`); from then on the rock
-//! glows for them, hidden vein or not ([`KnownDeposits`], `crate::crystals`), has a callout
+//! shows its veins to them, hidden vein or not ([`KnownDeposits`], `crate::substances`), has a callout
 //! while in view (`crate::hud`'s callouts) and an arrow at the view's edge while out of it
 //! (`crate::render`). Everyone who sees the drone sees it scan ([`draw_scans`]).
 
@@ -13,7 +13,7 @@ use kyper_sim::prelude::*;
 
 use crate::camera::PlayerView;
 use crate::hud::HudNotice;
-use crate::render::{BEAM_Z, LocalSight, PROBE_COLOR, SightGizmos, crystal_color};
+use crate::render::{BEAM_Z, LocalSight, PROBE_COLOR, SightGizmos, substance_color};
 use crate::{GameState, LocalShip, ui, units};
 
 /// The scan is a beam that sweeps over the rock this often (radians/s of the swing), trailed by
@@ -34,15 +34,15 @@ pub fn plugin(app: &mut App) {
 
 /// The deposits the local players know of: those that show, and the hidden veins their
 /// prospectors found. (Rocks look the same in both halves of a split screen, so a find of one
-/// local player glows for the other too; its marks are the finder's own.)
+/// local player shows for the other too; its marks are the finder's own.)
 #[derive(SystemParam)]
 pub struct KnownDeposits<'w, 's> {
-    showing: Query<'w, 's, &'static CrystalDeposit>,
+    showing: Query<'w, 's, &'static SubstanceDeposit>,
     surveys: Query<'w, 's, &'static Survey, With<LocalShip>>,
 }
 
 impl KnownDeposits<'_, '_> {
-    pub fn in_rock(&self, rock: Entity) -> Option<&CrystalDeposit> {
+    pub fn in_rock(&self, rock: Entity) -> Option<&SubstanceDeposit> {
         self.showing.get(rock).ok().or_else(|| {
             self.surveys
                 .iter()
@@ -51,19 +51,19 @@ impl KnownDeposits<'_, '_> {
     }
 }
 
-/// A prospector of `ship`, a local player's, found crystals of `kind`.
+/// A prospector of `ship`, a local player's, found substances of `kind`.
 #[derive(Message, Debug, Clone, Copy)]
 pub struct ProspectorFound {
     pub ship: Entity,
     pub ship_position: Vec2,
-    pub kind: CrystalKind,
+    pub kind: SubstanceKind,
 }
 
 /// Tells each view's player what their prospectors found since the last frame.
 pub(crate) fn tell_finds(
     views: Query<&PlayerView>,
     ships: Query<(&Survey, &Transform)>,
-    rocks: Query<(&Transform, Has<CrystalDeposit>), With<Asteroid>>,
+    rocks: Query<(&Transform, Has<SubstanceDeposit>), With<Asteroid>>,
     mut told: Local<EntityHashMap<EntityHashSet>>,
     mut found: MessageWriter<ProspectorFound>,
     mut notices: MessageWriter<HudNotice>,
@@ -82,8 +82,8 @@ pub(crate) fn tell_finds(
             if !told.insert(find.rock) {
                 continue;
             }
-            let kind = find.deposit.kind.crystal();
-            let crystals = ui::crystal_name(kind);
+            let kind = find.deposit.kind.substance();
+            let substances = ui::substance_name(kind);
             let distance = units::length(
                 rock_transform
                     .translation
@@ -93,11 +93,11 @@ pub(crate) fn tell_finds(
             notices.write(HudNotice {
                 ship: view.ship,
                 text: if shows {
-                    format!("PROSPECTOR FOUND {crystals} / {distance}")
+                    format!("PROSPECTOR FOUND {substances} / {distance}")
                 } else {
-                    format!("PROSPECTOR FOUND A HIDDEN VEIN / {crystals} / {distance}")
+                    format!("PROSPECTOR FOUND A HIDDEN VEIN / {substances} / {distance}")
                 },
-                color: crystal_color(kind),
+                color: substance_color(kind),
             });
             found.write(ProspectorFound {
                 ship: view.ship,

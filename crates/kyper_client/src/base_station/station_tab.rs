@@ -373,7 +373,7 @@ enum DrawingText {
 const SIDE_WIDTH: f32 = 290.0;
 const ACTION_WIDTH: f32 = 52.0;
 const LEVEL_WIDTH: f32 = 64.0;
-/// Wide enough for `EXOTIC CRYSTALS`, `10000 / 25` and `450 SHORT`.
+/// Wide enough for `EXOTIC SUBSTANCES`, `10000 / 25` and `450 SHORT`.
 const COST_WIDTH: f32 = 274.0;
 const SHORT_WIDTH: f32 = 63.0;
 const DRAWING_SIZE: f32 = 84.0;
@@ -1216,7 +1216,7 @@ fn show_stats(
             | Thing::DamagedPart(_)
             | Thing::Valuable(_)
             | Thing::Material(_)
-            | Thing::Crystal(_),
+            | Thing::Substance(_),
         )
         | None => Display::None,
     };
@@ -1409,11 +1409,11 @@ mod tests {
         for kind in MaterialKind::BY_WORTH {
             gear.add(Thing::Material(kind), 500);
         }
-        for kind in CrystalKind::BY_WORTH {
-            gear.add(Thing::Crystal(kind), 10_000);
+        for kind in SubstanceKind::BY_WORTH {
+            gear.add(Thing::Substance(kind), 10_000);
         }
         profile.stash.put(&gear);
-        profile.sell(Thing::Crystal(CrystalKind::Common), 9_000);
+        profile.sell(Thing::Substance(SubstanceKind::Brack), 9_000);
         profile
     }
 
@@ -1525,24 +1525,24 @@ mod tests {
         }
     }
 
-    /// Crystals the player just put into the hold of a ship that can't fly yet stay there, and
+    /// Substances the player just put into the hold of a ship that can't fly yet stay there, and
     /// those only the last ship that could fly has are free to use.
     #[test]
     fn what_the_draft_takes_is_not_used_up() {
-        let common = Thing::Crystal(CrystalKind::Common);
+        let brack = Thing::Substance(SubstanceKind::Brack);
         let mut profile = rich_profile();
         assert!(act_on(
             StationRow::Fabricator(FabricatorKind::Equipment),
             &mut profile
         ));
-        let owned = profile.stash.count(common);
+        let owned = profile.stash.count(brack);
         let mut takes_all = LoadoutDraft::of(&profile.loadout);
-        takes_all.carried.add(common, owned);
+        takes_all.carried.add(brack, owned);
         let make_kit = StationRow::Recipe(KIT);
         assert!(!act_with(&takes_all, make_kit, &mut profile));
 
         let empty = LoadoutDraft::of(&profile.loadout);
-        profile.loadout.carried.add(common, owned);
+        profile.loadout.carried.add(brack, owned);
         assert!(act_with(&empty, make_kit, &mut profile));
         assert_eq!(profile.stash.count(KIT), 1);
         assert!(profile.loadout.carried.is_empty());

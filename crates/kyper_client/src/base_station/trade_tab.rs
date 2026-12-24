@@ -1,5 +1,5 @@
 //! The trade tab: what the stash can spare on the left, everything there is to buy on the
-//! right. Crystals, items, weapons and modules are all alike here: the same rows, in the same
+//! right. Substances, items, weapons and modules are all alike here: the same rows, in the same
 //! order ([`catalog::things_by_kind_and_price`]), traded one at a time, or sold all at once.
 //!
 //! Damaged parts sell for less, by what is left of them; whole ones only are for sale, and no
@@ -401,7 +401,7 @@ fn stash_things(stash: &Stash, draft: &LoadoutDraft, focused: Option<Thing>) -> 
         | Thing::Module(_)
         | Thing::Valuable(_)
         | Thing::Material(_)
-        | Thing::Crystal(_) => None,
+        | Thing::Substance(_) => None,
     });
     catalog::things_with_damaged(stash.damaged_parts().chain(last_one))
         .into_iter()
@@ -523,7 +523,7 @@ mod tests {
     const LAUNCHER: Thing = Thing::Weapon(WeaponKind::GrenadeLauncher);
     const LASER: Thing = Thing::Weapon(WeaponKind::MiningLaser);
     const ENGINE: Thing = Thing::Module(Module::Engine(Engine::Large));
-    const COMMON: Thing = Thing::Crystal(CrystalKind::Common);
+    const COMMON: Thing = Thing::Substance(SubstanceKind::Brack);
 
     fn profile_with(credits: u64, things: &[Thing]) -> Profile {
         let mut extracted = Gear::default();
@@ -531,9 +531,9 @@ mod tests {
             extracted.push(thing);
         }
         let mut profile = Profile::default();
-        let mut crystals = Gear::default();
-        crystals.add(COMMON, credits as u32);
-        profile.stash.put(&crystals);
+        let mut substances = Gear::default();
+        substances.add(COMMON, credits as u32);
+        profile.stash.put(&substances);
         assert_eq!(u64::from(profile.sell(COMMON, u32::MAX)), credits);
         profile.stash.put(&extracted);
         profile

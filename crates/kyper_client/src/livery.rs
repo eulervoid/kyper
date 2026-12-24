@@ -3,7 +3,7 @@
 //!
 //! The colours are paint, seen by the light that falls on it, so the palette is chosen to be fair
 //! as well as easy to tell apart: all about equally bright, none like the Guards' ice violet, and
-//! none like what glows on the field (crystals, warning lamps, mines).
+//! none like what glows on the field (substances, warning lamps, mines).
 
 use bevy::prelude::*;
 use kyper_sim::prelude::*;
@@ -61,7 +61,7 @@ mod tests {
     }
 
     #[test]
-    fn no_color_passes_for_the_guards_or_a_crystal() {
+    fn no_color_passes_for_the_guards_or_a_class() {
         let taken = [
             (GUARD_ACCENT, 0.11),
             (colors::COMMON, 0.11),

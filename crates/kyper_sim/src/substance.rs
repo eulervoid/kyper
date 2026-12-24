@@ -1,13 +1,16 @@
-//! Crystals: the extraction resource (`docs/PLAN.md` §6.2).
+//! Substances: what is mined out of rocks and what machines make of it (`docs/PLAN.md` §6.2),
+//! whatever state it is in: minerals, crystals and liquids so far. Unlike materials
+//! ([`crate::material`]), which are salvaged piece by piece, they come by the hundred, are drilled
+//! and poured into canisters.
 //!
-//! A few rocks hold a [`CrystalDeposit`] of one [`DepositKind`], which runs through the whole
+//! A few rocks hold a [`SubstanceDeposit`] of one [`DepositKind`], which runs through the whole
 //! rock and never runs dry. Its **richness** is how many units a second the rock yields at
 //! most, shared by all that drill it ([`crate::drill`]): ships, anywhere on the rock, and
 //! mining rigs ([`crate::rig`]). A **motherlode** is a big rock rich enough for several of them.
 //!
 //! Shooting chips off a rock or breaking it knocks a little out as [`Pickup`]s, and takes the
 //! share of its richness that turned to dust with it. Its fragments share the rest by area, so
-//! splitting a rock never makes it yield more. Spilled crystals lie about in chunks of several
+//! splitting a rock never makes it yield more. Spilled substances lie about in chunks of several
 //! units, which ships take into their hold like any other pickup ([`crate::inventory`]).
 //!
 //! Some rich deposits are [`HiddenVein`]s: the rock looks bare until it is cut open or a
@@ -30,10 +33,13 @@ use crate::pickup::{Pickup, PickupConfig, spawn_pickup};
 use crate::rng::SimRng;
 use crate::{SimSet, is_authoritative};
 
-/// The kinds of crystal. A unit of each weighs the same, but they differ in worth
-/// ([`CrystalKind::credits`]). Common, rare and exotic ones are mined ([`DepositKind`]);
-/// condensed and fused ones are compact: made by machines out of those, for less than they
-/// were worth but far lighter.
+/// The kinds of substance. A unit of each weighs the same, but they differ in worth
+/// ([`SubstanceKind::credits`]). Brack, Halcene and Morvane are mined ([`DepositKind`]); the
+/// pressed and the fused kind are compact: made by machines out of those, far lighter for their
+/// worth. What players call them is only in the client's `ui::substance_name`; the two compact
+/// kinds are called after how they are made here, as their names may still change.
+///
+/// The aliases are what saved profiles called them when they were all crystals.
 #[derive(
     Reflect,
     Debug,
@@ -48,118 +54,132 @@ use crate::{SimSet, is_authoritative};
     Serialize,
     Deserialize,
 )]
-pub enum CrystalKind {
+pub enum SubstanceKind {
+    /// A mineral: seams of a greyish teal metal.
     #[default]
-    Common,
-    Rare,
-    Exotic,
-    /// Pressed out of commons by a compressing rig ([`crate::rig`]).
-    Condensed,
-    /// Made of common and rare ones by a synthesizer ([`crate::synthesizer`]).
+    #[serde(alias = "Common")]
+    Brack,
+    /// A crystal: almost white shards, with a hint of amber.
+    #[serde(alias = "Rare")]
+    Halcene,
+    /// A liquid: dark and metallic like a ferrofluid, with a hint of violet.
+    #[serde(alias = "Exotic")]
+    Morvane,
+    /// Brack pressed by a compressing rig ([`crate::rig`]).
+    #[serde(alias = "Condensed")]
+    Pressed,
+    /// Made of Brack and Halcene by a synthesizer ([`crate::synthesizer`]).
     Fused,
 }
 
-impl CrystalKind {
+impl SubstanceKind {
     /// From the most valuable down.
-    pub const BY_WORTH: [CrystalKind; 5] = [
-        CrystalKind::Fused,
-        CrystalKind::Exotic,
-        CrystalKind::Condensed,
-        CrystalKind::Rare,
-        CrystalKind::Common,
+    pub const BY_WORTH: [SubstanceKind; 5] = [
+        SubstanceKind::Fused,
+        SubstanceKind::Morvane,
+        SubstanceKind::Pressed,
+        SubstanceKind::Halcene,
+        SubstanceKind::Brack,
     ];
 
     /// Credits a unit sells for at the base station: the one source of its value, which
     /// `kyper_profile::price` follows.
     pub fn credits(self) -> u32 {
         match self {
-            CrystalKind::Common => 1,
-            CrystalKind::Rare => 4,
-            CrystalKind::Condensed => 6,
-            CrystalKind::Fused => 16,
-            CrystalKind::Exotic => 12,
+            SubstanceKind::Brack => 1,
+            SubstanceKind::Halcene => 4,
+            SubstanceKind::Pressed => 6,
+            SubstanceKind::Fused => 16,
+            SubstanceKind::Morvane => 12,
         }
     }
 }
 
-/// The kinds of crystal that grow in rocks, one per rock, and so can be mined.
+/// The kinds of substance that run through rocks, one per rock, and so can be mined.
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DepositKind {
-    Common,
-    Rare,
-    Exotic,
+    Brack,
+    Halcene,
+    Morvane,
 }
 
 impl DepositKind {
     /// From the most valuable down.
-    pub const BY_WORTH: [DepositKind; 3] =
-        [DepositKind::Exotic, DepositKind::Rare, DepositKind::Common];
+    pub const BY_WORTH: [DepositKind; 3] = [
+        DepositKind::Morvane,
+        DepositKind::Halcene,
+        DepositKind::Brack,
+    ];
 
-    /// The crystals that come out of it.
-    pub fn crystal(self) -> CrystalKind {
+    /// The substances that come out of it.
+    pub fn substance(self) -> SubstanceKind {
         match self {
-            DepositKind::Common => CrystalKind::Common,
-            DepositKind::Rare => CrystalKind::Rare,
-            DepositKind::Exotic => CrystalKind::Exotic,
+            DepositKind::Brack => SubstanceKind::Brack,
+            DepositKind::Halcene => SubstanceKind::Halcene,
+            DepositKind::Morvane => SubstanceKind::Morvane,
         }
     }
 
     /// Credits a unit out of it sells for.
     pub fn credits(self) -> u32 {
-        self.crystal().credits()
+        self.substance().credits()
     }
 }
 
-/// Crystal units by kind: what a hold, canister, transport, nest or haul holds.
+/// Substance units by kind: what a hold, canister, transport, nest or haul holds.
 #[derive(Reflect, Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Crystals {
-    common: u32,
-    rare: u32,
-    exotic: u32,
-    condensed: u32,
+pub struct Substances {
+    #[serde(alias = "common")]
+    brack: u32,
+    #[serde(alias = "rare")]
+    halcene: u32,
+    #[serde(alias = "exotic")]
+    morvane: u32,
+    #[serde(alias = "condensed")]
+    pressed: u32,
     fused: u32,
 }
 
-impl Crystals {
-    pub const NONE: Crystals = Crystals {
-        common: 0,
-        rare: 0,
-        exotic: 0,
-        condensed: 0,
+impl Substances {
+    pub const NONE: Substances = Substances {
+        brack: 0,
+        halcene: 0,
+        morvane: 0,
+        pressed: 0,
         fused: 0,
     };
 
     /// `units` of `kind`.
-    pub fn of(kind: CrystalKind, units: u32) -> Self {
-        let mut crystals = Self::NONE;
-        *crystals.units_mut(kind) = units;
-        crystals
+    pub fn of(kind: SubstanceKind, units: u32) -> Self {
+        let mut substances = Self::NONE;
+        *substances.units_mut(kind) = units;
+        substances
     }
 
     /// Units of `kind`.
-    pub fn units_of(&self, kind: CrystalKind) -> u32 {
+    pub fn units_of(&self, kind: SubstanceKind) -> u32 {
         match kind {
-            CrystalKind::Common => self.common,
-            CrystalKind::Rare => self.rare,
-            CrystalKind::Exotic => self.exotic,
-            CrystalKind::Condensed => self.condensed,
-            CrystalKind::Fused => self.fused,
+            SubstanceKind::Brack => self.brack,
+            SubstanceKind::Halcene => self.halcene,
+            SubstanceKind::Morvane => self.morvane,
+            SubstanceKind::Pressed => self.pressed,
+            SubstanceKind::Fused => self.fused,
         }
     }
 
-    fn units_mut(&mut self, kind: CrystalKind) -> &mut u32 {
+    fn units_mut(&mut self, kind: SubstanceKind) -> &mut u32 {
         match kind {
-            CrystalKind::Common => &mut self.common,
-            CrystalKind::Rare => &mut self.rare,
-            CrystalKind::Exotic => &mut self.exotic,
-            CrystalKind::Condensed => &mut self.condensed,
-            CrystalKind::Fused => &mut self.fused,
+            SubstanceKind::Brack => &mut self.brack,
+            SubstanceKind::Halcene => &mut self.halcene,
+            SubstanceKind::Morvane => &mut self.morvane,
+            SubstanceKind::Pressed => &mut self.pressed,
+            SubstanceKind::Fused => &mut self.fused,
         }
     }
 
     /// Units of every kind together.
     pub fn units(&self) -> u32 {
-        CrystalKind::BY_WORTH
+        SubstanceKind::BY_WORTH
             .into_iter()
             .map(|kind| self.units_of(kind))
             .sum()
@@ -171,44 +191,44 @@ impl Crystals {
 
     /// Credits they sell for.
     pub fn credits(&self) -> u32 {
-        CrystalKind::BY_WORTH
+        SubstanceKind::BY_WORTH
             .into_iter()
             .map(|kind| self.units_of(kind) * kind.credits())
             .sum()
     }
 
     /// The kinds it has, most valuable first, with their units.
-    pub fn kinds(&self) -> impl Iterator<Item = (CrystalKind, u32)> + '_ {
-        CrystalKind::BY_WORTH
+    pub fn kinds(&self) -> impl Iterator<Item = (SubstanceKind, u32)> + '_ {
+        SubstanceKind::BY_WORTH
             .into_iter()
             .map(|kind| (kind, self.units_of(kind)))
             .filter(|(_, units)| *units > 0)
     }
 
     /// The most valuable kind it has.
-    pub fn best_kind(&self) -> Option<CrystalKind> {
+    pub fn best_kind(&self) -> Option<SubstanceKind> {
         self.kinds().next().map(|(kind, _)| kind)
     }
 
-    pub fn add(&mut self, other: Crystals) {
-        for kind in CrystalKind::BY_WORTH {
+    pub fn add(&mut self, other: Substances) {
+        for kind in SubstanceKind::BY_WORTH {
             *self.units_mut(kind) += other.units_of(kind);
         }
     }
 
     /// Takes out up to `units` of `kind`; returns them.
-    pub fn take_of(&mut self, kind: CrystalKind, units: u32) -> Crystals {
+    pub fn take_of(&mut self, kind: SubstanceKind, units: u32) -> Substances {
         let count = self.units_mut(kind);
         let taken = units.min(*count);
         *count -= taken;
-        Crystals::of(kind, taken)
+        Substances::of(kind, taken)
     }
 
     /// Takes out up to `units`, the most valuable first; returns them.
-    pub fn take(&mut self, units: u32) -> Crystals {
-        let mut taken = Crystals::NONE;
+    pub fn take(&mut self, units: u32) -> Substances {
+        let mut taken = Substances::NONE;
         let mut left = units;
-        for kind in CrystalKind::BY_WORTH {
+        for kind in SubstanceKind::BY_WORTH {
             let count = self.units_mut(kind);
             let take = left.min(*count);
             *count -= take;
@@ -221,18 +241,18 @@ impl Crystals {
 
 #[derive(Resource, Reflect, Debug, Clone)]
 #[reflect(Resource)]
-pub struct CrystalConfig {
+pub struct SubstanceConfig {
     /// Rocks with a deposit of each kind in a match, the rarer ones further out.
-    pub common_deposits: usize,
-    pub rare_deposits: usize,
-    pub exotic_deposits: usize,
+    pub brack_deposits: usize,
+    pub halcene_deposits: usize,
+    pub morvane_deposits: usize,
     /// Only rocks within this far (m) of the asteroid field's edge hold rare and exotic
-    /// crystals.
-    pub rare_max_depth: f32,
-    pub exotic_max_depth: f32,
+    /// substances.
+    pub halcene_max_depth: f32,
+    pub morvane_max_depth: f32,
     /// Hidden veins of each kind in a match, on top of the other deposits, as far out as those.
-    pub rare_hidden_veins: usize,
-    pub exotic_hidden_veins: usize,
+    pub halcene_hidden_veins: usize,
+    pub morvane_hidden_veins: usize,
     /// Rocks smaller than this radius (m) hold no deposit: they break too easily.
     pub min_deposit_radius: f32,
     /// Motherlodes in a match, on top of the other deposits, both inclusive.
@@ -256,29 +276,29 @@ pub struct CrystalConfig {
     /// would have yielded in this long (s). So a rock blasted to dust gives that much at most.
     /// Less than it takes to blast one, so drilling gets more in the same time.
     pub blasted_secs: f32,
-    /// Speed (m/s) at which spilled crystals fly off.
+    /// Speed (m/s) at which spilled substances fly off.
     pub spill_speed: f32,
-    /// Units in a chunk of spilled crystals, both inclusive. What a shot knocks off a rock is a
+    /// Units in a chunk of spilled substances, both inclusive. What a shot knocks off a rock is a
     /// chunk like that or nothing.
     pub chunk_units: RangeInclusive<u32>,
     /// A bigger spill has bigger chunks: it comes in about this many at most, of each kind.
     pub chunks_per_spill: u32,
 }
 
-impl Default for CrystalConfig {
+impl Default for SubstanceConfig {
     fn default() -> Self {
         Self {
-            common_deposits: 6,
-            rare_deposits: 3,
-            exotic_deposits: 2,
-            rare_hidden_veins: 2,
-            exotic_hidden_veins: 2,
+            brack_deposits: 6,
+            halcene_deposits: 3,
+            morvane_deposits: 2,
+            halcene_hidden_veins: 2,
+            morvane_hidden_veins: 2,
             // 88 % and 64 % of the default field's area.
-            rare_max_depth: 130.0,
-            exotic_max_depth: 80.0,
+            halcene_max_depth: 130.0,
+            morvane_max_depth: 80.0,
             min_deposit_radius: 4.0,
             motherlodes: 1..=2,
-            motherlode_kind: DepositKind::Rare,
+            motherlode_kind: DepositKind::Halcene,
             // The biggest rocks there are.
             motherlode_radius: 10.5..=12.0,
             drills_fed: 0.6..=1.2,
@@ -295,50 +315,50 @@ impl Default for CrystalConfig {
     }
 }
 
-impl CrystalConfig {
+impl SubstanceConfig {
     /// How many rocks get a deposit of `kind`.
     pub fn deposits(&self, kind: DepositKind) -> usize {
         match kind {
-            DepositKind::Common => self.common_deposits,
-            DepositKind::Rare => self.rare_deposits,
-            DepositKind::Exotic => self.exotic_deposits,
+            DepositKind::Brack => self.brack_deposits,
+            DepositKind::Halcene => self.halcene_deposits,
+            DepositKind::Morvane => self.morvane_deposits,
         }
     }
 
     /// How many rocks hide a vein of `kind`.
     pub fn hidden_veins(&self, kind: DepositKind) -> usize {
         match kind {
-            DepositKind::Common => 0,
-            DepositKind::Rare => self.rare_hidden_veins,
-            DepositKind::Exotic => self.exotic_hidden_veins,
+            DepositKind::Brack => 0,
+            DepositKind::Halcene => self.halcene_hidden_veins,
+            DepositKind::Morvane => self.morvane_hidden_veins,
         }
     }
 
     /// How far (m) from the asteroid field's edge a rock may lie at most to hold `kind`.
     pub fn max_depth(&self, kind: DepositKind) -> f32 {
         match kind {
-            DepositKind::Common => f32::INFINITY,
-            DepositKind::Rare => self.rare_max_depth,
-            DepositKind::Exotic => self.exotic_max_depth,
+            DepositKind::Brack => f32::INFINITY,
+            DepositKind::Halcene => self.halcene_max_depth,
+            DepositKind::Morvane => self.morvane_max_depth,
         }
     }
 
     /// Whether `deposit` is a motherlode's.
-    pub fn is_motherlode(&self, deposit: &CrystalDeposit, drill_config: &DrillConfig) -> bool {
+    pub fn is_motherlode(&self, deposit: &SubstanceDeposit, drill_config: &DrillConfig) -> bool {
         deposit.drills_fed(drill_config) >= self.motherlode_from
     }
 }
 
-/// The crystals that run through a rock.
+/// The substances that run through a rock.
 #[derive(Component, Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
-pub struct CrystalDeposit {
+pub struct SubstanceDeposit {
     pub kind: DepositKind,
     /// The most units a second the rock yields, to all that drill it together.
     pub richness: f32,
 }
 
-impl CrystalDeposit {
+impl SubstanceDeposit {
     /// A deposit of `kind` that keeps `drills` ships' drills busy.
     pub fn feeding(kind: DepositKind, drills: f32, drill_config: &DrillConfig) -> Self {
         Self {
@@ -359,31 +379,31 @@ impl CrystalDeposit {
     }
 
     /// Splits off the `share` (0..1) of the richness that a piece of the rock takes along.
-    pub(crate) fn split_off(&mut self, share: f32) -> CrystalDeposit {
+    pub(crate) fn split_off(&mut self, share: f32) -> SubstanceDeposit {
         let piece = self.piece(share.clamp(0.0, 1.0));
         self.richness -= piece.richness;
         piece
     }
 
     /// The deposit of a piece with `share` (0..1) of the richness.
-    pub(crate) fn piece(&self, share: f32) -> CrystalDeposit {
-        CrystalDeposit {
+    pub(crate) fn piece(&self, share: f32) -> SubstanceDeposit {
+        SubstanceDeposit {
             kind: self.kind,
             richness: self.richness * share,
         }
     }
 
-    /// The crystals that spill as this much of a rock is blasted to dust: whole chunks of a
+    /// The substances that spill as this much of a rock is blasted to dust: whole chunks of a
     /// random size, their number rounded with `rng` so that the units are exact on average. So
     /// most shots knock nothing off, and now and then one a chunk worth taking.
-    pub(crate) fn blasted(&self, rng: &mut SimRng, config: &CrystalConfig) -> Crystals {
+    pub(crate) fn blasted(&self, rng: &mut SimRng, config: &SubstanceConfig) -> Substances {
         let chunk = rng.random_range(config.chunk_units.clone()).max(1);
         let chunks = whole_number(rng, self.richness * config.blasted_secs / chunk as f32);
-        Crystals::of(self.kind.crystal(), chunks * chunk)
+        Substances::of(self.kind.substance(), chunks * chunk)
     }
 
     /// What of a broken rock's deposit is blasted out, and what its fragments share by area.
-    pub(crate) fn broken(&self, config: &CrystalConfig) -> BrokenDeposit {
+    pub(crate) fn broken(&self, config: &SubstanceConfig) -> BrokenDeposit {
         BrokenDeposit {
             blasted: self.piece(config.break_release),
             kept: self.piece(1.0 - config.break_release),
@@ -393,14 +413,14 @@ impl CrystalDeposit {
 
 /// A deposit in a rock that looks bare. Only the authority knows of it: it is never sent to
 /// clients, and nothing that shows tells such a rock from a bare one. It becomes an ordinary
-/// [`CrystalDeposit`], for everyone to see, once the rock is cut open: it breaks, loses a piece
+/// [`SubstanceDeposit`], for everyone to see, once the rock is cut open: it breaks, loses a piece
 /// big enough to fly off as a rock, or a drill bites into it ([`crate::drill`]). Gun chips only
 /// scratch it.
 ///
 /// Until then a ship only knows of it from its own prospectors ([`crate::survey::Survey`]).
 #[derive(Component, Reflect, Debug, Clone, Copy, PartialEq)]
 #[reflect(Component)]
-pub struct HiddenVein(pub CrystalDeposit);
+pub struct HiddenVein(pub SubstanceDeposit);
 
 impl HiddenVein {
     /// Lays the vein in `rock` bare.
@@ -412,19 +432,19 @@ impl HiddenVein {
 /// What is in a rock, whether it shows or not. Only the authority sees the hidden ones.
 #[derive(QueryData)]
 pub(crate) struct RockContents {
-    deposit: Option<&'static CrystalDeposit>,
+    deposit: Option<&'static SubstanceDeposit>,
     vein: Option<&'static HiddenVein>,
 }
 
 impl RockContentsItem<'_, '_> {
-    pub fn deposit(&self) -> Option<&CrystalDeposit> {
+    pub fn deposit(&self) -> Option<&SubstanceDeposit> {
         self.deposit.or(self.vein.map(|vein| &vein.0))
     }
 }
 
 pub(crate) struct BrokenDeposit {
-    pub blasted: CrystalDeposit,
-    pub kept: CrystalDeposit,
+    pub blasted: SubstanceDeposit,
+    pub kept: SubstanceDeposit,
 }
 
 /// Rounds `amount` to a whole number, up with the probability of its fraction: small shares
@@ -441,7 +461,7 @@ pub(crate) fn choose_deposit_rocks(
     rng: &mut SimRng,
     rocks: &[(Vec2, f32)],
     arena: &ArenaConfig,
-    config: &CrystalConfig,
+    config: &SubstanceConfig,
     taken: &[usize],
     count_of: impl Fn(DepositKind) -> usize,
 ) -> Vec<(usize, DepositKind)> {
@@ -469,10 +489,10 @@ pub(crate) fn choose_deposit_rocks(
 }
 
 pub(crate) fn plugin(app: &mut App) {
-    app.register_type::<CrystalConfig>()
-        .register_type::<CrystalDeposit>()
+    app.register_type::<SubstanceConfig>()
+        .register_type::<SubstanceDeposit>()
         .register_type::<HiddenVein>()
-        .init_resource::<CrystalConfig>()
+        .init_resource::<SubstanceConfig>()
         .add_systems(
             FixedUpdate,
             // Before `split_asteroids` despawns the broken asteroid.
@@ -484,9 +504,9 @@ pub(crate) fn plugin(app: &mut App) {
         );
 }
 
-/// Crystals released at one spot.
+/// Substances released at one spot.
 pub(crate) struct Spill {
-    pub crystals: Crystals,
+    pub substances: Substances,
     pub origin: Vec2,
     /// Velocity of the source (rock surface, ship, canister).
     pub velocity: Vec2,
@@ -494,9 +514,9 @@ pub(crate) struct Spill {
     pub direction: Vec2,
 }
 
-/// Splits `units` of one kind into chunks of random sizes ([`CrystalConfig::chunk_units`], and
+/// Splits `units` of one kind into chunks of random sizes ([`SubstanceConfig::chunk_units`], and
 /// more in a big spill), the last one of what is left.
-fn chunks_of(rng: &mut SimRng, units: u32, config: &CrystalConfig) -> Vec<u32> {
+fn chunks_of(rng: &mut SimRng, units: u32, config: &SubstanceConfig) -> Vec<u32> {
     let (smallest, biggest) = config.chunk_units.clone().into_inner();
     let mean_units = (smallest + biggest) as f32 / 2.0;
     let scale = (units as f32 / (mean_units * config.chunks_per_spill as f32)).max(1.0);
@@ -514,17 +534,17 @@ fn chunks_of(rng: &mut SimRng, units: u32, config: &CrystalConfig) -> Vec<u32> {
 }
 
 /// Spawns a spill as pickups, each a chunk of one kind.
-pub(crate) fn spawn_crystal_pickups(
+pub(crate) fn spawn_substance_pickups(
     commands: &mut Commands,
     rng: &mut SimRng,
     pickup_config: &PickupConfig,
-    config: &CrystalConfig,
+    config: &SubstanceConfig,
     spill: Spill,
 ) {
     let mut chunks: Vec<Pickup> = Vec::new();
-    for (kind, units) in spill.crystals.kinds() {
+    for (kind, units) in spill.substances.kinds() {
         let sizes = chunks_of(rng, units, config).into_iter();
-        chunks.extend(sizes.map(|units| Pickup::Crystals { kind, units }));
+        chunks.extend(sizes.map(|units| Pickup::Substances { kind, units }));
     }
     for chunk in chunks {
         let heading = if spill.direction == Vec2::ZERO {
@@ -546,7 +566,7 @@ fn spill_broken_deposits(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
     pickup_config: Res<PickupConfig>,
-    config: Res<CrystalConfig>,
+    config: Res<SubstanceConfig>,
     mut destroyed: MessageReader<Destroyed>,
     asteroids: Query<(RockContents, &LinearVelocity), With<Asteroid>>,
 ) {
@@ -557,15 +577,15 @@ fn spill_broken_deposits(
         let Some(deposit) = contents.deposit() else {
             continue;
         };
-        let crystals = deposit.broken(&config).blasted.blasted(&mut rng, &config);
+        let substances = deposit.broken(&config).blasted.blasted(&mut rng, &config);
         let back = -event.direction.normalize_or(Vec2::X);
-        spawn_crystal_pickups(
+        spawn_substance_pickups(
             &mut commands,
             &mut rng,
             &pickup_config,
             &config,
             Spill {
-                crystals,
+                substances,
                 origin: event.point + back * (pickup_config.radius + 0.3),
                 velocity: lin_vel.0,
                 direction: back,
@@ -578,36 +598,36 @@ fn spill_broken_deposits(
 mod tests {
     use super::*;
 
-    /// Whatever counts crystals does so by [`CrystalKind::BY_WORTH`]: all kinds are in it, the
+    /// Whatever counts substances does so by [`SubstanceKind::BY_WORTH`]: all kinds are in it, the
     /// most valuable first, and none is lost on the way from one store to another.
     #[test]
     fn every_kind_is_counted() {
-        assert!(CrystalKind::BY_WORTH.is_sorted_by_key(|kind| std::cmp::Reverse(kind.credits())));
-        let mut crystals = Crystals::NONE;
-        for (index, kind) in CrystalKind::BY_WORTH.into_iter().enumerate() {
-            crystals.add(Crystals::of(kind, index as u32 + 1));
+        assert!(SubstanceKind::BY_WORTH.is_sorted_by_key(|kind| std::cmp::Reverse(kind.credits())));
+        let mut substances = Substances::NONE;
+        for (index, kind) in SubstanceKind::BY_WORTH.into_iter().enumerate() {
+            substances.add(Substances::of(kind, index as u32 + 1));
         }
-        assert_eq!(crystals.units(), 15);
-        assert_eq!(crystals.credits(), 16 + 2 * 12 + 3 * 6 + 4 * 4 + 5);
-        assert_eq!(crystals.kinds().count(), 5);
+        assert_eq!(substances.units(), 15);
+        assert_eq!(substances.credits(), 16 + 2 * 12 + 3 * 6 + 4 * 4 + 5);
+        assert_eq!(substances.kinds().count(), 5);
 
-        let taken = crystals.take(4);
+        let taken = substances.take(4);
         let kinds: Vec<_> = taken.kinds().collect();
         assert_eq!(
             kinds,
             [
-                (CrystalKind::Fused, 1),
-                (CrystalKind::Exotic, 2),
-                (CrystalKind::Condensed, 1)
+                (SubstanceKind::Fused, 1),
+                (SubstanceKind::Morvane, 2),
+                (SubstanceKind::Pressed, 1)
             ]
         );
-        assert_eq!(crystals.units(), 11);
+        assert_eq!(substances.units(), 11);
     }
 
     /// A spill comes in a few chunks of different sizes, however big it is, and loses nothing.
     #[test]
     fn a_spill_comes_in_a_few_chunks_of_different_sizes() {
-        let config = CrystalConfig::default();
+        let config = SubstanceConfig::default();
         let mut rng = SimRng::from_seed(3);
         for units in [0, 1, 6, 20, 34, 80, 204] {
             let chunks = chunks_of(&mut rng, units, &config);
@@ -624,12 +644,12 @@ mod tests {
 
     /// What is blasted out comes in chunks, and as much of it as if it came unit by unit.
     #[test]
-    fn blasted_crystals_come_in_chunks_and_are_exact_on_average() {
-        let config = CrystalConfig::default();
+    fn blasted_substances_come_in_chunks_and_are_exact_on_average() {
+        let config = SubstanceConfig::default();
         let mut rng = SimRng::from_seed(3);
         for per_blast in [0.05, 0.4, 2.5] {
-            let deposit = CrystalDeposit {
-                kind: DepositKind::Common,
+            let deposit = SubstanceDeposit {
+                kind: DepositKind::Brack,
                 richness: per_blast / config.blasted_secs,
             };
             let blasts = 40_000;
@@ -651,8 +671,8 @@ mod tests {
     /// doesn't.
     #[test]
     fn drills_share_what_a_rock_yields() {
-        let deposit = CrystalDeposit {
-            kind: DepositKind::Common,
+        let deposit = SubstanceDeposit {
+            kind: DepositKind::Brack,
             richness: 1.0,
         };
         for (rates, expected) in [
@@ -673,7 +693,7 @@ mod tests {
     /// Rare and exotic deposits lie far enough out, and every rock holds one kind at most.
     #[test]
     fn rarer_deposits_lie_further_out() {
-        let (config, arena) = (CrystalConfig::default(), ArenaConfig::default());
+        let (config, arena) = (SubstanceConfig::default(), ArenaConfig::default());
         let mut rng = SimRng::from_seed(5);
         let rocks: Vec<(Vec2, f32)> = (0..60)
             .map(|index| {
@@ -689,7 +709,7 @@ mod tests {
         });
         assert_eq!(
             chosen.len(),
-            config.common_deposits + config.rare_deposits + config.exotic_deposits
+            config.brack_deposits + config.halcene_deposits + config.morvane_deposits
         );
         for (index, kind) in &chosen {
             assert_ne!(*index, 3, "taken");

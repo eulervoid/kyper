@@ -10,7 +10,7 @@
 //! - A **drone probe** flies itself: out along the aim to a point at its range, round the
 //!   rocks in its way, then holds there until its battery dies.
 //!
-//! - A **prospector** flies the same way, from rock to rock, and scans each for crystals
+//! - A **prospector** flies the same way, from rock to rock, and scans each for substances
 //!   instead of looking for ships ([`ProspectorTask`]). What it finds goes into its owner's
 //!   [`Survey`]. After a while it flies back to its owner, where it switches off and is an
 //!   ordinary pickup again, as it is wherever its battery dies.
@@ -25,7 +25,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::asteroid::{Asteroid, AsteroidShape};
 use crate::breakup::Breakable;
-use crate::crystal::RockContents;
 use crate::decoy::Decoy;
 use crate::detour::clear_direction;
 use crate::health::{Destroyed, Health};
@@ -39,6 +38,7 @@ use crate::pickup::{Pickup, PickupConfig, spawn_pickup};
 use crate::ship::{Propulsion, Ship, ShipInactive, Turret};
 use crate::ship_stats::ShipStats;
 use crate::slice::CrossSection;
+use crate::substance::RockContents;
 use crate::survey::Survey;
 use crate::{SimSet, SimTick, TICK_HZ, is_authoritative};
 
@@ -155,7 +155,7 @@ pub enum ProbeKind {
     Drone {
         goal: Vec2,
     },
-    /// Flies from rock to rock and scans them for crystals.
+    /// Flies from rock to rock and scans them for substances.
     Prospector {
         task: ProspectorTask,
     },

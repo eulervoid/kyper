@@ -82,7 +82,7 @@ pub enum CargoReport {
 impl CargoReport {
     pub fn of(hold: &Hold, mounts: &CanisterMounts) -> Self {
         let mut cargo = hold.gear();
-        cargo.crystals.add(mounts.crystals());
+        cargo.substances.add(mounts.substances());
         let worth = cargo
             .entries()
             .map(|(thing, count)| sell_price(thing) * u64::from(count))
@@ -213,9 +213,9 @@ fn scan_cargo(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crystal::{CrystalKind, Crystals};
     use crate::hold::HoldConfig;
     use crate::item::ItemKind;
+    use crate::substance::{SubstanceKind, Substances};
     use crate::valuable::Valuable;
 
     #[test]
@@ -224,9 +224,9 @@ mod tests {
         let mounts = CanisterMounts::default();
         let mut hold = Hold::with_capacity(1_000_000);
         assert_eq!(CargoReport::of(&hold, &mounts), CargoReport::Empty);
-        hold.add_crystals(Crystals::of(CrystalKind::Common, 90), &config);
+        hold.add_substances(Substances::of(SubstanceKind::Brack, 90), &config);
         // Exotic both, but the relic sells for more.
-        hold.add_crystals(Crystals::of(CrystalKind::Exotic, 1), &config);
+        hold.add_substances(Substances::of(SubstanceKind::Morvane, 1), &config);
         assert!(hold.add(Thing::Valuable(Valuable::Relic), &config));
         assert!(hold.add(Thing::Item(ItemKind::ShieldCharge), &config));
         let CargoReport::Carries {

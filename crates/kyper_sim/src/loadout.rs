@@ -18,7 +18,6 @@ use std::iter::repeat_n;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::crystal::Crystals;
 use crate::fitting::{Fitting, Module};
 use crate::health::Destroyed;
 use crate::hold::{Hold, Thing};
@@ -28,6 +27,7 @@ use crate::match_loop::MatchSettings;
 use crate::material::Materials;
 use crate::part_damage::{ConditionPercent, DamagedPart, FittedConditions, PartConditions};
 use crate::ship::Ship;
+use crate::substance::Substances;
 use crate::valuable::Valuable;
 use crate::weapon::{WeaponKind, Weapons};
 use crate::{SimSet, is_authoritative};
@@ -106,7 +106,7 @@ impl Loadout {
     }
 }
 
-/// Any number of things: items, weapons, modules and valuables one entry each, crystals and
+/// Any number of things: items, weapons, modules and valuables one entry each, substances and
 /// materials, which come in numbers, as a count of each kind.
 #[derive(Reflect, Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Gear {
@@ -121,8 +121,8 @@ pub struct Gear {
     pub valuables: Vec<Valuable>,
     #[serde(default)]
     pub materials: Materials,
-    #[serde(default)]
-    pub crystals: Crystals,
+    #[serde(default, alias = "crystals")]
+    pub substances: Substances,
 }
 
 impl Gear {
@@ -133,7 +133,7 @@ impl Gear {
             && self.damaged_parts.is_empty()
             && self.valuables.is_empty()
             && self.materials.is_empty()
-            && self.crystals.is_empty()
+            && self.substances.is_empty()
     }
 
     pub fn append(&mut self, other: Gear) {
@@ -143,7 +143,7 @@ impl Gear {
         self.damaged_parts.extend(other.damaged_parts);
         self.valuables.extend(other.valuables);
         self.materials.add(other.materials);
-        self.crystals.add(other.crystals);
+        self.substances.add(other.substances);
     }
 
     pub fn push(&mut self, thing: Thing) {
@@ -160,16 +160,16 @@ impl Gear {
             Thing::DamagedPart(part) => self.damaged_parts.extend(repeat_n(part, entries)),
             Thing::Valuable(kind) => self.valuables.extend(repeat_n(kind, entries)),
             Thing::Material(kind) => self.materials.add(Materials::of(kind, count)),
-            Thing::Crystal(kind) => self.crystals.add(Crystals::of(kind, count)),
+            Thing::Substance(kind) => self.substances.add(Substances::of(kind, count)),
         }
     }
 
-    /// Its entries, each with how many things it stands for: the crystals by kind, the most
+    /// Its entries, each with how many things it stands for: the substances by kind, the most
     /// valuable first, then every item, weapon, module and valuable, which stand for one each,
     /// and the materials by kind.
     pub fn entries(&self) -> impl Iterator<Item = (Thing, u32)> + '_ {
-        let crystals = self.crystals.kinds();
-        let crystals = crystals.map(|(kind, units)| (Thing::Crystal(kind), units));
+        let substances = self.substances.kinds();
+        let substances = substances.map(|(kind, units)| (Thing::Substance(kind), units));
         let items = self.items.iter().map(|&kind| Thing::Item(kind));
         let weapons = self.weapons.iter().map(|&kind| Thing::Weapon(kind));
         let modules = self.modules.iter().map(|&module| Thing::Module(module));
@@ -183,7 +183,7 @@ impl Gear {
             .chain(valuables);
         let materials = self.materials.kinds();
         let materials = materials.map(|(kind, units)| (Thing::Material(kind), units));
-        crystals
+        substances
             .chain(single.map(|thing| (thing, 1)))
             .chain(materials)
     }
@@ -209,7 +209,7 @@ impl Gear {
                 self.valuables.iter().filter(|&&own| own == kind).count() as u32
             }
             Thing::Material(kind) => self.materials.units_of(kind),
-            Thing::Crystal(kind) => self.crystals.units_of(kind),
+            Thing::Substance(kind) => self.substances.units_of(kind),
         }
     }
 
@@ -237,7 +237,7 @@ impl Gear {
             Thing::DamagedPart(part) => take_first(&mut self.damaged_parts, &part, count),
             Thing::Valuable(kind) => take_first(&mut self.valuables, &kind, count),
             Thing::Material(kind) => self.materials.take_of(kind, count),
-            Thing::Crystal(kind) => self.crystals.take_of(kind, count).units(),
+            Thing::Substance(kind) => self.substances.take_of(kind, count).units(),
         }
     }
 }
@@ -265,7 +265,7 @@ pub struct TakenIn(pub Gear);
 #[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 pub struct Haul {
-    /// The crystals its transports carried out, with the ship or without it (hauled off in
+    /// The substances its transports carried out, with the ship or without it (hauled off in
     /// canisters), and, when the ship left on one or with a warp beacon, its fitted weapon,
     /// everything else in its hold and its own modules, without the free ship's cannon. Damaged
     /// parts come out damaged, and broken ones not at all.
@@ -287,13 +287,13 @@ pub struct ExtractedPart {
 
 impl Haul {
     /// The ship leaves the arena with `load`, what its transport's containers hold or, with a warp
-    /// beacon, all its crystals: that, its fitted weapon,
+    /// beacon, all its substances: that, its fitted weapon,
     /// the gear in its hold and its own modules go into the haul, and its loadout is safe:
-    /// what is left is the free one. Crystals still in its hold found
+    /// what is left is the free one. Substances still in its hold found
     /// no intact container, so they stay behind.
     pub(crate) fn extract(
         &mut self,
-        load: Crystals,
+        load: Substances,
         hold: &mut Hold,
         weapons: &mut Weapons,
         loadout: &mut Loadout,
@@ -305,7 +305,7 @@ impl Haul {
             self.extracted_parts = parts;
         }
         self.extracted.append(Gear {
-            crystals: load,
+            substances: load,
             ..loadout.strip(hold, weapons, conditions)
         });
         *loadout = Loadout::default();

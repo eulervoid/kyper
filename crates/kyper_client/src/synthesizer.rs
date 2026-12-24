@@ -30,7 +30,7 @@ const ROTOR_SPIN: f32 = 4.0;
 const ROTOR_RATE: f32 = 1.2;
 
 pub fn plugin(app: &mut App) {
-    app.add_message::<CrystalFused>()
+    app.add_message::<SubstanceFused>()
         .add_observer(add_synthesizer_visuals)
         .add_systems(
             PreUpdate,
@@ -42,9 +42,9 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, run_synthesizer_looks);
 }
 
-/// A synthesizer's core has finished a unit of crystal: its sound (`audio`).
+/// A synthesizer's core has finished a unit of substance: its sound (`audio`).
 #[derive(Message, Clone, Copy)]
-pub struct CrystalFused {
+pub struct SubstanceFused {
     pub synthesizer: Entity,
     pub at: Vec2,
 }
@@ -153,7 +153,7 @@ fn run_synthesizer_looks(
     mut lamps: Query<(&ModelLamp, &mut Visibility)>,
     mut rotors: Query<&mut Transform, With<SynthesizerRotor>>,
     mut lights: Query<&mut LightPool, With<CoreLight>>,
-    mut fused: MessageWriter<CrystalFused>,
+    mut fused: MessageWriter<SubstanceFused>,
 ) {
     for (entity, synthesizer, transform, mut look, children) in &mut synthesizers {
         let done_tick = match synthesizer.core {
@@ -161,7 +161,7 @@ fn run_synthesizer_looks(
             SynthesisCore::Idle(_) => None,
         };
         if look.advance(done_tick, time.delta_secs()) {
-            fused.write(CrystalFused {
+            fused.write(SubstanceFused {
                 synthesizer: entity,
                 at: transform.translation().truncate(),
             });

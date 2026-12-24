@@ -1,14 +1,14 @@
 //! What an AI pilot takes and what it throws out to make room (`docs/PLAN.md` §8, §6.9):
-//! it takes what it can use, by value; for something better it throws out common crystals
+//! it takes what it can use, by value; for something better it throws out Brack
 //! or its least valuable gear, gear it can't use first; it leaves gear it can't use.
 
-use crate::crystal::CrystalKind;
 use crate::hold::{Hold, HoldConfig, Thing};
 use crate::input::InventoryAction;
 use crate::inventory::InventoryConfig;
 use crate::item::ItemKind;
 use crate::pickup::Pickup;
 use crate::salvage::{DerelictKind, HatchPart, Loot, SalvageConfig, Stowage};
+use crate::substance::SubstanceKind;
 use crate::weapon::{WeaponKind, Weapons};
 
 /// What a thing is worth to a pilot (credits, about its base-station price), `None` for what
@@ -35,7 +35,7 @@ fn worth(thing: Thing) -> Option<u32> {
         Thing::Weapon(WeaponKind::GrenadeLauncher) => Some(225),
         Thing::Weapon(WeaponKind::ChargeCannon) => Some(300),
         Thing::Weapon(WeaponKind::IonCannon) => Some(500),
-        Thing::Crystal(kind) => Some(kind.credits()),
+        Thing::Substance(kind) => Some(kind.credits()),
         Thing::Material(kind) => Some(kind.credits()),
         Thing::Valuable(kind) => Some(kind.credits()),
         Thing::Item(ItemKind::CompressingRig | ItemKind::Synthesizer)
@@ -77,12 +77,12 @@ impl LootSense<'_> {
             | Thing::DamagedPart(_)
             | Thing::Valuable(_)
             | Thing::Material(_)
-            | Thing::Crystal(_) => false,
+            | Thing::Substance(_) => false,
         };
         worth(thing).filter(|_| !aboard)
     }
 
-    /// How the pilot gets `thing` into its hold, if it wants it at all. For crystals it makes no
+    /// How the pilot gets `thing` into its hold, if it wants it at all. For substances it makes no
     /// room.
     pub fn room_for(&self, thing: Thing) -> Room {
         let Some(gain) = self.wanted_worth(thing) else {
@@ -95,10 +95,10 @@ impl LootSense<'_> {
         if needed == 0 {
             return Room::Fits;
         }
-        if matches!(thing, Thing::Crystal(_)) {
+        if matches!(thing, Thing::Substance(_)) {
             return Room::None;
         }
-        // What it would throw out, in turn: gear it can't use, common crystals a batch at a
+        // What it would throw out, in turn: gear it can't use, Brack a batch at a
         // time, then its gear by value, each (press, grams, worth).
         let gear = self.hold.gear();
         let mut throwable: Vec<(InventoryAction, u32, u32)> = gear
@@ -112,23 +112,23 @@ impl LootSense<'_> {
                 )
             })
             .collect();
-        let batch = self.inventory_config.crystal_batch_units.max(1);
-        let mut commons = self.hold.crystals().units_of(CrystalKind::Common);
-        while commons > 0 {
-            let units = commons.min(batch);
+        let batch = self.inventory_config.substance_batch_units.max(1);
+        let mut brack = self.hold.substances().units_of(SubstanceKind::Brack);
+        while brack > 0 {
+            let units = brack.min(batch);
             throwable.push((
                 InventoryAction::Drop {
-                    thing: Thing::Crystal(CrystalKind::Common),
+                    thing: Thing::Substance(SubstanceKind::Brack),
                     count: batch,
                 },
-                units * self.hold_config.crystal_grams,
-                units * CrystalKind::Common.credits(),
+                units * self.hold_config.substance_grams,
+                units * SubstanceKind::Brack.credits(),
             ));
-            commons -= units;
+            brack -= units;
         }
         let mut usable: Vec<(Thing, u32)> = gear
             .things()
-            .filter(|thing| !matches!(thing, Thing::Crystal(_)))
+            .filter(|thing| !matches!(thing, Thing::Substance(_)))
             .filter_map(|thing| Some((thing, worth(thing)?)))
             .collect();
         usable.sort_by_key(|&(_, worth)| worth);
@@ -167,12 +167,12 @@ impl LootSense<'_> {
             .filter(|(_, room)| *room != Room::None)
     }
 
-    /// How the pilot takes the loot of a hatch, if it wants it: crystals while it has room
+    /// How the pilot takes the loot of a hatch, if it wants it: substances while it has room
     /// for some, a thing as [`Self::room_for`] says.
     fn room_for_loot(&self, loot: Loot) -> Room {
         match loot {
             Loot::Nothing => Room::None,
-            Loot::Crystals { kind, .. } => self.room_for(Thing::Crystal(kind)),
+            Loot::Substances { kind, .. } => self.room_for(Thing::Substance(kind)),
             Loot::Item(_)
             | Loot::Weapon(_)
             | Loot::Module(_)
@@ -184,13 +184,13 @@ impl LootSense<'_> {
     }
 
     /// What taking `thing` counts for (credits): `gear_worth` of its worth, or all of it for
-    /// materials and valuables, which are only good for being sold, as crystals are. Nothing if the pilot
+    /// materials and valuables, which are only good for being sold, as substances are. Nothing if the pilot
     /// wouldn't take it.
     pub fn gain_of(&self, thing: Thing) -> f32 {
         match self.room_for(thing) {
             Room::Fits | Room::Drop(_) => {
                 let share = match thing {
-                    Thing::Material(_) | Thing::Valuable(_) | Thing::Crystal(_) => 1.0,
+                    Thing::Material(_) | Thing::Valuable(_) | Thing::Substance(_) => 1.0,
                     Thing::Item(_)
                     | Thing::Weapon(_)
                     | Thing::Module(_)
@@ -202,12 +202,12 @@ impl LootSense<'_> {
         }
     }
 
-    /// What taking `loot` brings the pilot (credits): of crystals, as many as fit.
+    /// What taking `loot` brings the pilot (credits): of substances, as many as fit.
     pub fn gain_from(&self, loot: Loot) -> f32 {
         match loot {
             Loot::Nothing => 0.0,
-            Loot::Crystals { kind, units } => {
-                self.gain_from_units(Thing::Crystal(kind), units as f32)
+            Loot::Substances { kind, units } => {
+                self.gain_from_units(Thing::Substance(kind), units as f32)
             }
             Loot::Item(_)
             | Loot::Weapon(_)
@@ -241,7 +241,7 @@ impl LootSense<'_> {
     /// What a sealed hatch of a `kind` brings the pilot on average (credits).
     pub fn expected_gain(&self, config: &SalvageConfig, kind: &DerelictKind) -> f32 {
         let table = config.loot_table(kind);
-        let odds = table.odds((table.min_crystals + table.max_crystals) / 2);
+        let odds = table.odds((table.min_substances + table.max_substances) / 2);
         let total: f32 = odds.iter().map(|(weight, _)| weight.max(0.0)).sum();
         let gain: f32 = odds
             .iter()
@@ -263,8 +263,8 @@ impl LootSense<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crystal::Crystals;
     use crate::fitting::{Jets, Module};
+    use crate::substance::Substances;
 
     fn sense_of<'a>(
         hold: &'a Hold,
@@ -304,7 +304,7 @@ mod tests {
         }
     }
 
-    /// A full hold makes room for something better: gear it can't use first, then commons,
+    /// A full hold makes room for something better: gear it can't use first, then Brack,
     /// never more than the new thing is worth.
     #[test]
     fn a_full_pilot_throws_out_what_is_worth_less() {
@@ -313,7 +313,7 @@ mod tests {
         let jets = Thing::Module(Module::Jets(Jets::Basic));
         let mut hold = Hold::with_capacity(config.weapon_grams + config.grams(jets));
         hold.add(jets, &config);
-        hold.add_crystals(Crystals::of(CrystalKind::Common, 100), &config);
+        hold.add_substances(Substances::of(SubstanceKind::Brack, 100), &config);
         let sense = sense_of(&hold, &weapons, &config, &inventory);
         assert_eq!(
             sense.room_for(Thing::Weapon(WeaponKind::MiningLaser)),
@@ -325,24 +325,24 @@ mod tests {
         );
 
         let mut hold = Hold::with_capacity(config.weapon_grams);
-        hold.add_crystals(Crystals::of(CrystalKind::Common, 100), &config);
+        hold.add_substances(Substances::of(SubstanceKind::Brack, 100), &config);
         let sense = sense_of(&hold, &weapons, &config, &inventory);
         assert_eq!(
             sense.room_for(Thing::Weapon(WeaponKind::MiningLaser)),
             Room::Drop(InventoryAction::Drop {
-                thing: Thing::Crystal(CrystalKind::Common),
+                thing: Thing::Substance(SubstanceKind::Brack),
                 count: 10,
             }),
-            "ten commons are worth less than a laser"
+            "ten Brack are worth less than a laser"
         );
 
         let mut hold = Hold::with_capacity(config.weapon_grams);
-        hold.add_crystals(Crystals::of(CrystalKind::Exotic, 100), &config);
+        hold.add_substances(Substances::of(SubstanceKind::Morvane, 100), &config);
         let sense = sense_of(&hold, &weapons, &config, &inventory);
         assert_eq!(
             sense.room_for(Thing::Weapon(WeaponKind::MiningLaser)),
             Room::None,
-            "exotics are worth more"
+            "Morvane is worth more"
         );
     }
 }

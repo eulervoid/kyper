@@ -54,9 +54,6 @@ struct GpuRowJob {
     /// How many of the parts it is built from: this frame's. The bound buffer can hold
     /// more, stale ones, as Bevy's `StorageBuffer` never binds less than its largest write.
     part_count: u32,
-    /// The body whose cross-section doesn't block it (`ExtractedSliceLamp::within`), 0 for
-    /// none.
-    within: u32,
 }
 
 #[derive(Resource)]
@@ -143,7 +140,6 @@ fn write_slice_rows_buffers(
                 first: sight_row(index),
                 directions: SIGHT_DIRECTIONS,
                 part_count,
-                within: 0,
             });
         }
     }
@@ -169,7 +165,6 @@ fn write_slice_rows_buffers(
             first: lamp_row(index),
             directions: LAMP_DIRECTIONS,
             part_count,
-            within: lamp.within,
         });
     }
     let mut bytes = encase::StorageBuffer::new(Vec::<u8>::new());
@@ -189,7 +184,6 @@ fn write_slice_rows_buffers(
             first: 0,
             directions: 0,
             part_count: 0,
-            within: 0,
         });
     }
     let mut parts = frame.parts.clone();

@@ -1,4 +1,4 @@
-//! What a ship carries (`docs/PLAN.md` §6.3): crystals, items, spare weapons, found
+//! What a ship carries (`docs/PLAN.md` §6.3): substances, items, spare weapons, found
 //! modules, valuables and materials in one [`Hold`], whose capacity is a weight that comes from
 //! the ship's modules. Everything in it weighs something ([`HoldConfig`]), and its load adds to the ship's mass, so a full
 //! hold is slow to get going and to turn.
@@ -13,12 +13,12 @@ use std::iter::repeat_n;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::crystal::{CrystalKind, Crystals};
 use crate::fitting::{Bow, Core, Engine, Jets, Module};
 use crate::item::ItemKind;
 use crate::loadout::{Gear, take_first};
 use crate::material::{MaterialKind, Materials};
 use crate::part_damage::{ConditionPercent, DamagedPart};
+use crate::substance::{SubstanceKind, Substances};
 use crate::valuable::Valuable;
 use crate::weapon::WeaponKind;
 
@@ -35,7 +35,7 @@ pub(crate) fn plugin(app: &mut App) {
 #[derive(Resource, Reflect, Debug, Clone)]
 #[reflect(Resource)]
 pub struct HoldConfig {
-    pub crystal_grams: u32,
+    pub substance_grams: u32,
     pub shield_charge_grams: u32,
     pub repair_kit_grams: u32,
     pub basic_probe_grams: u32,
@@ -48,7 +48,7 @@ pub struct HoldConfig {
     pub flare_grams: u32,
     pub smoke_grams: u32,
     pub decoy_grams: u32,
-    /// A mining rig: heavy, about twenty crystals' worth.
+    /// A mining rig: heavy, about twenty units' worth.
     pub mining_rig_grams: u32,
     /// Half as heavy again.
     pub compressing_rig_grams: u32,
@@ -57,10 +57,10 @@ pub struct HoldConfig {
     pub synthesizer_grams: u32,
     pub sentry_kit_grams: u32,
     pub warp_beacon_grams: u32,
-    /// Any weapon, about ten crystals' worth. All weigh the same, so swapping the fitted
+    /// Any weapon, about ten units' worth. All weigh the same, so swapping the fitted
     /// weapon for a carried one never changes the load.
     pub weapon_grams: u32,
-    /// Modules carried as gear: about ten crystals' worth for a frame, more for an engine's
+    /// Modules carried as gear: about ten units' worth for a frame, more for an engine's
     /// machinery and the core. These say how much room a module takes up, and are well below
     /// what it weighs fitted to a ship (`ModuleSpec::mass`), so a hold takes a few of them.
     pub basic_bow_grams: u32,
@@ -90,7 +90,7 @@ pub struct HoldConfig {
 impl Default for HoldConfig {
     fn default() -> Self {
         Self {
-            crystal_grams: 3_200,
+            substance_grams: 3_200,
             shield_charge_grams: 12_800,
             repair_kit_grams: 12_800,
             basic_probe_grams: 6_400,
@@ -171,7 +171,7 @@ impl HoldConfig {
             Thing::Material(MaterialKind::Scrap) => self.scrap_grams,
             Thing::Material(MaterialKind::Electronics) => self.electronics_grams,
             Thing::Material(MaterialKind::DroneCore) => self.drone_core_grams,
-            Thing::Crystal(_) => self.crystal_grams,
+            Thing::Substance(_) => self.substance_grams,
         }
     }
 
@@ -206,7 +206,7 @@ impl HoldConfig {
 }
 
 /// One thing a hold carries and the stash keeps: an item, a weapon, a module, a valuable or a
-/// unit of a material or of crystal.
+/// unit of a material or of substance.
 #[derive(
     Reflect, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
 )]
@@ -218,7 +218,8 @@ pub enum Thing {
     DamagedPart(DamagedPart),
     Valuable(Valuable),
     Material(MaterialKind),
-    Crystal(CrystalKind),
+    #[serde(alias = "Crystal")]
+    Substance(SubstanceKind),
 }
 
 impl Thing {
@@ -245,7 +246,7 @@ impl Thing {
             | Thing::Weapon(_)
             | Thing::Valuable(_)
             | Thing::Material(_)
-            | Thing::Crystal(_) => None,
+            | Thing::Substance(_) => None,
         }
     }
 }
@@ -256,7 +257,7 @@ impl Thing {
 pub struct Hold {
     /// From the ship's modules.
     capacity_grams: u32,
-    crystals: Crystals,
+    substances: Substances,
     shield_charges: u32,
     repair_kits: u32,
     #[serde(default)]
@@ -319,8 +320,8 @@ impl Hold {
         self.capacity_grams
     }
 
-    pub fn crystals(&self) -> Crystals {
-        self.crystals
+    pub fn substances(&self) -> Substances {
+        self.substances
     }
 
     pub fn materials(&self) -> Materials {
@@ -405,7 +406,7 @@ impl Hold {
             damaged_parts: self.damaged_parts.clone(),
             valuables: self.valuables.clone(),
             materials: self.materials,
-            crystals: self.crystals,
+            substances: self.substances,
         }
     }
 
@@ -424,41 +425,45 @@ impl Hold {
         (self.load_grams(config) as f32 / self.capacity_grams.max(1) as f32).min(1.0)
     }
 
-    /// What its crystals weigh (g).
-    pub fn crystal_grams(&self, config: &HoldConfig) -> u32 {
-        self.crystals.units() * config.crystal_grams
+    /// What its substances weigh (g).
+    pub fn substance_grams(&self, config: &HoldConfig) -> u32 {
+        self.substances.units() * config.substance_grams
     }
 
-    /// The share of the hold that crystals fill (0..1).
-    pub fn crystal_share(&self, config: &HoldConfig) -> f32 {
-        (self.crystal_grams(config) as f32 / self.capacity_grams.max(1) as f32).min(1.0)
+    /// The share of the hold that substances fill (0..1).
+    pub fn substance_share(&self, config: &HoldConfig) -> f32 {
+        (self.substance_grams(config) as f32 / self.capacity_grams.max(1) as f32).min(1.0)
     }
 
-    /// How many more crystal units fit.
-    pub fn room_for_crystals(&self, config: &HoldConfig) -> u32 {
-        self.free_grams(config) / config.crystal_grams.max(1)
+    /// How many more substance units fit.
+    pub fn room_for_substances(&self, config: &HoldConfig) -> u32 {
+        self.free_grams(config) / config.substance_grams.max(1)
     }
 
     pub fn fits(&self, thing: Thing, config: &HoldConfig) -> bool {
         config.grams(thing) <= self.free_grams(config)
     }
 
-    /// Takes in as many of `crystals` as fit, the most valuable first; returns what it
+    /// Takes in as many of `substances` as fit, the most valuable first; returns what it
     /// took.
-    pub fn add_crystals(&mut self, mut crystals: Crystals, config: &HoldConfig) -> Crystals {
-        let taken = crystals.take(self.room_for_crystals(config));
-        self.crystals.add(taken);
+    pub fn add_substances(
+        &mut self,
+        mut substances: Substances,
+        config: &HoldConfig,
+    ) -> Substances {
+        let taken = substances.take(self.room_for_substances(config));
+        self.substances.add(taken);
         taken
     }
 
-    /// Sets the crystals it holds, whether or not they fit.
-    pub fn set_crystals(&mut self, crystals: Crystals) {
-        self.crystals = crystals;
+    /// Sets the substances it holds, whether or not they fit.
+    pub fn set_substances(&mut self, substances: Substances) {
+        self.substances = substances;
     }
 
-    /// Gives out up to `units` crystals, the most valuable first; returns them.
-    pub fn take_crystals(&mut self, units: u32) -> Crystals {
-        self.crystals.take(units)
+    /// Gives out up to `units` substances, the most valuable first; returns them.
+    pub fn take_substances(&mut self, units: u32) -> Substances {
+        self.substances.take(units)
     }
 
     /// Takes in `thing` if it fits; returns whether it did.
@@ -480,7 +485,7 @@ impl Hold {
             Thing::DamagedPart(part) => self.damaged_parts.extend(repeat_n(part, entries)),
             Thing::Valuable(kind) => self.valuables.extend(repeat_n(kind, entries)),
             Thing::Material(kind) => self.materials.add(Materials::of(kind, count)),
-            Thing::Crystal(kind) => self.crystals.add(Crystals::of(kind, count)),
+            Thing::Substance(kind) => self.substances.add(Substances::of(kind, count)),
         }
     }
 
@@ -533,13 +538,13 @@ impl Hold {
             Thing::DamagedPart(part) => take_first(&mut self.damaged_parts, &part, count),
             Thing::Valuable(kind) => take_first(&mut self.valuables, &kind, count),
             Thing::Material(kind) => self.materials.take_of(kind, count),
-            Thing::Crystal(kind) => self.crystals.take_of(kind, count).units(),
+            Thing::Substance(kind) => self.substances.take_of(kind, count).units(),
         }
     }
 
-    /// Gives out up to `units` crystals of `kind`; returns them.
-    pub fn take_crystals_of(&mut self, kind: CrystalKind, units: u32) -> Crystals {
-        self.crystals.take_of(kind, units)
+    /// Gives out up to `units` substances of `kind`; returns them.
+    pub fn take_substances_of(&mut self, kind: SubstanceKind, units: u32) -> Substances {
+        self.substances.take_of(kind, units)
     }
 
     /// Swaps the `fitted` weapon for the spare `kind`, if it carries one; returns whether it
@@ -553,14 +558,16 @@ impl Hold {
         true
     }
 
-    /// Gives out what no longer fits its capacity: the least valuable crystals first, then
+    /// Gives out what no longer fits its capacity: the least valuable substances first, then
     /// the rest, the last it lists first.
     pub(crate) fn take_overflow(&mut self, config: &HoldConfig) -> Gear {
         let mut overflow = Gear::default();
         let excess = |hold: &Self| hold.load_grams(config).saturating_sub(hold.capacity_grams);
-        for kind in CrystalKind::BY_WORTH.into_iter().rev() {
-            let units = excess(self).div_ceil(config.crystal_grams.max(1));
-            overflow.crystals.add(self.take_crystals_of(kind, units));
+        for kind in SubstanceKind::BY_WORTH.into_iter().rev() {
+            let units = excess(self).div_ceil(config.substance_grams.max(1));
+            overflow
+                .substances
+                .add(self.take_substances_of(kind, units));
         }
         while excess(self) > 0 {
             let Some((thing, _)) = self.gear().entries().last() else {
@@ -586,25 +593,25 @@ mod tests {
     #[test]
     fn everything_shares_the_weight() {
         let config = HoldConfig::default();
-        let capacity = 60 * config.crystal_grams;
+        let capacity = 60 * config.substance_grams;
         let mut hold = Hold::with_capacity(capacity);
-        assert_eq!(hold.room_for_crystals(&config), 60);
+        assert_eq!(hold.room_for_substances(&config), 60);
         assert!(hold.add(Thing::Weapon(WeaponKind::Cannon), &config));
         assert_eq!(
-            hold.room_for_crystals(&config),
-            60 - config.weapon_grams / config.crystal_grams
+            hold.room_for_substances(&config),
+            60 - config.weapon_grams / config.substance_grams
         );
         assert_eq!(
-            hold.add_crystals(Crystals::of(CrystalKind::Common, 100), &config),
-            Crystals::of(CrystalKind::Common, 50),
+            hold.add_substances(Substances::of(SubstanceKind::Brack, 100), &config),
+            Substances::of(SubstanceKind::Brack, 50),
             "as many as fit"
         );
         assert!(!hold.add(Thing::Item(ItemKind::RepairKit), &config), "full");
-        assert_eq!(hold.take_crystals(10).units(), 10);
+        assert_eq!(hold.take_substances(10).units(), 10);
         assert!(hold.add(Thing::Item(ItemKind::RepairKit), &config));
         assert_eq!(
             hold.load_grams(&config),
-            capacity - 10 * config.crystal_grams + config.repair_kit_grams
+            capacity - 10 * config.substance_grams + config.repair_kit_grams
         );
     }
 
@@ -612,7 +619,7 @@ mod tests {
     #[test]
     fn materials_come_out_with_the_rest() {
         let config = HoldConfig::default();
-        let mut hold = Hold::with_capacity(60 * config.crystal_grams);
+        let mut hold = Hold::with_capacity(60 * config.substance_grams);
         let scrap = Thing::Material(MaterialKind::Scrap);
         assert_eq!(hold.add_up_to(scrap, 3, &config), 3);
         assert!(hold.add(Thing::Material(MaterialKind::DroneCore), &config));
@@ -650,21 +657,21 @@ mod tests {
     }
 
     #[test]
-    fn things_and_crystals_come_out_by_kind() {
+    fn things_and_substances_come_out_by_kind() {
         let config = HoldConfig::default();
         let mut hold = Hold::with_capacity(1_000_000);
         hold.add(Thing::Item(ItemKind::Flare), &config);
         hold.add(Thing::Module(Module::CargoPod), &config);
-        hold.add_crystals(Crystals::of(CrystalKind::Common, 12), &config);
-        hold.add_crystals(Crystals::of(CrystalKind::Exotic, 3), &config);
+        hold.add_substances(Substances::of(SubstanceKind::Brack, 12), &config);
+        hold.add_substances(Substances::of(SubstanceKind::Morvane, 3), &config);
         assert_eq!(hold.take(Thing::Module(Module::CargoPod), 2), 1, "only one");
         assert_eq!(hold.take(Thing::Module(Module::CargoPod), 1), 0);
         assert_eq!(hold.take(Thing::Weapon(WeaponKind::Cannon), 1), 0);
         assert_eq!(hold.take(Thing::Item(ItemKind::Flare), 1), 1);
-        let common = Thing::Crystal(CrystalKind::Common);
-        assert_eq!(hold.take(common, 10), 10);
-        assert_eq!(hold.take(common, 10), 2, "what is left");
-        assert_eq!(hold.crystals(), Crystals::of(CrystalKind::Exotic, 3));
+        let brack = Thing::Substance(SubstanceKind::Brack);
+        assert_eq!(hold.take(brack, 10), 10);
+        assert_eq!(hold.take(brack, 10), 2, "what is left");
+        assert_eq!(hold.substances(), Substances::of(SubstanceKind::Morvane, 3));
     }
 
     #[test]
@@ -679,10 +686,10 @@ mod tests {
         );
         assert!(hold.add(Thing::Module(engine), &config));
         assert_eq!(hold.free_grams(&config), 0);
-        hold.set_crystals(Crystals::of(CrystalKind::Rare, 3));
+        hold.set_substances(Substances::of(SubstanceKind::Halcene, 3));
         let gear = hold.take_all();
         assert_eq!(gear.modules, [Module::Frame, engine]);
-        assert_eq!(gear.crystals.units(), 3);
+        assert_eq!(gear.substances.units(), 3);
         assert!(hold.gear().is_empty());
     }
 
@@ -690,14 +697,17 @@ mod tests {
     #[test]
     fn gear_goes_in_as_far_as_it_fits() {
         let config = HoldConfig::default();
-        let rare = Thing::Crystal(CrystalKind::Rare);
-        let mut hold = Hold::with_capacity(100 * config.crystal_grams);
+        let halcene = Thing::Substance(SubstanceKind::Halcene);
+        let mut hold = Hold::with_capacity(100 * config.substance_grams);
         let mut gear = Gear::default();
-        gear.add(rare, 150);
+        gear.add(halcene, 150);
         gear.push(Thing::Item(ItemKind::Flare));
         let rest = hold.add_gear(&gear, &config);
-        assert_eq!(hold.crystals(), Crystals::of(CrystalKind::Rare, 100));
-        assert_eq!(rest.count_of(rare), 50);
+        assert_eq!(
+            hold.substances(),
+            Substances::of(SubstanceKind::Halcene, 100)
+        );
+        assert_eq!(rest.count_of(halcene), 50);
         assert_eq!(rest.count(ItemKind::Flare), 1);
     }
 }

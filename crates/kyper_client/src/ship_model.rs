@@ -18,7 +18,7 @@ use crate::lighting::{
     model_scene_material, preview_material,
 };
 use crate::models::{CargoFill, ModuleModelMeshes, load_module_model};
-use crate::render::CRYSTAL_COLOR;
+use crate::render::SUBSTANCE_COLOR;
 use crate::thruster::Thruster;
 
 pub fn plugin(app: &mut App) {
@@ -117,7 +117,7 @@ impl<M: Material> ShipModelAssets<M> {
         };
         let engine_glow = glowing(ENGINE_GLOW_COLOR);
         let core_glow = glowing(CORE_GLOW_COLOR);
-        let cargo_fill = glowing(CRYSTAL_COLOR);
+        let cargo_fill = glowing(SUBSTANCE_COLOR);
         let paint = Color::srgb(0.62, 0.64, 0.68);
         Self {
             paint: material(&mut materials, paint, LinearRgba::BLACK),

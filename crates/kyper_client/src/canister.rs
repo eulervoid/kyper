@@ -20,7 +20,7 @@ use crate::inventory_overlay::{BeamedStoreKind, BeamedStores};
 use crate::lighting::SceneMaterial;
 use crate::models::{CanisterSignal, Model, ModelLamp, Models};
 use crate::prompt::{PromptText, prompt};
-use crate::render::CRYSTAL_COLOR;
+use crate::render::SUBSTANCE_COLOR;
 use crate::roster::InputDevice;
 use crate::ship_model::ShipModelPart;
 use crate::ui::{self, UiFont};
@@ -44,7 +44,7 @@ fn add_canister_visuals(add: On<Add<Canister>>, models: Res<Models>, mut command
 #[derive(Component)]
 pub(crate) struct MountedCanisterModel {
     mount: usize,
-    pub crystals: Crystals,
+    pub substances: Substances,
 }
 
 /// Each ship's mounted canisters on its hull, following its [`CanisterMounts`].
@@ -64,8 +64,8 @@ fn show_mounted_canisters(
             match (mounts.get(model.mount), shown.get_mut(model.mount)) {
                 (Some(canister), Some(shown @ false)) => {
                     *shown = true;
-                    if model.crystals != canister.crystals {
-                        model.crystals = canister.crystals;
+                    if model.substances != canister.substances {
+                        model.substances = canister.substances;
                     }
                 }
                 (Some(_), Some(true) | None) | (None, _) => commands.entity(child).despawn(),
@@ -81,7 +81,7 @@ fn show_mounted_canisters(
                 Name::new("Mounted canister"),
                 MountedCanisterModel {
                     mount,
-                    crystals: canister.crystals,
+                    substances: canister.substances,
                 },
                 ShipModelPart,
                 Transform::from_translation(centre.extend(0.0)),
@@ -101,14 +101,14 @@ fn show_signals(
 ) {
     let canisters = canisters
         .iter()
-        .map(|(canister, children)| (canister.crystals, children))
+        .map(|(canister, children)| (canister.substances, children))
         .chain(
             mounted
                 .iter()
-                .map(|(model, children)| (model.crystals, children)),
+                .map(|(model, children)| (model.substances, children)),
         );
-    for (crystals, children) in canisters {
-        let Some(material) = models.canister_signal(CanisterSignal::of(crystals)) else {
+    for (substances, children) in canisters {
+        let Some(material) = models.canister_signal(CanisterSignal::of(substances)) else {
             continue;
         };
         for &child in children {
@@ -135,7 +135,7 @@ fn spawn_prompts(
         commands.spawn((
             CanisterPrompt,
             PromptText::default(),
-            font.text("", ui::TEXT_SIZE, CRYSTAL_COLOR),
+            font.text("", ui::TEXT_SIZE, SUBSTANCE_COLOR),
             ChildOf(slot),
         ));
     }
@@ -143,7 +143,7 @@ fn spawn_prompts(
 
 /// While the view's ship's beam holds a canister: how full it is, and the button that opens
 /// the inventory overlay to fill it from the hold or empty it into the hold (the view's
-/// player's own), "filling" or "emptying" while crystals move, or what to do with it: reel
+/// player's own), "filling" or "emptying" while substances move, or what to do with it: reel
 /// it onto a free mount, or tow it to a transport.
 fn update_prompt(
     hold_config: Res<HoldConfig>,
@@ -163,7 +163,7 @@ fn update_prompt(
             .map_or(InputDevice::KeyboardMouse, |(device, _)| *device);
         let (what, otherwise) = match store.kind {
             BeamedStoreKind::Canister { capacity } => (
-                format!("CANISTER {:02}/{capacity:02}", store.crystals.units()),
+                format!("CANISTER {:02}/{capacity:02}", store.substances.units()),
                 if mounts.has_free_mount() {
                     let bindings = caps.bindings.of_device(device);
                     let reel_in = caps.action(device, bindings.reel_in_action());
@@ -176,8 +176,8 @@ fn update_prompt(
                 ("SYNTHESIZER".to_string(), PromptText::default())
             }
         };
-        let can_fill = store.takes_any_of(&hold.crystals());
-        let can_empty = !store.crystals.is_empty() && hold.room_for_crystals(&hold_config) > 0;
+        let can_fill = store.takes_any_of(&hold.substances());
+        let can_empty = !store.substances.is_empty() && hold.room_for_substances(&hold_config) > 0;
         // Empty, the prompt to pack it up says all there is to do (`machine`).
         if matches!(store.kind, BeamedStoreKind::Synthesizer { .. }) && !can_fill && !can_empty {
             return None;

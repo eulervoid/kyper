@@ -12,7 +12,7 @@
 //!   stop beating it (PLAN §7.3).
 //! - **The strip**, bottom centre, left to right: shield over hull (what is left of
 //!   the main parts) and the plan of the ship's parts ([`ship_plan`]), the gun and its heat,
-//!   the ready item, the drill, the hold, what the banked crystals are worth and
+//!   the ready item, the drill, the hold, what the banked substances are worth and
 //!   the evac.
 //!
 //! Under the match bar is each view's notice area: short news for its player
@@ -49,7 +49,7 @@ use crate::render::{
     DROPPED_MINE_COLOR, EMP_COLOR, FLARE_COLOR, GRENADE_LAUNCHER_COLOR, ION_CANNON_COLOR,
     MINING_LASER_COLOR, MINING_RIG_COLOR, PROBE_COLOR, REPAIR_KIT_COLOR, ROCKET_COLOR,
     SENTRY_KIT_COLOR, SHIELD_CHARGE_COLOR, SMOKE_COLOR, SYNTHESIZER_COLOR, WARP_BEACON_COLOR,
-    crystal_color, evac_color,
+    evac_color, substance_color,
 };
 use crate::roster::InputDevice;
 use crate::shield::ShieldImpact;
@@ -159,7 +159,7 @@ enum HudField {
     GridCell,
     /// Why the ship is out of play, and until when.
     ShipState,
-    /// Crystal units in the hold, of how many it takes.
+    /// Substance units in the hold, of how many it takes.
     Hold,
     Banked,
     Evac,
@@ -243,11 +243,11 @@ struct ItemCount;
 #[derive(Component)]
 struct ItemUseFill;
 
-/// A run of the hold gauge: what part of the hold's capacity a kind of crystal, or the
+/// A run of the hold gauge: what part of the hold's capacity a kind of substance, or the
 /// gear, takes.
 #[derive(Component, Clone, Copy)]
 enum HoldRun {
-    Crystals(CrystalKind),
+    Substances(SubstanceKind),
     Gear,
 }
 
@@ -263,13 +263,22 @@ struct ThreatMark;
 /// The edges along the top and bottom of a hold gauge's run.
 pub(crate) const RUN_EDGE: UiRect = UiRect::vertical(Val::Px(1.0));
 
-/// The colour of those edges for a kind of crystal: a compact kind shares its colour with a
-/// mined one, but its run is framed in white.
-pub(crate) fn crystal_run_edge(kind: CrystalKind) -> Color {
-    match kind {
-        CrystalKind::Common | CrystalKind::Rare | CrystalKind::Exotic => Color::NONE,
-        CrystalKind::Condensed | CrystalKind::Fused => colors::HUD_HIGHLIGHT,
-    }
+/// How a hold gauge's run of a substance looks. More than the colour sets the kinds apart:
+/// Morvane is dark in a lighter rim, and the compact kinds are framed in white.
+pub(crate) struct RunLook {
+    pub fill: Color,
+    pub edge: Color,
+}
+
+pub(crate) fn substance_run(kind: SubstanceKind) -> RunLook {
+    let color = substance_color(kind);
+    let (fill, edge) = match kind {
+        SubstanceKind::Brack | SubstanceKind::Halcene => (color, Color::NONE),
+        // Dark in a lighter rim, like the liquid itself: filled, it would pass for the gear's grey.
+        SubstanceKind::Morvane => (color.darker(0.3), color),
+        SubstanceKind::Pressed | SubstanceKind::Fused => (color, colors::HUD_HIGHLIGHT),
+    };
+    RunLook { fill, edge }
 }
 
 pub(crate) fn item_name(kind: ItemKind) -> &'static str {
@@ -693,18 +702,17 @@ fn spawn_strip(commands: &mut Commands, font: &UiFont, camera: Entity) {
     };
 
     let hold = {
-        let runs: Vec<Entity> = CrystalKind::BY_WORTH
+        let runs: Vec<Entity> = SubstanceKind::BY_WORTH
             .into_iter()
-            .map(HoldRun::Crystals)
+            .map(HoldRun::Substances)
             .chain([HoldRun::Gear])
             .map(|run| {
-                let color = match run {
-                    HoldRun::Crystals(kind) => crystal_color(kind),
-                    HoldRun::Gear => colors::HUD_TEXT,
-                };
-                let edge = match run {
-                    HoldRun::Crystals(kind) => crystal_run_edge(kind),
-                    HoldRun::Gear => Color::NONE,
+                let RunLook { fill, edge } = match run {
+                    HoldRun::Substances(kind) => substance_run(kind),
+                    HoldRun::Gear => RunLook {
+                        fill: colors::HUD_TEXT,
+                        edge: Color::NONE,
+                    },
                 };
                 commands
                     .spawn((
@@ -715,7 +723,7 @@ fn spawn_strip(commands: &mut Commands, font: &UiFont, camera: Entity) {
                             border: RUN_EDGE,
                             ..default()
                         },
-                        BackgroundColor(color),
+                        BackgroundColor(fill),
                         BorderColor::all(edge),
                     ))
                     .id()
@@ -1180,8 +1188,8 @@ fn update_items(
     }
 }
 
-/// The hold gauge: what part of the hold each kind of crystal and the gear take, by
-/// weight, the most valuable crystals first.
+/// The hold gauge: what part of the hold each kind of substance and the gear take, by
+/// weight, the most valuable substances first.
 fn update_hold(
     config: Res<HoldConfig>,
     views: Query<&PlayerView>,
@@ -1193,8 +1201,8 @@ fn update_hold(
             continue;
         };
         let grams = match *run {
-            HoldRun::Crystals(kind) => hold.crystals().units_of(kind) * config.crystal_grams,
-            HoldRun::Gear => hold.load_grams(&config) - hold.crystal_grams(&config),
+            HoldRun::Substances(kind) => hold.substances().units_of(kind) * config.substance_grams,
+            HoldRun::Gear => hold.load_grams(&config) - hold.substance_grams(&config),
         };
         let fraction = (grams as f32 / hold.capacity_grams().max(1) as f32).min(1.0);
         let width = percent(fraction * 100.0);
@@ -1483,15 +1491,15 @@ fn update_hud(
         } else {
             None
         };
-        let crystals = hold.crystals().units();
-        let room = hold.room_for_crystals(&hold_config);
+        let substances = hold.substances().units();
+        let room = hold.room_for_substances(&hold_config);
         Some(HudState {
             clock: clock.clone(),
             grid_cell: arena.cell_name(arena.nearest_cell(position.0)),
             ship_state,
-            hold: format!("{crystals:03}/{:03}", crystals + room),
+            hold: format!("{substances:03}/{:03}", substances + room),
             hold_full: room == 0,
-            banked: format!("WORTH {} CR", haul.extracted.crystals.credits()),
+            banked: format!("WORTH {} CR", haul.extracted.substances.credits()),
             signal,
             clamp: clamp.stage(tick.0, &drill_config),
             clamp_keycap,

@@ -28,7 +28,7 @@ const PATTERN_BAYER8: u32 = 1u;
 
 /// The palette (sRGB): blue-blacks and cold greys for space and shade, warm whites for the
 /// starlight, browns for rock and lit dust, and the signal colours (the sentry's red, the
-/// laser, explosions, crystals, shields, the charge cannon).
+/// laser, explosions, substances, shields, the charge cannon).
 const PALETTE_SIZE: u32 = 20u;
 const PALETTE: array<vec3<f32>, 20> = array<vec3<f32>, 20>(
     vec3(0.0, 0.0, 0.0),

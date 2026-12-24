@@ -381,8 +381,8 @@ impl Plugin for ProtocolPlugin {
             .replicate_filtered::<With<KnowledgeOwner>>();
         app.component::<LastScanned>()
             .replicate_filtered::<With<KnowledgeOwner>>();
-        // A rock's crystals, which change only as it is shot at. A `HiddenVein` is never sent.
-        app.component::<CrystalDeposit>().replicate().predict();
+        // A rock's substances, which change only as it is shot at. A `HiddenVein` is never sent.
+        app.component::<SubstanceDeposit>().replicate().predict();
         app.component::<Hold>().replicate().predict();
         app.component::<CanisterMounts>().replicate().predict();
         app.component::<ItemUse>().replicate().predict();
@@ -392,7 +392,7 @@ impl Plugin for ProtocolPlugin {
         // store only the server changes.
         app.component::<Machine>().replicate().predict();
         app.component::<Rig>().replicate().predict();
-        // Run by the server; a ship's moving crystals in and out of its store is predicted.
+        // Run by the server; a ship's moving substances in and out of its store is predicted.
         app.component::<Synthesizer>().replicate().predict();
         // Predicted, but the server alone puts what is packed up into the hold.
         app.component::<Packing>().replicate().predict();
@@ -939,7 +939,7 @@ mod tests {
         let canister = world
             .spawn(canister_bundle(
                 &canister_config,
-                Canister::unowned(Crystals::default()),
+                Canister::unowned(Substances::default()),
                 Vec2::new(45.0, 36.0),
                 Rot2::IDENTITY,
             ))
@@ -1229,10 +1229,10 @@ mod tests {
         assert_eq!(kits(server.world(), ship), 1);
     }
 
-    /// A client with room for a part of a chunk of crystals takes that part: the hold fills up at
+    /// A client with room for a part of a chunk of substances takes that part: the hold fills up at
     /// once and stays full, and the rest stays loose on both sides.
     #[test]
-    fn a_client_takes_a_part_of_a_chunk_of_crystals() {
+    fn a_client_takes_a_part_of_a_chunk_of_substances() {
         use kyper_sim::hold::Hold;
         use kyper_sim::input::InventoryAction;
         use kyper_sim::pickup::pickup_physics;
@@ -1243,8 +1243,8 @@ mod tests {
         let chunk = server
             .world_mut()
             .spawn((
-                Pickup::Crystals {
-                    kind: CrystalKind::Rare,
+                Pickup::Substances {
+                    kind: SubstanceKind::Halcene,
                     units: 10,
                 },
                 pickup_physics(&config),
@@ -1254,12 +1254,16 @@ mod tests {
         let hold_config = server.world().resource::<HoldConfig>().clone();
         let capacity = {
             let mut hold = server.world_mut().get_mut::<Hold>(ship).unwrap();
-            let room = hold.room_for_crystals(&hold_config);
-            hold.add_up_to(Thing::Crystal(CrystalKind::Common), room - 4, &hold_config);
-            hold.crystals().units() + 4
+            let room = hold.room_for_substances(&hold_config);
+            hold.add_up_to(
+                Thing::Substance(SubstanceKind::Brack),
+                room - 4,
+                &hold_config,
+            );
+            hold.substances().units() + 4
         };
         let held =
-            |world: &World, ship: Entity| world.get::<Hold>(ship).unwrap().crystals().units();
+            |world: &World, ship: Entity| world.get::<Hold>(ship).unwrap().substances().units();
         update_until(&mut server, &mut client, "the chunk", |_, client| {
             on_client(client, chunk).is_some()
                 && on_client(client, ship).is_some_and(|own| {
@@ -1328,7 +1332,7 @@ mod tests {
         let rig_of = |owner: &str, at: Vec2| {
             (
                 Rig {
-                    store: Crystals::of(CrystalKind::Common, 5),
+                    store: Substances::of(SubstanceKind::Brack, 5),
                 },
                 Machine {
                     kind: MachineKind::Rig(RigKind::Mining),

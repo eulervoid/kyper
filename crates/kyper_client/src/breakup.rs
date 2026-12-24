@@ -21,8 +21,8 @@ use crate::guards::GUARD_ACCENT;
 use crate::hit::{HitAssets, spawn_spark_ring};
 use crate::lighting::{LightPool, MediaGrid, PEACEFUL_SEARCHLIGHT_COLOR};
 use crate::render::{
-    COLLECTOR_LENS_LIGHT, CRYSTAL_COLOR, DECOY_COLOR, GRAPPLER_LENS_LIGHT, LocalSight, PROBE_COLOR,
-    SCAVENGER_LENS_LIGHT, SYNTHESIZER_COLOR,
+    COLLECTOR_LENS_LIGHT, DECOY_COLOR, GRAPPLER_LENS_LIGHT, LocalSight, PROBE_COLOR,
+    SCAVENGER_LENS_LIGHT, SUBSTANCE_COLOR, SYNTHESIZER_COLOR,
 };
 
 /// Just over the plane the thing was in, so pieces that survive don't cut through the cloud.
@@ -130,8 +130,8 @@ fn breakup_look(of: Breakable) -> BreakupLook {
             glow: None,
             ..wreckage(2.1, 2.0, None)
         },
-        // Its hoard glows in the crystals' colour.
-        Breakable::Nest => wreckage(2.1, 2.0, lamp(CRYSTAL_COLOR)),
+        // Its hoard glows in the substances' colour.
+        Breakable::Nest => wreckage(2.1, 2.0, lamp(SUBSTANCE_COLOR)),
     }
 }
 

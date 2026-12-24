@@ -16,7 +16,6 @@ mod station;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use kyper_sim::crystal::CrystalKind;
 use kyper_sim::fitting::Module;
 use kyper_sim::hold::{HoldConfig, Thing};
 use kyper_sim::item::ItemKind;
@@ -28,6 +27,7 @@ pub use kyper_sim::price::{module_price, price, repair_cost, sell_price};
 use kyper_sim::rarity::Rarity;
 use kyper_sim::ship_color::ShipColor;
 use kyper_sim::ship_stats::ModuleConfig;
+use kyper_sim::substance::SubstanceKind;
 use kyper_sim::valuable::Valuable;
 use kyper_sim::weapon::WeaponKind;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -163,7 +163,7 @@ pub struct Profile {
 }
 
 /// What a player keeps between raids: credits, items, weapons, modules, valuables,
-/// materials and crystals. The free ship's parts and its cannon are always there and never stashed.
+/// materials and substances. The free ship's parts and its cannon are always there and never stashed.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stash {
     credits: u64,
@@ -178,8 +178,8 @@ pub struct Stash {
     valuables: BTreeMap<Valuable, u32>,
     #[serde(default)]
     materials: BTreeMap<MaterialKind, u32>,
-    #[serde(default)]
-    crystals: BTreeMap<CrystalKind, u32>,
+    #[serde(default, alias = "crystals")]
+    substances: BTreeMap<SubstanceKind, u32>,
 }
 
 /// Taking gear the stash doesn't hold.
@@ -204,8 +204,8 @@ impl Stash {
         self.modules.get(&module).copied().unwrap_or(0)
     }
 
-    pub fn crystal_count(&self, kind: CrystalKind) -> u32 {
-        self.crystals.get(&kind).copied().unwrap_or(0)
+    pub fn substance_count(&self, kind: SubstanceKind) -> u32 {
+        self.substances.get(&kind).copied().unwrap_or(0)
     }
 
     /// The kinds of damaged parts it holds, each condition of its own.
@@ -222,7 +222,7 @@ impl Stash {
             Thing::DamagedPart(part) => self.damaged_parts.get(&part).copied().unwrap_or(0),
             Thing::Valuable(kind) => self.valuables.get(&kind).copied().unwrap_or(0),
             Thing::Material(kind) => self.materials.get(&kind).copied().unwrap_or(0),
-            Thing::Crystal(kind) => self.crystal_count(kind),
+            Thing::Substance(kind) => self.substance_count(kind),
         }
     }
 
@@ -241,7 +241,7 @@ impl Stash {
             + sum(&self.damaged_parts, Thing::DamagedPart)
             + sum(&self.valuables, Thing::Valuable)
             + sum(&self.materials, Thing::Material)
-            + sum(&self.crystals, Thing::Crystal)
+            + sum(&self.substances, Thing::Substance)
     }
 
     /// What of `gear` the stash lacks.
@@ -306,7 +306,7 @@ impl Stash {
             Thing::DamagedPart(part) => self.damaged_parts.entry(part).or_default(),
             Thing::Valuable(kind) => self.valuables.entry(kind).or_default(),
             Thing::Material(kind) => self.materials.entry(kind).or_default(),
-            Thing::Crystal(kind) => self.crystals.entry(kind).or_default(),
+            Thing::Substance(kind) => self.substances.entry(kind).or_default(),
         };
         *held += count;
     }
@@ -332,7 +332,7 @@ impl Stash {
             Thing::DamagedPart(part) => take_up_to(&mut self.damaged_parts, part, count),
             Thing::Valuable(kind) => take_up_to(&mut self.valuables, kind, count),
             Thing::Material(kind) => take_up_to(&mut self.materials, kind, count),
-            Thing::Crystal(kind) => take_up_to(&mut self.crystals, kind, count),
+            Thing::Substance(kind) => take_up_to(&mut self.substances, kind, count),
         }
     }
 
@@ -520,12 +520,12 @@ fn data_dir() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kyper_sim::crystal::Crystals;
     use kyper_sim::fitting::{Bow, Core, Engine, Jets, StockFitting};
     use kyper_sim::loadout::{ExtractedPart, LastSegment, OwnPart, OwnParts, OwnSegment};
     use kyper_sim::match_loop::ShipFate;
     use kyper_sim::part_damage::FittedConditions;
     use kyper_sim::ship_stats::ShipStats;
+    use kyper_sim::substance::Substances;
 
     fn gear(items: &[ItemKind], weapons: &[WeaponKind]) -> Gear {
         Gear {
@@ -535,7 +535,7 @@ mod tests {
         }
     }
 
-    const COMMON: Thing = Thing::Crystal(CrystalKind::Common);
+    const COMMON: Thing = Thing::Substance(SubstanceKind::Brack);
 
     /// A stash with nothing but `credits`.
     fn stash_of(credits: u64) -> Stash {
@@ -775,13 +775,13 @@ mod tests {
         let mut stash = Stash::default();
         stash.bank(&Haul {
             extracted: Gear {
-                crystals: Crystals::of(CrystalKind::Common, 40),
+                substances: Substances::of(SubstanceKind::Brack, 40),
                 ..gear(&[ItemKind::ShieldCharge], &[WeaponKind::GrenadeLauncher])
             },
             extracted_parts: Vec::new(),
         });
         assert_eq!(stash.credits(), 0);
-        assert_eq!(stash.crystal_count(CrystalKind::Common), 40);
+        assert_eq!(stash.substance_count(SubstanceKind::Brack), 40);
         assert_eq!(stash.item_count(ItemKind::ShieldCharge), 1);
         assert_eq!(stash.weapon_count(WeaponKind::GrenadeLauncher), 1);
     }
@@ -813,7 +813,7 @@ mod tests {
         let mut profile = Profile::default();
         profile.stash.bank(&Haul {
             extracted: Gear {
-                crystals: Crystals::of(CrystalKind::Exotic, 12),
+                substances: Substances::of(SubstanceKind::Morvane, 12),
                 ..gear(&[ItemKind::RepairKit], &[WeaponKind::ChargeCannon])
             },
             extracted_parts: Vec::new(),
@@ -822,7 +822,7 @@ mod tests {
             fitting: LoadoutFitting::whole(&StockFitting::Heavy.fitting()),
             own_weapon: Some(WeaponKind::ChargeCannon),
             carried: Gear {
-                crystals: Crystals::of(CrystalKind::Exotic, 3),
+                substances: Substances::of(SubstanceKind::Morvane, 3),
                 ..gear(&[ItemKind::RepairKit], &[WeaponKind::Cannon])
             },
         };
@@ -832,7 +832,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// A file from when every loadout had a free cannon, fitted or as spares, and crystals were
+    /// A file from when every loadout had a free cannon, fitted or as spares, and substances were
     /// sold as they came out.
     #[test]
     fn an_old_profile_keeps_its_stash_and_its_loadout_is_fitted_to_it() {
@@ -878,7 +878,7 @@ mod tests {
         );
     }
 
-    /// Items, weapons, modules and crystals alike.
+    /// Items, weapons, modules and substances alike.
     #[test]
     fn every_kind_of_thing_is_bought_and_sold() {
         for thing in [
@@ -886,7 +886,7 @@ mod tests {
             Thing::Weapon(WeaponKind::MiningLaser),
             Thing::Module(Module::Engine(Engine::Large)),
             COMMON,
-            Thing::Crystal(CrystalKind::Exotic),
+            Thing::Substance(SubstanceKind::Morvane),
         ] {
             let mut profile = Profile::default();
             assert!(!profile.stash.buy(thing), "no credits");
@@ -907,11 +907,11 @@ mod tests {
         }
     }
 
-    /// Among crystals, items, weapons, modules, valuables and materials, each on its own.
+    /// Among substances, items, weapons, modules, valuables and materials, each on its own.
     #[test]
     fn rarer_things_cost_no_less() {
         let groups = [
-            CrystalKind::BY_WORTH.map(Thing::Crystal).to_vec(),
+            SubstanceKind::BY_WORTH.map(Thing::Substance).to_vec(),
             ItemKind::ALL.map(Thing::Item).to_vec(),
             WeaponKind::ALL.map(Thing::Weapon).to_vec(),
             Module::ALL.map(Thing::Module).to_vec(),
@@ -993,23 +993,49 @@ mod tests {
         assert_eq!(profile.stash.worth(), 0);
     }
 
+    /// A file from when all substances were crystals, named after their class.
     #[test]
-    fn compact_crystals_are_sold_but_never_bought() {
-        for kind in [CrystalKind::Condensed, CrystalKind::Fused] {
+    fn old_crystals_are_the_substances_they_became() {
+        let mut profile = Profile::default();
+        for (units, kind) in (1..).zip(SubstanceKind::BY_WORTH) {
+            profile.stash.put_things(Thing::Substance(kind), 10 * units);
+            profile.loadout.carried.add(Thing::Substance(kind), units);
+        }
+        let mut old = ron::to_string(&profile).unwrap();
+        for (new_name, old_name) in [
+            ("substances:", "crystals:"),
+            ("Brack:", "Common:"),
+            ("Halcene:", "Rare:"),
+            ("Morvane:", "Exotic:"),
+            ("Pressed:", "Condensed:"),
+            ("brack:", "common:"),
+            ("halcene:", "rare:"),
+            ("morvane:", "exotic:"),
+            ("pressed:", "condensed:"),
+        ] {
+            assert!(old.contains(new_name), "{new_name} in {old}");
+            old = old.replace(new_name, old_name);
+        }
+        assert_eq!(ron::from_str::<Profile>(&old).unwrap(), profile);
+    }
+
+    #[test]
+    fn compact_substances_are_sold_but_never_bought() {
+        for kind in [SubstanceKind::Pressed, SubstanceKind::Fused] {
             let mut profile = Profile::default();
             profile.stash.credits = 100_000;
-            assert!(!profile.stash.buy(Thing::Crystal(kind)));
+            assert!(!profile.stash.buy(Thing::Substance(kind)));
 
             profile.stash.bank(&Haul {
                 extracted: Gear {
-                    crystals: Crystals::of(kind, 10),
+                    substances: Substances::of(kind, 10),
                     ..Gear::default()
                 },
                 ..Haul::default()
             });
             let text = ron::to_string(&profile).unwrap();
             let mut profile: Profile = ron::from_str(&text).unwrap();
-            assert_eq!(profile.sell(Thing::Crystal(kind), 10), 10);
+            assert_eq!(profile.sell(Thing::Substance(kind), 10), 10);
             let credits = 100_000 + 10 * u64::from(kind.credits());
             assert_eq!(profile.stash.credits(), credits);
         }
@@ -1017,15 +1043,15 @@ mod tests {
 
     /// What they banked for while they were sold as they came out.
     #[test]
-    fn crystals_sell_for_their_credits() {
+    fn substances_sell_for_their_credits() {
         for (kind, credits) in [
-            (CrystalKind::Common, 1),
-            (CrystalKind::Rare, 4),
-            (CrystalKind::Condensed, 6),
-            (CrystalKind::Exotic, 12),
-            (CrystalKind::Fused, 16),
+            (SubstanceKind::Brack, 1),
+            (SubstanceKind::Halcene, 4),
+            (SubstanceKind::Pressed, 6),
+            (SubstanceKind::Morvane, 12),
+            (SubstanceKind::Fused, 16),
         ] {
-            assert_eq!(sell_price(Thing::Crystal(kind)), credits);
+            assert_eq!(sell_price(Thing::Substance(kind)), credits);
             assert_eq!(u64::from(kind.credits()), credits);
         }
     }
@@ -1044,7 +1070,7 @@ mod tests {
 
     /// Taken in, they leave the stash like anything else; as many as it and the hold have.
     #[test]
-    fn crystals_are_taken_in_by_the_stack() {
+    fn substances_are_taken_in_by_the_stack() {
         let (hold, modules) = (HoldConfig::default(), ModuleConfig::default());
         let mut profile = Profile::default();
         profile.stash.put_things(COMMON, 100);
@@ -1066,7 +1092,7 @@ mod tests {
             .hold_capacity_grams;
         assert_eq!(
             fitted.carried.count_of(COMMON),
-            capacity / hold.crystal_grams
+            capacity / hold.substance_grams
         );
     }
 
@@ -1140,7 +1166,7 @@ mod tests {
             },
             fate: ShipFate::Extracted,
             kills: 0,
-            drilled: Crystals::NONE,
+            drilled: Substances::NONE,
         }
     }
 
@@ -1188,7 +1214,7 @@ mod tests {
         assert_eq!(lost.value_gained(), -(gear_worth(&loadout.gear()) as i64));
 
         // Banked in a canister before the ship was lost.
-        let rare = Thing::Crystal(CrystalKind::Rare);
+        let rare = Thing::Substance(SubstanceKind::Halcene);
         let banked = MatchBalance::of(&ship_result(&loadout, counted(&[(rare, 5)])));
         assert_eq!(banked.expenses, loadout.gear());
         assert_eq!(banked.found, counted(&[(rare, 5)]));

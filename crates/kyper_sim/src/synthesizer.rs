@@ -1,4 +1,4 @@
-//! Synthesizers (`docs/PLAN.md` §6.4): stations that make fused crystal out of what a ship's
+//! Synthesizers (`docs/PLAN.md` §6.4): stations that make fused substance out of what a ship's
 //! rigs push out.
 //!
 //! A synthesizer is an item. Used, it is set up as a machine ([`crate::machine`]) on the rock the
@@ -14,11 +14,11 @@
 //! - **Out** goes the product, into canisters moored on the right flank. For each new one it takes
 //!   an empty one from its stock.
 //!
-//! A ship with the synthesizer on its beam moves crystals between its hold and the store by hand
+//! A ship with the synthesizer on its beam moves substances between its hold and the store by hand
 //! ([`crate::canister::transfer_canisters`]). Meanwhile nothing else goes into the store or the
 //! core, or nobody could ever empty it, and it can only be packed up empty.
 //!
-//! The authority runs it; only moving crystals by hand is predicted.
+//! The authority runs it; only moving substances by hand is predicted.
 
 use avian2d::prelude::*;
 use bevy::{
@@ -31,7 +31,6 @@ use crate::asteroid::Asteroid;
 use crate::beam::TractorBeam;
 use crate::breakup::Breakable;
 use crate::canister::{Canister, CanisterConfig, Custody, canister_bundle};
-use crate::crystal::{CrystalConfig, CrystalKind, Crystals, Spill, spawn_crystal_pickups};
 use crate::health::Destroyed;
 use crate::hold::Hold;
 use crate::input::{PreviousShipInput, ShipInput};
@@ -45,6 +44,9 @@ use crate::mooring::{
 use crate::pickup::PickupConfig;
 use crate::rng::SimRng;
 use crate::ship::{Ship, ShipInactive, Turret};
+use crate::substance::{
+    Spill, SubstanceConfig, SubstanceKind, Substances, spawn_substance_pickups,
+};
 use crate::transport::{Transport, TransportConfig, nearest_collecting_transport};
 use crate::tug::{Tug, TugConfig};
 use crate::weld::WeldStrength;
@@ -70,15 +72,15 @@ pub struct SynthesizerConfig {
 /// How to make one unit of `product`.
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SynthesisRecipe {
-    pub ingredients: Crystals,
-    pub product: CrystalKind,
+    pub ingredients: Substances,
+    pub product: SubstanceKind,
     pub ticks: u32,
 }
 
 impl Default for SynthesizerConfig {
     fn default() -> Self {
-        let mut ingredients = Crystals::of(CrystalKind::Common, 6);
-        ingredients.add(Crystals::of(CrystalKind::Rare, 2));
+        let mut ingredients = Substances::of(SubstanceKind::Brack, 6);
+        ingredients.add(Substances::of(SubstanceKind::Halcene, 2));
         Self {
             body: MachineBody {
                 half_size: Vec2::new(1.6, 3.0),
@@ -107,14 +109,14 @@ impl Default for SynthesizerConfig {
                 draw_ticks: 64 * 12,
             },
             setting_distance: 9.0,
-            // One in 8 s takes 0.75 common and 0.25 rare a second: what 1.4
-            // mining rigs on commons and 1.7 on rares drill.
+            // One in 8 s takes 0.75 Brack and 0.25 Halcene a second: what 1.4
+            // mining rigs on Brack and 1.7 on Halcene drill.
             recipes: vec![SynthesisRecipe {
                 ingredients,
-                product: CrystalKind::Fused,
+                product: SubstanceKind::Fused,
                 ticks: 64 * 8,
             }],
-            // 96 common and 32 rare: more than two rig's canisters of each.
+            // 96 Brack and 32 Halcene: more than two rig's canisters of each.
             units_in_store: 16,
             output_canister_units: 20,
             unload_ticks: 4,
@@ -124,7 +126,7 @@ impl Default for SynthesizerConfig {
 
 impl SynthesizerConfig {
     /// Units of `kind` the store has room for: none of what no recipe takes.
-    pub fn capacity(&self, kind: CrystalKind) -> u32 {
+    pub fn capacity(&self, kind: SubstanceKind) -> u32 {
         self.recipes
             .iter()
             .map(|recipe| recipe.ingredients.units_of(kind) * self.units_in_store)
@@ -132,7 +134,7 @@ impl SynthesizerConfig {
             .unwrap_or(0)
     }
 
-    fn is_ingredient(&self, kind: CrystalKind) -> bool {
+    fn is_ingredient(&self, kind: SubstanceKind) -> bool {
         self.capacity(kind) > 0
     }
 }
@@ -141,10 +143,10 @@ impl SynthesizerConfig {
 #[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 pub struct Synthesizer {
-    /// Ingredients, and finished crystal there is no canister for.
-    pub store: Crystals,
+    /// Ingredients, and finished substance there is no canister for.
+    pub store: Substances,
     pub core: SynthesisCore,
-    /// Emptied canisters, for the finished crystal.
+    /// Emptied canisters, for the finished substance.
     pub empty_canisters: u32,
 }
 
@@ -162,9 +164,9 @@ pub enum SynthesisCore {
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IdleCore {
     LacksIngredients,
-    /// There is finished crystal in the store, but no empty canister for it.
+    /// There is finished substance in the store, but no empty canister for it.
     LacksCanister,
-    /// There is finished crystal in the store, but no berth free for another canister.
+    /// There is finished substance in the store, but no berth free for another canister.
     BerthsFull,
     /// A ship has the synthesizer on its beam.
     OnBeam,
@@ -184,8 +186,8 @@ impl Synthesizer {
         }
     }
 
-    /// All the crystals in it: the store's and what the core works on.
-    pub fn contents(&self) -> Crystals {
+    /// All the substances in it: the store's and what the core works on.
+    pub fn contents(&self) -> Substances {
         let mut contents = self.store;
         match self.core {
             SynthesisCore::Making { recipe, .. } => contents.add(recipe.ingredients),
@@ -195,32 +197,32 @@ impl Synthesizer {
     }
 
     /// Units of `kind` that still go into the store.
-    pub fn room_for(&self, kind: CrystalKind, config: &SynthesizerConfig) -> u32 {
+    pub fn room_for(&self, kind: SubstanceKind, config: &SynthesizerConfig) -> u32 {
         config
             .capacity(kind)
             .saturating_sub(self.store.units_of(kind))
     }
 
-    /// Whether it has a use for a canister with `crystals`, with `incoming` in others on their
+    /// Whether it has a use for a canister with `substances`, with `incoming` in others on their
     /// way: there is an ingredient in it that isn't already plenty.
     pub fn wants(
         &self,
-        crystals: &Crystals,
-        incoming: &Crystals,
+        substances: &Substances,
+        incoming: &Substances,
         config: &SynthesizerConfig,
     ) -> bool {
-        crystals
+        substances
             .kinds()
             .any(|(kind, _)| self.room_for(kind, config) > incoming.units_of(kind))
     }
 
     /// The ingredients the first recipe lacks for another unit.
-    pub fn lacking(&self, config: &SynthesizerConfig) -> Crystals {
-        let mut lacking = Crystals::NONE;
+    pub fn lacking(&self, config: &SynthesizerConfig) -> Substances {
+        let mut lacking = Substances::NONE;
         if let Some(recipe) = config.recipes.first() {
             for (kind, units) in recipe.ingredients.kinds() {
                 let missing = units.saturating_sub(self.store.units_of(kind));
-                lacking.add(Crystals::of(kind, missing));
+                lacking.add(Substances::of(kind, missing));
             }
         }
         lacking
@@ -233,8 +235,8 @@ impl Synthesizer {
             .all(|(kind, units)| self.store.units_of(kind) >= units)
     }
 
-    /// The most valuable finished crystal in the store, and how much of it there is.
-    fn finished(&self, config: &SynthesizerConfig) -> Option<(CrystalKind, u32)> {
+    /// The most valuable finished substance in the store, and how much of it there is.
+    fn finished(&self, config: &SynthesizerConfig) -> Option<(SubstanceKind, u32)> {
         self.store
             .kinds()
             .find(|(kind, _)| !config.is_ingredient(*kind))
@@ -438,7 +440,7 @@ fn draw_in_brought_canisters(
             continue;
         }
         let incoming =
-            crystals_in_berths(entity, canisters.iter().map(|(_, canister, _)| canister));
+            substances_in_berths(entity, canisters.iter().map(|(_, canister, _)| canister));
         let brought = canisters
             .iter()
             .find_map(|(canister_entity, canister, at)| {
@@ -447,10 +449,10 @@ fn draw_in_brought_canisters(
                     Custody::PushedOut { owner } => machine.owner.is(owner),
                     Custody::DrawnIn { .. } | Custody::Moored { .. } => false,
                 };
-                let is_useful = if canister.crystals.is_empty() {
+                let is_useful = if canister.substances.is_empty() {
                     synthesizer.empty_canisters == 0
                 } else {
-                    synthesizer.wants(&canister.crystals, &incoming, &config)
+                    synthesizer.wants(&canister.substances, &incoming, &config)
                 };
                 if !is_ours || !is_useful || claimed.contains(&canister_entity) {
                     return None;
@@ -484,25 +486,25 @@ fn draw_in_brought_canisters(
 }
 
 /// What is in the canisters `machine` has, or is drawing in.
-pub(crate) fn crystals_in_berths<'a>(
+pub(crate) fn substances_in_berths<'a>(
     machine: Entity,
     canisters: impl IntoIterator<Item = &'a Canister>,
-) -> Crystals {
-    let mut crystals = Crystals::NONE;
+) -> Substances {
+    let mut substances = Substances::NONE;
     for canister in canisters {
         if canister
             .custody
             .berth()
             .is_some_and(|(at, _)| at == machine)
         {
-            crystals.add(canister.crystals);
+            substances.add(canister.substances);
         }
     }
-    crystals
+    substances
 }
 
 /// The ingredients in moored canisters go into the store as far as there is room, unit by unit.
-/// Emptied, a canister joins the stock; one with nothing but other crystals is let go.
+/// Emptied, a canister joins the stock; one with nothing but other substances is let go.
 fn unload_canisters(
     mut commands: Commands,
     tick: Res<SimTick>,
@@ -531,15 +533,15 @@ fn unload_canisters(
         }
         let ingredients = || {
             canister
-                .crystals
+                .substances
                 .kinds()
                 .filter(|(kind, _)| config.is_ingredient(*kind))
         };
         let next = ingredients().find(|(kind, _)| synthesizer.room_for(*kind, &config) > 0);
         if let Some((kind, _)) = next {
-            let unit = canister.crystals.take_of(kind, 1);
+            let unit = canister.substances.take_of(kind, 1);
             synthesizer.store.add(unit);
-        } else if canister.crystals.is_empty() {
+        } else if canister.substances.is_empty() {
             commands.entity(entity).despawn();
             synthesizer.empty_canisters += 1;
         } else if ingredients().next().is_none() {
@@ -550,19 +552,19 @@ fn unload_canisters(
     }
 }
 
-/// Finished crystal goes from the core into the store.
+/// Finished substance goes from the core into the store.
 fn finish_units(tick: Res<SimTick>, mut synthesizers: Query<&mut Synthesizer>) {
     for mut synthesizer in &mut synthesizers {
         if let SynthesisCore::Making { recipe, done_tick } = synthesizer.core
             && tick.0 >= done_tick
         {
-            synthesizer.store.add(Crystals::of(recipe.product, 1));
+            synthesizer.store.add(Substances::of(recipe.product, 1));
             synthesizer.core = SynthesisCore::default();
         }
     }
 }
 
-/// Finished crystal goes from the store into the moored canister that has begun to fill with it,
+/// Finished substance goes from the store into the moored canister that has begun to fill with it,
 /// or an empty one out of the stock, which is moored in a free berth.
 fn put_out_finished(
     mut commands: Commands,
@@ -584,13 +586,13 @@ fn put_out_finished(
         let started = canisters.iter_mut().find(|canister| {
             matches!(canister.custody, Custody::Moored { machine, berth, .. }
                 if machine == entity && !mooring.moorings.takes_in(berth))
-                && canister.crystals.units() < config.output_canister_units
-                && canister.crystals.best_kind() == Some(kind)
+                && canister.substances.units() < config.output_canister_units
+                && canister.substances.best_kind() == Some(kind)
         });
         if let Some(mut canister) = started {
-            let room = config.output_canister_units - canister.crystals.units();
+            let room = config.output_canister_units - canister.substances.units();
             let finished = synthesizer.store.take_of(kind, units.min(room));
-            canister.crystals.add(finished);
+            canister.substances.add(finished);
             continue;
         }
         let taken = berths_taken(entity, &canisters);
@@ -607,12 +609,15 @@ fn put_out_finished(
         let carrier_pose = Isometry2d::new(position.0, Rot2::from(*rotation));
         let (custody, at) = mooring.moored(entity, owner.clone(), berth, carrier_pose);
         synthesizer.empty_canisters -= 1;
-        let crystals = synthesizer
+        let substances = synthesizer
             .store
             .take_of(kind, units.min(config.output_canister_units));
         commands.spawn(canister_bundle(
             &canister_config,
-            Canister { crystals, custody },
+            Canister {
+                substances,
+                custody,
+            },
             at.translation,
             at.rotation,
         ));
@@ -620,7 +625,7 @@ fn put_out_finished(
 }
 
 /// An idle core starts on the first recipe there is all of in the store. It goes on while finished
-/// crystal waits for a canister, as only that empties those at the berths, but not beyond a
+/// substance waits for a canister, as only that empties those at the berths, but not beyond a
 /// canister's worth.
 fn start_units(
     tick: Res<SimTick>,
@@ -679,7 +684,7 @@ fn spill_destroyed_synthesizers(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
     pickup_config: Res<PickupConfig>,
-    crystal_config: Res<CrystalConfig>,
+    substance_config: Res<SubstanceConfig>,
     mut destroyed: MessageReader<Destroyed>,
     synthesizers: Query<(&Synthesizer, &Position, &LinearVelocity)>,
 ) {
@@ -687,13 +692,13 @@ fn spill_destroyed_synthesizers(
         let Ok((synthesizer, position, velocity)) = synthesizers.get(event.entity) else {
             continue;
         };
-        spawn_crystal_pickups(
+        spawn_substance_pickups(
             &mut commands,
             &mut rng,
             &pickup_config,
-            &crystal_config,
+            &substance_config,
             Spill {
-                crystals: synthesizer.contents(),
+                substances: synthesizer.contents(),
                 origin: position.0,
                 velocity: velocity.0,
                 direction: Vec2::ZERO,

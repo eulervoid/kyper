@@ -134,7 +134,7 @@ struct ToggleInventory;
 #[action_output(Vec2)]
 struct InventoryMove;
 
-/// The overlay's confirm button: takes, uses, equips, swaps; held, moves crystals to or from a
+/// The overlay's confirm button: takes, uses, equips, swaps; held, moves substances to or from a
 /// canister.
 #[derive(InputAction)]
 #[action_output(f32)]
@@ -1585,7 +1585,7 @@ fn write_ship_input(
         let reels_out = reaches_ship(ShipAction::ReelOut) || *back_press == BackPress::ReelingOut;
         let reel = reels_in as i32 as f32 - reels_out as i32 as f32;
 
-        // A press goes first; moving crystals to or from a canister goes on while held.
+        // A press goes first; moving substances to or from a canister goes on while held.
         let held_action = match overlay_command {
             OverlayCommand::Hold(action) => Some(action),
             OverlayCommand::None
@@ -1730,7 +1730,7 @@ impl InventoryWorld<'_, '_> {
         Listing::new(
             hold,
             &self.hold_config,
-            self.config.crystal_batch_units,
+            self.config.substance_batch_units,
             self.canister_config.capacity,
             mounts,
             beamed,

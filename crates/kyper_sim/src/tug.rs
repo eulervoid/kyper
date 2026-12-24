@@ -36,7 +36,7 @@ use crate::obstacle::IsObstacle;
 use crate::pickup::Pickup;
 use crate::scavenger::{Nest, ScavengerConfig};
 use crate::ship::Ship;
-use crate::synthesizer::{Synthesizer, SynthesizerConfig, crystals_in_berths};
+use crate::synthesizer::{Synthesizer, SynthesizerConfig, substances_in_berths};
 use crate::transport::{Transport, TransportConfig, nearest_collecting_transport};
 use crate::{SimRole, SimSet, SimTick, is_authoritative};
 
@@ -227,8 +227,8 @@ pub fn tug_bundle(
 /// no beam holds and no other tug is after. Authoritative; clients get the choice through
 /// replication.
 /// - Scavengers take canisters, whoever's they are, but not moored ones, and
-///   crystal pickups.
-/// - Collectors take canisters with crystals that their owner's machines pushed out, as many
+///   substance pickups.
+/// - Collectors take canisters with substances that their owner's machines pushed out, as many
 ///   as their machine has berths for, but none that a transport is taking aboard, and for a
 ///   synthesizer only those it has a use for.
 #[expect(clippy::too_many_arguments)]
@@ -296,11 +296,11 @@ fn choose_loot(
                     .iter()
                     .filter(|(_, canister, _)| canister.custody.berth().is_none())
                     .map(|(entity, _, position)| (entity, position.0));
-                let crystals =
+                let substances =
                     pickups
                         .iter()
                         .filter_map(|(entity, pickup, position)| match pickup {
-                            Pickup::Crystals { .. } => Some((entity, position.0)),
+                            Pickup::Substances { .. } => Some((entity, position.0)),
                             Pickup::Item(_)
                             | Pickup::Weapon(_)
                             | Pickup::Module(_)
@@ -308,7 +308,7 @@ fn choose_loot(
                             | Pickup::Material(_)
                             | Pickup::Valuable(_) => None,
                         });
-                nearest(&mut loose.chain(crystals).filter(|(_, position)| {
+                nearest(&mut loose.chain(substances).filter(|(_, position)| {
                     position.distance(nest.0) <= scavenger_config.forage_range
                 }))
             }
@@ -335,15 +335,15 @@ fn choose_loot(
                 if !machine.is_working() || is_closed || free_berths <= on_their_way.len() {
                     continue;
                 }
-                let mut incoming = crystals_in_berths(tug.home, all());
+                let mut incoming = substances_in_berths(tug.home, all());
                 for (_, canister, _) in canisters.iter_many(&on_their_way).flatten() {
-                    incoming.add(canister.crystals);
+                    incoming.add(canister.substances);
                 }
                 let is_useful = |canister: &Canister| match synthesizer {
                     Some(synthesizer) => {
-                        synthesizer.wants(&canister.crystals, &incoming, &synthesizer_config)
+                        synthesizer.wants(&canister.substances, &incoming, &synthesizer_config)
                     }
-                    None => !canister.crystals.is_empty(),
+                    None => !canister.substances.is_empty(),
                 };
                 nearest(
                     &mut canisters

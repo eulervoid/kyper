@@ -69,9 +69,9 @@ fn leave_with_warp_beacons(
         if !gathered || !hold.remove_item(ItemKind::WarpBeacon) {
             continue;
         }
-        let mut load = hold.crystals();
+        let mut load = hold.substances();
         for (_, canister) in mounts.release_all() {
-            load.add(canister.crystals);
+            load.add(canister.substances);
         }
         haul.extract(load, &mut hold, &mut weapons, &mut loadout, parts);
         commands

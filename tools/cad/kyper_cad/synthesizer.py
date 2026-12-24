@@ -1,4 +1,4 @@
-"""The synthesizer (PLAN §6.4): a station that makes fused crystal, and the rotor of its core.
+"""The synthesizer (PLAN §6.4): a station that makes Bracene, and the rotor of its core.
 
 Its collider is a 3.2 × 6.0 m rectangle (`SynthesizerConfig::body`) with +Y pointing from its
 foot, which stands on a rock if there is one, to its tip, where its collectors wait. Canisters

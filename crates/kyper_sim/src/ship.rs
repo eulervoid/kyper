@@ -11,7 +11,6 @@ use crate::collision_assist::{
     AssistedShip, CollisionAssist, CollisionAssistConfig, assisted_acceleration,
     switch_collision_assist,
 };
-use crate::crystal::Crystals;
 use crate::drill::UnitProgress;
 use crate::fitting::Fitting;
 use crate::health::{Health, Shield};
@@ -32,6 +31,7 @@ use crate::sentry::SentriesAtWork;
 use crate::ship_color::ShipColor;
 use crate::ship_end::ShipEnd;
 use crate::ship_stats::{DirectionalThrust, ModuleConfig, ShipOutput, ShipStats};
+use crate::substance::Substances;
 use crate::survey::Survey;
 use crate::tally::Tally;
 use crate::transport::BeaconCharge;
@@ -161,7 +161,7 @@ pub enum ShipInactive {
     Aboard,
     /// Ended the run by leaving on a transport or with a warp beacon, banking `banked`.
     Extracted {
-        banked: Crystals,
+        banked: Substances,
     },
 }
 

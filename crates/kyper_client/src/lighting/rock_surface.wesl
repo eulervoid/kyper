@@ -2,8 +2,8 @@
 // `asteroid_mesh.rs`), put together from the grain, cells and nodules of `RockTextures`. Every
 // kind has a structure of its own at three sizes: one that shapes the whole rock, one of about
 // a metre, and grain up close; its colour, relief and finish all follow that structure.
-// Only a look: the kind says nothing about what is in the rock, crystals do
-// (`crystal_surface` in `scene_material.wesl`). So nothing here glows or draws thin lines.
+// Only a look: the kind says nothing about what is in the rock, its veins do
+// (`vein_surface.wesl`). So nothing here draws thin lines.
 import bevy_pbr::render::{mesh_functions, pbr_types::PbrInput};
 
 /// The rock textures repeat every this many metres of source space, at scale 1.
@@ -165,7 +165,7 @@ fn rock_surface(
         }
         case STONE_BRECCIA: {
             // Shards from cells of two sizes, always with stone between them: joints would look
-            // like cracks for crystals.
+            // like veins.
             let big_at = turned + bend * 0.5;
             let big = read(cell_texture, smp, point, big_at, 0.75);
             let big_slopes = read(cell_slope_texture, smp, point, big_at, 0.75);

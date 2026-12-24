@@ -967,7 +967,7 @@ pub fn thing_name(thing: Thing) -> Cow<'static, str> {
         }
         Thing::Valuable(kind) => valuable_name(kind).into(),
         Thing::Material(kind) => material_name(kind).into(),
-        Thing::Crystal(kind) => crystal_name(kind).into(),
+        Thing::Substance(kind) => substance_name(kind).into(),
     }
 }
 
@@ -991,14 +991,14 @@ pub fn material_name(kind: MaterialKind) -> &'static str {
     }
 }
 
-/// What crystals of a kind are called in menus.
-pub fn crystal_name(kind: CrystalKind) -> &'static str {
+/// What a substance is called, everywhere the player reads of it: the one place to rename it.
+pub fn substance_name(kind: SubstanceKind) -> &'static str {
     match kind {
-        CrystalKind::Common => "COMMON CRYSTALS",
-        CrystalKind::Rare => "RARE CRYSTALS",
-        CrystalKind::Exotic => "EXOTIC CRYSTALS",
-        CrystalKind::Condensed => "CONDENSED CRYSTALS",
-        CrystalKind::Fused => "FUSED CRYSTALS",
+        SubstanceKind::Brack => "BRACK",
+        SubstanceKind::Halcene => "HALCENE",
+        SubstanceKind::Morvane => "MORVANE",
+        SubstanceKind::Pressed => "PRESSED BRACK",
+        SubstanceKind::Fused => "BRACENE",
     }
 }
 

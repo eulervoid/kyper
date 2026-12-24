@@ -29,7 +29,7 @@ use crate::shield::{ShieldOutline, onto_shield};
 
 /// Over the ships, like the explosions.
 pub(crate) const HIT_Z: f32 = 0.6;
-/// On a rock: in the plane, where the sim cuts it (its cross-section) and its crystals sit.
+/// On a rock: in the plane, where the sim cuts it (its cross-section) and its substances sit.
 pub(crate) const ROCK_HIT_Z: f32 = 0.0;
 
 /// Name of the effect property holding the way the sparks and dust are thrown (a unit

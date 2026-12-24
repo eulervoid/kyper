@@ -107,7 +107,7 @@
 //! `guard_scout`; local matches only).
 //! `KYPER_SHIP_ENDS=<dx>,<dy>,<secs>` puts a ship of every end that far (m) from the first local
 //! ship and destroys them `secs` into the match, 8 m apart along x: a derelict, an explosion and a
-//! Guard ship's derelict, all drifting to the right (local matches only).
+//! Guard ship's derelict, all drifting to the right with 40 crystals aboard (local matches only).
 //! `KYPER_COLLISION_ASSIST=on|off` sets whether players' ships brake by themselves before
 //! obstacles (local matches and `KYPER_HOST`, also `kyper_server`; on a joined server, its
 //! setting counts). The tuning panel switches it during a local match.
@@ -1492,7 +1492,7 @@ fn show_ship_ends(
     config: Res<ShipConfig>,
     local_ships: Res<LocalShips>,
     ships: Query<&Position, With<Ship>>,
-    mut healths: Query<(&mut Health, &mut Shield)>,
+    mut doomed_ships: Query<(&mut Health, &mut Shield, &mut Hold)>,
     mut damage: MessageWriter<kyper_sim::health::Damage>,
 ) {
     const SPACING: f32 = 8.0;
@@ -1536,13 +1536,14 @@ fn show_ship_ends(
         }
         ShipEndsShown::Ships(doomed) if tick.0 as f32 >= secs * kyper_sim::TICK_HZ as f32 => {
             for &(ship, end) in doomed {
-                let (Ok(position), Ok((mut health, mut shield))) =
-                    (ships.get(ship), healths.get_mut(ship))
+                let (Ok(position), Ok((mut health, mut shield, mut hold))) =
+                    (ships.get(ship), doomed_ships.get_mut(ship))
                 else {
                     continue;
                 };
                 shield.charge = 0.0;
                 health.current = 1.0;
+                hold.set_crystals(Crystals::of(CrystalKind::Common, 40));
                 damage.write(kyper_sim::health::Damage {
                     target: ship,
                     amount: match end {

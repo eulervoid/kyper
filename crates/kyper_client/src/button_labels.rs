@@ -7,7 +7,10 @@
 use std::collections::BTreeSet;
 
 use bevy::{ecs::system::SystemParam, prelude::*};
+use serde::{Deserialize, Serialize};
 
+use crate::bindings::{BoundInput, DeviceBindings, ShipAction};
+use crate::input::{key_label, mouse_label};
 use crate::roster::InputDevice;
 
 /// Controllers (by reported name) labelled Nintendo-style that report a non-Nintendo
@@ -19,7 +22,7 @@ const SONY_VENDOR_ID: u16 = 0x054c;
 
 /// The letters (or shapes) printed on a controller's buttons. A controller of a local player
 /// carries the one its actions are bound for.
-#[derive(Component, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ButtonLayout {
     /// A bottom, B right, X left, Y top. The default.
     Xbox,
@@ -154,9 +157,9 @@ impl LayoutChoice {
 
 /// What a keycap shows for a button: its letters, or the shape a PlayStation controller
 /// prints on a face button (its name is too long for a keycap).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ButtonCap {
-    Letters(&'static str),
+    Letters(String),
     Shape(FaceShape),
 }
 
@@ -179,7 +182,10 @@ impl ButtonLayout {
             (ButtonLayout::PlayStation, GamepadButton::North) => Some(FaceShape::Triangle),
             (ButtonLayout::PlayStation | ButtonLayout::Xbox | ButtonLayout::Nintendo, _) => None,
         };
-        shape.map_or(ButtonCap::Letters(self.label(button)), ButtonCap::Shape)
+        shape.map_or(
+            ButtonCap::Letters(self.label(button).into()),
+            ButtonCap::Shape,
+        )
     }
 }
 
@@ -244,12 +250,12 @@ impl ButtonLayouts<'_, '_> {
 /// Names buttons for the connected controllers.
 #[derive(SystemParam)]
 pub struct ButtonLabels<'w, 's> {
-    pub layouts: ButtonLayouts<'w, 's>,
+    pub bindings: DeviceBindings<'w, 's>,
 }
 
 impl ButtonLabels<'_, '_> {
-    /// What the player on `device` presses for an action bound to `key` on the keyboard
-    /// and `button` on a gamepad.
+    /// What the player on `device` presses for what is fixed to `key` on the keyboard and
+    /// `button` on a gamepad, as in the menus.
     pub fn label(
         &self,
         device: InputDevice,
@@ -259,37 +265,48 @@ impl ButtonLabels<'_, '_> {
         match device {
             InputDevice::KeyboardMouse => key,
             InputDevice::Gamepad(gamepad) => {
-                let layout = self.layouts.of_gamepad(gamepad);
+                let layout = self.bindings.layouts.of_gamepad(gamepad);
                 layout.label(layout.position(button.into()))
             }
         }
     }
 
-    /// What a keycap shows for an action bound to `key` on the keyboard and `button` on a
-    /// gamepad, for the player on `device`.
-    pub fn cap(
-        &self,
-        device: InputDevice,
-        key: &'static str,
-        button: impl Into<PadButton>,
-    ) -> ButtonCap {
-        match device {
-            InputDevice::KeyboardMouse => ButtonCap::Letters(key),
-            InputDevice::Gamepad(gamepad) => {
-                let layout = self.layouts.of_gamepad(gamepad);
-                layout.cap(layout.position(button.into()))
+    /// What the player on `device` presses for the ship's action now.
+    pub fn action(&self, device: InputDevice, action: ShipAction) -> String {
+        let bindings = self.bindings.of_device(device);
+        match bindings.input(action) {
+            Some(BoundInput::Pad(button)) => bindings.layout().label(button).into(),
+            Some(BoundInput::Key(key)) => key_label(key),
+            Some(BoundInput::Mouse(button)) => mouse_label(button),
+            None => "-".into(),
+        }
+    }
+
+    /// What a keycap shows for the ship's action, for the player on `device`.
+    pub fn action_cap(&self, device: InputDevice, action: ShipAction) -> ButtonCap {
+        let bindings = self.bindings.of_device(device);
+        match bindings.input(action) {
+            Some(BoundInput::Pad(button)) => bindings.layout().cap(button),
+            Some(BoundInput::Key(_) | BoundInput::Mouse(_)) | None => {
+                ButtonCap::Letters(self.action(device, action))
             }
         }
     }
 
-    /// What the connected gamepads print on `button`, for prompts to whoever presses first:
-    /// `(A) / (CROSS)`.
-    pub fn connected(&self, button: PadButton) -> String {
+    /// What the connected gamepads print on the button of the ship's action, for prompts to
+    /// whoever presses first: `(A) / (CROSS)`.
+    pub fn connected_action(&self, action: ShipAction) -> String {
         let labels: BTreeSet<&str> = self
+            .bindings
             .layouts
             .connected()
             .into_iter()
-            .map(|layout| layout.label(layout.position(button)))
+            .filter_map(
+                |layout| match self.bindings.of_layout(layout).input(action)? {
+                    BoundInput::Pad(button) => Some(layout.label(button)),
+                    BoundInput::Key(_) | BoundInput::Mouse(_) => None,
+                },
+            )
             .collect();
         labels
             .into_iter()
@@ -304,6 +321,7 @@ mod tests {
     use bevy::ecs::system::RunSystemOnce;
 
     use super::*;
+    use crate::bindings::{BindingSet, SavedControls};
 
     const XBOX_VENDOR_ID: u16 = 0x045e;
 
@@ -357,11 +375,11 @@ mod tests {
         );
         assert_eq!(
             ButtonLayout::PlayStation.cap(GamepadButton::RightTrigger),
-            ButtonCap::Letters("R1")
+            ButtonCap::Letters("R1".into())
         );
         assert_eq!(
             ButtonLayout::Xbox.cap(GamepadButton::South),
-            ButtonCap::Letters("A")
+            ButtonCap::Letters("A".into())
         );
     }
 
@@ -398,6 +416,7 @@ mod tests {
     #[test]
     fn a_choice_overrides_the_detection_of_its_own_gamepad() {
         let mut world = World::new();
+        world.init_resource::<SavedControls>();
         let mut pad = |choice: LayoutChoice| {
             let name = Name::new("8BitDo Pro 2 (XInput mode)");
             world.spawn((name, Gamepad::default(), choice)).id()
@@ -409,11 +428,41 @@ mod tests {
                 let label = |pad| labels.label(InputDevice::Gamepad(pad), "", PadButton::Confirm);
                 (
                     [detected, chosen].map(label),
-                    labels.connected(PadButton::Cancel),
+                    labels.connected_action(ShipAction::HoldHeading),
                 )
             })
             .unwrap();
         assert_eq!(labels, ["A", "CROSS"]);
         assert_eq!(connected, "(B) / (CIRCLE)");
+    }
+
+    #[test]
+    fn prompts_name_the_changed_input() {
+        let mut world = World::new();
+        world.init_resource::<SavedControls>();
+        let pad = (Name::new("DualSense"), Gamepad::default());
+        let choice = LayoutChoice::Chosen(ButtonLayout::PlayStation);
+        let pad = InputDevice::Gamepad(world.spawn((pad, choice)).id());
+        let mut controls = world.resource_mut::<SavedControls>();
+        for (set, input) in [
+            (BindingSet::KeyboardMouse, BoundInput::Key(KeyCode::KeyG)),
+            (
+                BindingSet::Gamepad(ButtonLayout::PlayStation),
+                BoundInput::Pad(GamepadButton::North),
+            ),
+        ] {
+            controls.assign(set, ShipAction::Attach, input).unwrap();
+        }
+        world
+            .run_system_once(move |labels: ButtonLabels| {
+                let attach = ShipAction::Attach;
+                assert_eq!(labels.action(InputDevice::KeyboardMouse, attach), "G");
+                assert_eq!(labels.action(pad, attach), "TRIANGLE");
+                let cap = labels.action_cap(pad, attach);
+                assert_eq!(cap, ButtonCap::Shape(FaceShape::Triangle));
+                assert_eq!(labels.connected_action(attach), "(TRIANGLE)");
+                assert_eq!(labels.action(pad, ShipAction::SwapWeapon), "CROSS");
+            })
+            .unwrap();
     }
 }

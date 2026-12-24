@@ -55,7 +55,10 @@
 //! `beam,attach@1.5-1.6` presses the attach button once the beam holds). Buttons: `fire`, `beam`, `reel_in`,
 //! `reel_out`, `brake`, `attach`, `beacon`, `item` (held long enough, it opens the item
 //! menu), `swap_weapon`, `take`, `inventory` (a press opens the inventory overlay, e.g.
-//! `inventory@1-1.1`), `inventory_confirm`, `inventory_throw`. `KYPER_AIM=<x>,<y>` aims
+//! `inventory@1-1.1`), `inventory_confirm`, `inventory_throw`. They name actions, so they do the
+//! same whatever input these have. `KYPER_REMAP=Brake:Key(KeyB),Beacon:Pad(North)` gives actions
+//! other inputs, on every type of controller, as the file of the controls has them (the names
+//! are in `bindings.rs`); such a run saves no controls. `KYPER_AIM=<x>,<y>` aims
 //! the turret that way meanwhile (a world direction, `0,1` up), so the beam can catch
 //! something beside the ship (e.g. `KYPER_DROP`'s canister, at `-1,0.2`).
 //! `KYPER_ITEMS=probe,probe,rocket` fills a quickstart's local holds with those items
@@ -181,6 +184,7 @@ use kyper_sim::is_authoritative;
 use lightyear::prelude::{LocalId, MessageSender};
 
 use crate::base_station::{ServerProfile, Tab};
+use crate::bindings::{self, BindingSet, BoundInput, SavedControls};
 use crate::button_labels::{ButtonLayout, ButtonLayouts, LayoutChoice, PadButton};
 use crate::camera::{CompositeCamera, FollowCamera, PlayerView};
 use crate::device_takeover::DeviceTakeover;
@@ -254,6 +258,10 @@ pub fn plugin(app: &mut App) {
         trace_triggers.run_if(|| std::env::var_os("KYPER_TRIGGER_TRACE").is_some()),
     )
     .add_systems(PostStartup, render_offscreen_for_screenshot)
+    .add_systems(
+        Startup,
+        remap_from_env.run_if(|| std::env::var_os("KYPER_REMAP").is_some()),
+    )
     .add_systems(
         Startup,
         connect_made_up_gamepad
@@ -1530,6 +1538,37 @@ fn aim_from_env() -> Option<Vec2> {
         warn!("KYPER_AIM: {value:?} is no direction, give x,y");
     }
     direction
+}
+
+/// `KYPER_REMAP`, see the module docs.
+fn remap_from_env(mut controls: ResMut<SavedControls>) {
+    let Ok(changes) = std::env::var("KYPER_REMAP") else {
+        return;
+    };
+    controls.keep_nothing();
+    for change in changes.split(',') {
+        let parsed = change
+            .split_once(':')
+            .and_then(|(action, input)| Some((bindings::parse(action)?, bindings::parse(input)?)));
+        let Some((action, input)) = parsed else {
+            warn!("KYPER_REMAP: {change:?} isn't <action>:<input>");
+            continue;
+        };
+        let sets: &[BindingSet] = match input {
+            BoundInput::Key(_) | BoundInput::Mouse(_) => &[BindingSet::KeyboardMouse],
+            BoundInput::Pad(_) => &[
+                BindingSet::Gamepad(ButtonLayout::Xbox),
+                BindingSet::Gamepad(ButtonLayout::Nintendo),
+                BindingSet::Gamepad(ButtonLayout::PlayStation),
+            ],
+        };
+        for &set in sets {
+            match controls.assign(set, action, input) {
+                Ok(swapped) => info!("KYPER_REMAP: {change} on {set:?}, along with {swapped:?}"),
+                Err(error) => warn!("KYPER_REMAP: {change} on {set:?}: {error:?}"),
+            }
+        }
+    }
 }
 
 /// Hands the local ships to `KYPER_HOLD`, or to no input in screenshot runs (see the module

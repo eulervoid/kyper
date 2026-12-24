@@ -23,7 +23,7 @@ use kyper_sim::part_damage::{ConditionPercent, DamagedPart, FittedConditions};
 use kyper_sim::ship_color::ShipColor;
 use kyper_sim::ship_stats::ModuleConfig;
 use kyper_sim::weapon::WeaponKind;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// What a thing costs at the base station; a damaged part, which nobody sells, what a new one
 /// does without the repair.
@@ -493,12 +493,12 @@ fn take_up_to<K: Ord>(counts: &mut BTreeMap<K, u32>, kind: K, count: u32) -> u32
 }
 
 #[derive(Debug, thiserror::Error)]
-pub enum ProfileError {
-    #[error("profile file: {0}")]
+pub enum SaveFileError {
+    #[error("saved file: {0}")]
     Io(#[from] std::io::Error),
-    #[error("profile file: {0}")]
+    #[error("saved file: {0}")]
     Parse(#[from] ron::error::SpannedError),
-    #[error("profile file: {0}")]
+    #[error("saved file: {0}")]
     Write(#[from] ron::Error),
 }
 
@@ -568,31 +568,46 @@ impl Profile {
     }
 
     /// Loads the profile at `path`; a new one if there is no file yet.
-    pub fn load(path: &Path) -> Result<Self, ProfileError> {
-        match std::fs::read_to_string(path) {
-            Ok(text) => Ok(ron::from_str(&text)?),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(error) => Err(error.into()),
-        }
+    pub fn load(path: &Path) -> Result<Self, SaveFileError> {
+        load_or_default(path)
     }
 
     /// Writes the profile to `path`, replacing the old file only once the new one is
     /// complete.
-    pub fn save(&self, path: &Path) -> Result<(), ProfileError> {
-        let text = ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())?;
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let partial = path.with_extension("ron.partial");
-        std::fs::write(&partial, text)?;
-        std::fs::rename(&partial, path)?;
-        Ok(())
+    pub fn save(&self, path: &Path) -> Result<(), SaveFileError> {
+        save(self, path)
     }
+}
+
+/// Loads what [`save`] wrote to `path`; the default if there is no file yet.
+pub fn load_or_default<T: Default + DeserializeOwned>(path: &Path) -> Result<T, SaveFileError> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(ron::from_str(&text)?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Writes `value` to `path` as RON, replacing the old file only once the new one is complete.
+pub fn save<T: Serialize>(value: &T, path: &Path) -> Result<(), SaveFileError> {
+    let text = ron::ser::to_string_pretty(value, ron::ser::PrettyConfig::default())?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let partial = path.with_extension("ron.partial");
+    std::fs::write(&partial, text)?;
+    std::fs::rename(&partial, path)?;
+    Ok(())
 }
 
 /// The file of the profile of local player `index` (0 for the first), in [`data_dir`].
 pub fn profile_path(index: usize) -> Option<PathBuf> {
     Some(data_dir()?.join(format!("profile-{}.ron", index + 1)))
+}
+
+/// The file of the controls the players of this machine changed, in [`data_dir`].
+pub fn controls_path() -> Option<PathBuf> {
+    Some(data_dir()?.join("controls.ron"))
 }
 
 /// The file of an identity, an iroh key the game joins servers with, in [`data_dir`]: `copy`

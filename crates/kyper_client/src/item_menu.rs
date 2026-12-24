@@ -16,10 +16,10 @@ use bevy::prelude::*;
 use kyper_sim::prelude::*;
 
 use crate::GameState;
+use crate::bindings::ShipAction;
 use crate::button_labels::ButtonLabels;
 use crate::camera::{PlayerView, ViewUi};
 use crate::hud::{item_color, item_name};
-use crate::input::ATTACH_BUTTON;
 use crate::input::{ControlledShip, PlayerController};
 use crate::roster::InputDevice;
 use crate::ui::{self, UiFont, colors};
@@ -324,11 +324,12 @@ fn update_menus(
                 }
             }
             if let Ok(hint_children) = hints.get(child) {
-                let use_label = match device {
-                    InputDevice::KeyboardMouse => "CLICK".to_string(),
-                    InputDevice::Gamepad(_) => labels.label(device, "", ATTACH_BUTTON).to_string(),
+                let use_action = match device {
+                    InputDevice::KeyboardMouse => ShipAction::Fire,
+                    InputDevice::Gamepad(_) => ShipAction::Attach,
                 };
-                let release = labels.label(device, "R", GamepadButton::RightTrigger);
+                let use_label = labels.action(device, use_action);
+                let release = labels.action(device, ShipAction::ItemButton);
                 let content = format!("[{use_label}] USE   RELEASE {release}: READY");
                 for &text_entity in hint_children {
                     if let Ok((mut text, _)) = texts.get_mut(text_entity)

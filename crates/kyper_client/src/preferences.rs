@@ -3,12 +3,10 @@
 
 use bevy::prelude::*;
 
-use crate::button_labels::{ButtonLabels, ButtonLayout, ButtonLayouts, LayoutChoice, PadButton};
+use crate::bindings::{ControllerTypes, ShipAction, ShipBindings};
+use crate::button_labels::{ButtonLabels, ButtonLayouts, LayoutChoice, PadButton};
 use crate::graphics::{GraphicsMode, RenderScale};
-use crate::input::{
-    Control, ControlGroup, HOLD_HEADING_BUTTON, HOLD_HEADING_KEY_LABEL, ShipControls,
-    SteeringByDevice, SteeringScheme,
-};
+use crate::input::{Control, ControlGroup, ShipControls, SteeringByDevice, SteeringScheme};
 use crate::match_menu::{MENU_BUTTON, MENU_KEY_LABEL};
 use crate::roster::InputDevice;
 use crate::ui::{self, GAP, Step, TEXT_SIZE, UiFont, colors};
@@ -114,18 +112,19 @@ impl Preference {
     ) -> String {
         match self {
             Preference::KeyboardSteering => {
-                scheme_explanation(steering.keyboard_mouse, HOLD_HEADING_KEY_LABEL)
+                let key = labels.action(InputDevice::KeyboardMouse, ShipAction::HoldHeading);
+                scheme_explanation(steering.keyboard_mouse, &key)
             }
             Preference::GamepadSteering => {
-                scheme_explanation(steering.gamepad, &labels.connected(HOLD_HEADING_BUTTON))
+                scheme_explanation(steering.gamepad, &labels.connected_action(ShipAction::HoldHeading))
             }
             Preference::ControllerType(InputDevice::KeyboardMouse) => {
                 "PICK UP A CONTROLLER TO SET ITS TYPE.".into()
             }
             Preference::ControllerType(InputDevice::Gamepad(gamepad)) => {
-                let layout = labels.layouts.of_gamepad(gamepad);
+                let layout = labels.bindings.layouts.of_gamepad(gamepad);
                 let label = |button| layout.label(layout.position(button));
-                let detected = match labels.layouts.choice(gamepad) {
+                let detected = match labels.bindings.layouts.choice(gamepad) {
                     LayoutChoice::Detected => "AUTO, DETECTED AS ",
                     LayoutChoice::Chosen(_) => "",
                 };
@@ -214,7 +213,7 @@ pub fn spawn_preference_rows(
 
 fn step_preference(
     step: On<Step>,
-    mut commands: Commands,
+    mut controller_types: ControllerTypes,
     rows: Query<&Preference>,
     layouts: ButtonLayouts,
     mut steering: ResMut<SteeringByDevice>,
@@ -231,7 +230,7 @@ fn step_preference(
         Ok(Preference::ControllerType(InputDevice::KeyboardMouse)) => {}
         Ok(&Preference::ControllerType(InputDevice::Gamepad(gamepad))) => {
             let choice = layouts.choice(gamepad).stepped(step.by);
-            commands.entity(gamepad).insert(choice);
+            controller_types.choose(gamepad, choice);
         }
         Ok(Preference::Graphics) => *graphics = graphics.toggled(),
         Ok(Preference::RenderScale) => *render_scale = render_scale.stepped(step.by),
@@ -258,7 +257,7 @@ fn show_preferences(
 /// The controls of the ship of the player on this device, listed once their actions are
 /// there: in a match the ship's, elsewhere `input::spawn_listed_controls`. Listed anew when
 /// the steering changes, as not every scheme uses every control, and when the actions are bound
-/// for another layout of the gamepad.
+/// anew, after a change or for another layout of the gamepad.
 #[derive(Component)]
 pub struct ControlList(pub InputDevice);
 
@@ -303,13 +302,13 @@ fn fill_control_lists(
     controls: ShipControls,
     labels: ButtonLabels,
     steering: Res<SteeringByDevice>,
-    controllers: Query<(&InputDevice, Ref<ButtonLayout>)>,
+    controllers: Query<(&InputDevice, Ref<ShipBindings>)>,
     lists: Query<(Entity, &ControlList, Has<Children>)>,
 ) {
     for (list, &ControlList(device), listed) in &lists {
         let rebound = controllers
             .iter()
-            .any(|(controller, layout)| *controller == device && layout.is_changed());
+            .any(|(controller, bindings)| *controller == device && bindings.is_changed());
         if listed && !steering.is_changed() && !rebound {
             continue;
         }
@@ -378,11 +377,13 @@ mod tests {
     use bevy::ecs::system::RunSystemOnce;
 
     use super::*;
+    use crate::bindings::SavedControls;
 
     /// Stepping one device's row changes its scheme and leaves the other's alone.
     #[test]
     fn steering_rows_step_their_own_device() {
         let mut world = World::new();
+        world.init_resource::<SavedControls>();
         world.init_resource::<SteeringByDevice>();
         world.init_resource::<GraphicsMode>();
         world.init_resource::<RenderScale>();
@@ -403,6 +404,7 @@ mod tests {
     #[test]
     fn explanations_say_what_holding_the_heading_does() {
         let mut world = World::new();
+        world.init_resource::<SavedControls>();
         let explain = |world: &mut World, preference: Preference, scheme| {
             let steering = SteeringByDevice {
                 keyboard_mouse: scheme,
@@ -428,6 +430,7 @@ mod tests {
     #[test]
     fn the_controller_row_sets_the_type_of_its_own_controller() {
         let mut world = World::new();
+        world.init_resource::<SavedControls>();
         world.init_resource::<SteeringByDevice>();
         world.init_resource::<GraphicsMode>();
         world.init_resource::<RenderScale>();

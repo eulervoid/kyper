@@ -11,10 +11,11 @@ use kyper_sim::canister::canister_action;
 use kyper_sim::prelude::*;
 
 use crate::GameState;
+use crate::bindings::ShipAction;
 use crate::button_labels::ButtonLabels;
 use crate::camera::{PlayerView, ViewUi};
 use crate::hud::HudPrompts;
-use crate::input::{ControlledShip, INVENTORY_BUTTON, INVENTORY_KEY};
+use crate::input::ControlledShip;
 use crate::lighting::SceneMaterial;
 use crate::models::{CanisterSignal, Model, ModelLamp, Models};
 use crate::render::CRYSTAL_COLOR;
@@ -169,10 +170,8 @@ fn update_prompt(
                     let device = controllers
                         .iter()
                         .find(|(_, controlled)| controlled.0 == entity)
-                        .map(|(device, _)| *device);
-                    let inventory = device.map_or(INVENTORY_KEY, |device| {
-                        labels.label(device, INVENTORY_KEY, INVENTORY_BUTTON)
-                    });
+                        .map_or(InputDevice::KeyboardMouse, |(device, _)| *device);
+                    let inventory = labels.action(device, ShipAction::ToggleInventory);
                     let carry = if mounts.has_free_mount() {
                         "REEL IN TO MOUNT"
                     } else {

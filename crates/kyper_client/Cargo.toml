@@ -19,7 +19,7 @@ kyper_profile.workspace = true
 lightyear.workspace = true
 # Without Bevy's `audio`: bevy_seedling plays the sound. `system_clipboard`: invite codes
 # copy and paste to and from other apps.
-bevy = { workspace = true, features = ["2d", "3d", "ui", "system_clipboard", "experimental_pbr_pcss"] }
+bevy = { workspace = true, features = ["2d", "3d", "ui", "system_clipboard", "experimental_pbr_pcss", "serialize"] }
 bevy_seedling = "0.9"
 # Only for its derive macros, which look for `firewheel` by name: custom audio nodes.
 firewheel = { version = "0.15", default-features = false, features = ["std"] }
@@ -33,6 +33,9 @@ rand.workspace = true
 rand_chacha.workspace = true
 # Draws the icons (`icons.rs`).
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+# The controls file (`bindings.rs`).
+serde.workspace = true
+ron = "0.12"
 bevy_hanabi = { version = "0.20", default-features = false, features = ["3d"] }
 
 # A DualSense over Bluetooth on macOS only sends a report gilrs can't read (`dualsense.rs`).

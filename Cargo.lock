@@ -5755,6 +5755,8 @@ dependencies = [
  "noise",
  "rand 0.10.4",
  "rand_chacha 0.10.0",
+ "ron",
+ "serde",
  "tiny-skia",
  "uuid",
 ]

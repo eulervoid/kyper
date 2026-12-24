@@ -21,12 +21,14 @@ use bevy::{
 use bevy_enhanced_input::prelude::EnhancedInputSystems;
 
 use crate::GameState;
+use crate::bindings::SavedControls;
 use crate::button_labels::{ButtonLayouts, PadButton};
 use crate::debug;
 use crate::roster::{InputDevice, LocalPlayers, Roster};
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<Roster>()
+        .init_resource::<SavedControls>()
         .configure_sets(
             PreUpdate,
             DeviceTakeover
@@ -51,31 +53,22 @@ pub fn plugin(app: &mut App) {
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct DeviceTakeover;
 
-/// The keys that take over: those the game has a use for, so no volume key or shortcut does.
-pub(crate) const TAKEOVER_KEYS: [KeyCode; 23] = [
+/// The keys of the menus. They and the ship's keys take over: those the game has a use for, so
+/// no volume key or shortcut does.
+const MENU_KEYS: [KeyCode; 13] = [
     KeyCode::KeyW,
     KeyCode::KeyA,
     KeyCode::KeyS,
     KeyCode::KeyD,
     KeyCode::KeyQ,
     KeyCode::KeyE,
-    KeyCode::KeyZ,
     KeyCode::KeyX,
-    KeyCode::KeyC,
-    KeyCode::KeyR,
-    KeyCode::KeyF,
-    KeyCode::KeyL,
-    KeyCode::KeyI,
     KeyCode::KeyP,
     KeyCode::ArrowUp,
     KeyCode::ArrowDown,
     KeyCode::ArrowLeft,
     KeyCode::ArrowRight,
-    KeyCode::ShiftLeft,
-    KeyCode::Space,
     KeyCode::Enter,
-    KeyCode::Backspace,
-    KeyCode::Tab,
 ];
 
 /// Stops adding a second player, on any device.
@@ -88,19 +81,26 @@ pub(crate) const CANCEL_BUTTON: PadButton = PadButton::Cancel;
 const STICK_PUSHED: f32 = 0.6;
 const STICK_RELEASED: f32 = 0.3;
 
+pub(crate) fn takes_over(controls: &SavedControls, key: KeyCode) -> bool {
+    MENU_KEYS.contains(&key) || controls.uses_key(key)
+}
+
 /// The devices that a player uses in this frame.
 #[derive(SystemParam)]
 struct UsedDevices<'w, 's> {
     keys: Res<'w, ButtonInput<KeyCode>>,
     gamepads: Query<'w, 's, (Entity, &'static Gamepad)>,
     layouts: ButtonLayouts<'w, 's>,
+    controls: Res<'w, SavedControls>,
     /// The gamepads with a pushed stick.
     pushed: Local<'s, EntityHashSet>,
 }
 
 impl UsedDevices<'_, '_> {
     fn key_pressed(&self) -> bool {
-        self.keys.any_just_pressed(TAKEOVER_KEYS) || self.keys.just_pressed(CANCEL_KEY)
+        self.keys
+            .get_just_pressed()
+            .any(|&key| key == CANCEL_KEY || takes_over(&self.controls, key))
     }
 
     /// Devices with a button that went down. A trigger is one, once it is pulled most of the
@@ -319,6 +319,30 @@ mod tests {
             });
             app.update();
         }
+    }
+
+    /// A key the player gave to the ship is one the game uses.
+    #[test]
+    fn a_remapped_key_takes_over() {
+        use crate::bindings::{BindingSet, BoundInput, ShipAction};
+        let mut app = app();
+        let gamepad = connect_gamepad(&mut app);
+        press_button(&mut app, gamepad, GamepadButton::South);
+        let pad = LocalPlayers::One(InputDevice::Gamepad(gamepad));
+        press_key(&mut app, KeyCode::KeyB);
+        assert_eq!(players(&app), pad);
+        app.world_mut()
+            .resource_mut::<SavedControls>()
+            .assign(
+                BindingSet::KeyboardMouse,
+                ShipAction::Brake,
+                BoundInput::Key(KeyCode::KeyB),
+            )
+            .unwrap();
+        press_key(&mut app, KeyCode::Space);
+        assert_eq!(players(&app), pad, "the brake has left it");
+        press_key(&mut app, KeyCode::KeyB);
+        assert_eq!(players(&app), LocalPlayers::One(KEYBOARD));
     }
 
     fn players(app: &App) -> LocalPlayers {

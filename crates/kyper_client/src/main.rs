@@ -4,6 +4,7 @@ use kyper_sim::prelude::*;
 mod asteroid_mesh;
 mod audio;
 mod base_station;
+mod bindings;
 mod blast_dust;
 mod breakup;
 mod button_labels;
@@ -65,7 +66,7 @@ mod units;
 mod warm_up;
 mod warp;
 
-use button_labels::{ButtonLayout, ButtonLayouts};
+use bindings::{DeviceBindings, ShipBindings};
 use roster::{InputDevice, Roster, RosterSlot};
 
 fn main() -> AppExit {
@@ -116,7 +117,7 @@ fn main() -> AppExit {
         .init_resource::<LocalPilots>()
         .add_plugins((
             gamepad_mappings::plugin,
-            (device_takeover::plugin, input::plugin),
+            (bindings::plugin, device_takeover::plugin, input::plugin),
             (
                 camera::plugin,
                 graphics::plugin,
@@ -213,7 +214,7 @@ pub(crate) fn start_match(
     mut commands: Commands,
     config: Res<ShipConfig>,
     roster: Res<Roster>,
-    layouts: ButtonLayouts,
+    bindings: DeviceBindings,
     session: Res<net::Session>,
     mut local_ships: ResMut<LocalShips>,
     mut local_pilots: ResMut<LocalPilots>,
@@ -230,7 +231,7 @@ pub(crate) fn start_match(
             add_local_player(
                 &mut commands,
                 0,
-                (device, layouts.of_device(device)),
+                (device, bindings.of_device(device)),
                 ship,
                 Vec2::ZERO,
                 *session_camera,
@@ -254,7 +255,7 @@ pub(crate) fn start_match(
                 add_local_player(
                     &mut commands,
                     local_ships.0.len(),
-                    (device, layouts.of_device(device)),
+                    (device, bindings.of_device(device)),
                     ship,
                     spawn,
                     *session_camera,
@@ -273,7 +274,7 @@ pub(crate) fn start_match(
 fn add_local_player(
     commands: &mut Commands,
     index: usize,
-    (device, layout): (InputDevice, ButtonLayout),
+    (device, bindings): (InputDevice, ShipBindings),
     ship: Entity,
     spawn: Vec2,
     session_camera: Entity,
@@ -289,7 +290,7 @@ fn add_local_player(
     };
     let view = camera::PlayerView { index, ship };
     commands.entity(camera).insert((view, view.render_layers()));
-    let controller = input::spawn_local_controller(commands, device, layout, ship, camera);
+    let controller = input::spawn_local_controller(commands, device, bindings, ship, camera);
     commands
         .entity(controller)
         .insert(DespawnOnExit(GameState::Match));

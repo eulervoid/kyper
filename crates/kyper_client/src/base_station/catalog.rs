@@ -187,9 +187,9 @@ pub(super) fn description(
 /// The buttons that use things, named for a player's device.
 pub(super) struct UseButtons {
     /// Uses the ready item (tap) or opens the item menu (hold).
-    pub item: &'static str,
-    pub fire: &'static str,
-    pub swap_weapon: &'static str,
+    pub item: String,
+    pub fire: String,
+    pub swap_weapon: String,
 }
 
 /// What `module` does for a ship, in numbers; nothing for one that only holds others.
@@ -239,7 +239,7 @@ pub(super) fn usage(
     impact: &ImpactConfig,
     rigs: &RigConfig,
 ) -> String {
-    let item = buttons.item;
+    let item = &buttons.item;
     let item_use = |how: &str| {
         format!("{how}. TAP {item} TO USE THE READY ITEM, HOLD IT TO PICK ONE FROM THE ITEM MENU.")
     };

@@ -779,7 +779,6 @@ mod tests {
                 items: vec![ItemKind::RepairKit, ItemKind::Rocket, ItemKind::Rocket],
                 ..crystals(10)
             },
-            ..default()
         };
         let mut extracted = loadout.gear();
         extracted.take(Thing::Item(ItemKind::Rocket), 2);

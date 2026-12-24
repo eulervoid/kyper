@@ -2039,7 +2039,7 @@ mod tests {
 
     use avian2d::prelude::{Collider, PhysicsPlugins, Position, RigidBody};
     use bevy::time::TimeUpdateStrategy;
-    use kyper_sim::salvage::{Loot, SalvageSpot};
+    use kyper_sim::salvage::{HatchPart, Loot, SalvageSpot, Stowage};
 
     use super::*;
     use crate::bindings::BindingSet;
@@ -2610,7 +2610,7 @@ mod tests {
                         },
                     }],
                 },
-                HatchContents(vec![contents]),
+                HatchContents(vec![contents.map(Stowage::from)]),
             ))
             .id()
     }
@@ -2655,7 +2655,11 @@ mod tests {
         };
         assert_eq!(
             open.focus,
-            Some(RowKey::Nearby(NearbyRow::Hatch { derelict, spot: 0 }))
+            Some(RowKey::Nearby(NearbyRow::Hatch {
+                derelict,
+                spot: 0,
+                part: HatchPart::Loot,
+            }))
         );
         set_beam(app, false);
         app.update();

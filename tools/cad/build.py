@@ -62,6 +62,9 @@ MODELS = {
     "item_relic": items.relic,
     "item_data_core": items.data_core,
     "item_warp_beacon": items.warp_beacon,
+    "item_scrap": items.scrap,
+    "item_electronics": items.electronics,
+    "item_drone_core": items.drone_core,
     "item_smoke": items.smoke,
     "item_rocket": items.rocket,
     # The ship's modules.

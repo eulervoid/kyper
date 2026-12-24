@@ -891,6 +891,7 @@ pub fn thing_name(thing: Thing) -> Cow<'static, str> {
             format!("{} {}%", module_name(module), condition.percent()).into()
         }
         Thing::Valuable(kind) => valuable_name(kind).into(),
+        Thing::Material(kind) => material_name(kind).into(),
         Thing::Crystal(kind) => crystal_name(kind).into(),
     }
 }
@@ -903,6 +904,15 @@ pub fn valuable_name(kind: Valuable) -> &'static str {
         Valuable::DataCore(Rarity::Rare) => "RARE DATA CORE",
         Valuable::DataCore(Rarity::Exotic) => "EXOTIC DATA CORE",
         Valuable::DataCore(Rarity::Legendary) => "LEGENDARY DATA CORE",
+    }
+}
+
+/// What a material is called in menus.
+pub fn material_name(kind: MaterialKind) -> &'static str {
+    match kind {
+        MaterialKind::Scrap => "SCRAP",
+        MaterialKind::Electronics => "ELECTRONICS",
+        MaterialKind::DroneCore => "DRONE CORE",
     }
 }
 

@@ -8,6 +8,7 @@ use crate::crystal::CrystalKind;
 use crate::fitting::{Bow, Core, Engine, Jets, Module};
 use crate::hold::Thing;
 use crate::item::ItemKind;
+use crate::material::MaterialKind;
 use crate::part_damage::DamagedPart;
 use crate::valuable::Valuable;
 use crate::weapon::WeaponKind;
@@ -35,6 +36,7 @@ impl Thing {
             }
             Thing::Valuable(Valuable::Relic) => Rarity::Exotic,
             Thing::Valuable(Valuable::DataCore(rarity)) => rarity,
+            Thing::Material(kind) => material_rarity(kind),
             Thing::Crystal(kind) => crystal_rarity(kind),
         }
     }
@@ -80,6 +82,14 @@ fn module_rarity(module: Module) -> Rarity {
         | Module::Engine(Engine::Vectored)
         | Module::Jets(Jets::Vectored) => Rarity::Exotic,
         Module::Core(Core::Fusion) => Rarity::Legendary,
+    }
+}
+
+fn material_rarity(kind: MaterialKind) -> Rarity {
+    match kind {
+        // What every other hatch holds is no discovery.
+        MaterialKind::Scrap | MaterialKind::Electronics => Rarity::Common,
+        MaterialKind::DroneCore => Rarity::Rare,
     }
 }
 

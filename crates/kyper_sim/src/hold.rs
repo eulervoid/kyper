@@ -1,6 +1,6 @@
 //! What a ship carries (`docs/PLAN.md` §6.3): crystals, items, spare weapons, found
-//! modules and valuables in one [`Hold`], whose capacity is a weight that comes from the ship's modules. Everything in
-//! it weighs something ([`HoldConfig`]), and its load adds to the ship's mass, so a full
+//! modules, valuables and materials in one [`Hold`], whose capacity is a weight that comes from
+//! the ship's modules. Everything in it weighs something ([`HoldConfig`]), and its load adds to the ship's mass, so a full
 //! hold is slow to get going and to turn.
 //!
 //! The fitted weapon is part of the ship, not the hold. Swapping it for a carried one
@@ -17,6 +17,7 @@ use crate::crystal::{CrystalKind, Crystals};
 use crate::fitting::{Bow, Core, Engine, Jets, Module};
 use crate::item::ItemKind;
 use crate::loadout::{Gear, take_first};
+use crate::material::{MaterialKind, Materials};
 use crate::part_damage::{ConditionPercent, DamagedPart};
 use crate::valuable::Valuable;
 use crate::weapon::WeaponKind;
@@ -72,6 +73,9 @@ pub struct HoldConfig {
     pub vectored_jets_grams: u32,
     pub relic_grams: u32,
     pub data_core_grams: u32,
+    pub scrap_grams: u32,
+    pub electronics_grams: u32,
+    pub drone_core_grams: u32,
 }
 
 impl Default for HoldConfig {
@@ -109,6 +113,9 @@ impl Default for HoldConfig {
             vectored_jets_grams: 19_200,
             relic_grams: 32_000,
             data_core_grams: 12_800,
+            scrap_grams: 9_600,
+            electronics_grams: 3_200,
+            drone_core_grams: 12_800,
         }
     }
 }
@@ -140,6 +147,9 @@ impl HoldConfig {
             }
             Thing::Valuable(Valuable::Relic) => self.relic_grams,
             Thing::Valuable(Valuable::DataCore(_)) => self.data_core_grams,
+            Thing::Material(MaterialKind::Scrap) => self.scrap_grams,
+            Thing::Material(MaterialKind::Electronics) => self.electronics_grams,
+            Thing::Material(MaterialKind::DroneCore) => self.drone_core_grams,
             Thing::Crystal(_) => self.crystal_grams,
         }
     }
@@ -173,7 +183,7 @@ impl HoldConfig {
 }
 
 /// One thing a hold carries and the stash keeps: an item, a weapon, a module, a valuable or a
-/// unit of crystal.
+/// unit of a material or of crystal.
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Thing {
     Item(ItemKind),
@@ -182,6 +192,7 @@ pub enum Thing {
     Module(Module),
     DamagedPart(DamagedPart),
     Valuable(Valuable),
+    Material(MaterialKind),
     Crystal(CrystalKind),
 }
 
@@ -205,7 +216,11 @@ impl Thing {
         match self {
             Thing::Module(module) => Some((module, ConditionPercent::WHOLE)),
             Thing::DamagedPart(DamagedPart { module, condition }) => Some((module, condition)),
-            Thing::Item(_) | Thing::Weapon(_) | Thing::Valuable(_) | Thing::Crystal(_) => None,
+            Thing::Item(_)
+            | Thing::Weapon(_)
+            | Thing::Valuable(_)
+            | Thing::Material(_)
+            | Thing::Crystal(_) => None,
         }
     }
 }
@@ -250,6 +265,8 @@ pub struct Hold {
     damaged_parts: Vec<DamagedPart>,
     #[serde(default)]
     valuables: Vec<Valuable>,
+    #[serde(default)]
+    materials: Materials,
 }
 
 impl Hold {
@@ -271,6 +288,10 @@ impl Hold {
 
     pub fn crystals(&self) -> Crystals {
         self.crystals
+    }
+
+    pub fn materials(&self) -> Materials {
+        self.materials
     }
 
     pub fn count(&self, kind: ItemKind) -> u32 {
@@ -335,6 +356,7 @@ impl Hold {
             modules: self.modules.clone(),
             damaged_parts: self.damaged_parts.clone(),
             valuables: self.valuables.clone(),
+            materials: self.materials,
             crystals: self.crystals,
         }
     }
@@ -409,6 +431,7 @@ impl Hold {
             Thing::Module(module) => self.modules.extend(repeat_n(module, entries)),
             Thing::DamagedPart(part) => self.damaged_parts.extend(repeat_n(part, entries)),
             Thing::Valuable(kind) => self.valuables.extend(repeat_n(kind, entries)),
+            Thing::Material(kind) => self.materials.add(Materials::of(kind, count)),
             Thing::Crystal(kind) => self.crystals.add(Crystals::of(kind, count)),
         }
     }
@@ -421,13 +444,23 @@ impl Hold {
         }
     }
 
+    /// How many of `thing` fit.
+    pub fn room_for(&self, thing: Thing, config: &HoldConfig) -> u32 {
+        self.free_grams(config) / config.grams(thing).max(1)
+    }
+
+    /// Takes in up to `count` of `thing`, as many as fit; returns how many it did.
+    pub fn add_up_to(&mut self, thing: Thing, count: u32, config: &HoldConfig) -> u32 {
+        let taken = count.min(self.room_for(thing, config));
+        self.put(thing, taken);
+        taken
+    }
+
     /// Takes in as much of `gear` as fits, in order; returns the rest.
     pub fn add_gear(&mut self, gear: &Gear, config: &HoldConfig) -> Gear {
         let mut rest = Gear::default();
         for (thing, count) in gear.entries() {
-            let room = self.free_grams(config) / config.grams(thing).max(1);
-            let taken = count.min(room);
-            self.put(thing, taken);
+            let taken = self.add_up_to(thing, count, config);
             rest.add(thing, count - taken);
         }
         rest
@@ -451,6 +484,7 @@ impl Hold {
             Thing::Module(module) => take_first(&mut self.modules, &module, count),
             Thing::DamagedPart(part) => take_first(&mut self.damaged_parts, &part, count),
             Thing::Valuable(kind) => take_first(&mut self.valuables, &kind, count),
+            Thing::Material(kind) => self.materials.take_of(kind, count),
             Thing::Crystal(kind) => self.crystals.take_of(kind, count).units(),
         }
     }

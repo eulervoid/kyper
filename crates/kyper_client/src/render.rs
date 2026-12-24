@@ -64,6 +64,9 @@ pub const CHARGE_CANNON_COLOR: Color = Color::srgb(0.8, 0.55, 1.0);
 pub const GRENADE_LAUNCHER_COLOR: Color = Color::srgb(0.8, 1.0, 0.3);
 /// Pale steel: a module found as gear, its pickup and its mote on the salvage beam.
 pub const MODULE_COLOR: Color = Color::srgb(0.85, 0.9, 1.0);
+pub const SCRAP_COLOR: Color = Color::srgb(0.85, 0.62, 0.45);
+pub const ELECTRONICS_COLOR: Color = Color::srgb(0.45, 0.9, 0.45);
+pub const DRONE_CORE_COLOR: Color = Color::srgb(1.0, 0.4, 0.3);
 
 pub const BEAM_Z: f32 = 0.4;
 /// Height of the reference grid, just below the ships.
@@ -1006,7 +1009,8 @@ fn create_pickup_assets(
         .map(Thing::Item)
         .chain(WeaponKind::ALL.map(Thing::Weapon))
         .chain(Module::ALL.map(Thing::Module))
-        .chain(Valuable::ALL.map(Thing::Valuable));
+        .chain(Valuable::ALL.map(Thing::Valuable))
+        .chain(MaterialKind::BY_WORTH.map(Thing::Material));
     let accents = things
         .map(|thing| {
             let color = accent_color(thing, LOOSE_MODULE_COLOR);
@@ -1044,6 +1048,15 @@ fn valuable_model(kind: Valuable) -> (Model, f32) {
     match kind {
         Valuable::Relic => (Model::Relic, 0.6),
         Valuable::DataCore(_) => (Model::DataCore, 0.5),
+    }
+}
+
+/// The model that shows a material, and how long (m) its longest side is built.
+fn material_model(kind: MaterialKind) -> (Model, f32) {
+    match kind {
+        MaterialKind::Scrap => (Model::Scrap, 0.55),
+        MaterialKind::Electronics => (Model::Electronics, 0.46),
+        MaterialKind::DroneCore => (Model::DroneCore, 0.51),
     }
 }
 
@@ -1088,6 +1101,7 @@ fn add_pickup_visuals(
     let (model, transform, bracket_scale) = match thing {
         Thing::Item(kind) => shown_whole(item_model(kind)),
         Thing::Valuable(kind) => shown_whole(valuable_model(kind)),
+        Thing::Material(kind) => shown_whole(material_model(kind)),
         Thing::Weapon(kind) => {
             let length = turret_reach(kind) + TURRET_BACK;
             let scale = PICKUP_LENGTH / length;

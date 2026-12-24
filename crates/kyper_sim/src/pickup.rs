@@ -1,6 +1,6 @@
 //! Loose things floating in space. Ships collect crystals into their [`Hold`] by flying
 //! close (or reeling them in with the tractor beam; they also draw them in from a few metres
-//! away), as far as its capacity by weight takes them. Items, weapons and modules they take
+//! away), as far as its capacity by weight takes them. Everything else they take
 //! deliberately ([`crate::inventory`]).
 
 use avian2d::prelude::*;
@@ -13,6 +13,7 @@ use crate::fitting::Module;
 use crate::hold::{Hold, HoldConfig, Thing};
 use crate::item::ItemKind;
 use crate::match_loop::MatchState;
+use crate::material::MaterialKind;
 use crate::part_damage::DamagedPart;
 use crate::ship::{Ship, ShipInactive};
 use crate::valuable::Valuable;
@@ -70,6 +71,8 @@ pub enum Pickup {
     Module(Module),
     DamagedPart(DamagedPart),
     Valuable(Valuable),
+    /// One of it.
+    Material(MaterialKind),
 }
 
 /// Whether a pickup is still there for anyone. The authoritative instance despawns a stowed
@@ -93,6 +96,7 @@ impl From<Thing> for Pickup {
             Thing::Module(module) => Pickup::Module(module),
             Thing::DamagedPart(part) => Pickup::DamagedPart(part),
             Thing::Valuable(kind) => Pickup::Valuable(kind),
+            Thing::Material(kind) => Pickup::Material(kind),
             Thing::Crystal(kind) => Pickup::Crystals { kind, units: 1 },
         }
     }
@@ -109,6 +113,7 @@ impl Pickup {
             Pickup::Module(module) => Some(Thing::Module(module)),
             Pickup::DamagedPart(part) => Some(Thing::DamagedPart(part)),
             Pickup::Valuable(kind) => Some(Thing::Valuable(kind)),
+            Pickup::Material(kind) => Some(Thing::Material(kind)),
         }
     }
 
@@ -121,6 +126,7 @@ impl Pickup {
             Pickup::Module(module) => hold.fits(Thing::Module(module), config),
             Pickup::DamagedPart(part) => hold.fits(Thing::DamagedPart(part), config),
             Pickup::Valuable(kind) => hold.fits(Thing::Valuable(kind), config),
+            Pickup::Material(kind) => hold.fits(Thing::Material(kind), config),
         }
     }
 }
@@ -175,6 +181,7 @@ pub(crate) fn spawn_pickup(
         Pickup::Module(_) => "Module",
         Pickup::DamagedPart(_) => "Damaged part",
         Pickup::Valuable(_) => "Valuable",
+        Pickup::Material(_) => "Material",
     };
     commands.spawn((
         Name::new(name),
@@ -212,7 +219,8 @@ pub(crate) fn pull_crystals(
             | Pickup::Weapon(_)
             | Pickup::Module(_)
             | Pickup::DamagedPart(_)
-            | Pickup::Valuable(_) => {
+            | Pickup::Valuable(_)
+            | Pickup::Material(_) => {
                 continue;
             }
         }

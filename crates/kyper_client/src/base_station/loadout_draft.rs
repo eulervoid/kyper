@@ -251,7 +251,8 @@ fn step_count(thing: Thing) -> u32 {
         | Thing::Weapon(_)
         | Thing::Module(_)
         | Thing::DamagedPart(_)
-        | Thing::Valuable(_) => 1,
+        | Thing::Valuable(_)
+        | Thing::Material(_) => 1,
     }
 }
 
@@ -352,6 +353,7 @@ impl LoadoutDraft {
             | Thing::Weapon(_)
             | Thing::Module(_)
             | Thing::Valuable(_)
+            | Thing::Material(_)
             | Thing::Crystal(_) => None,
         }
     }
@@ -520,7 +522,8 @@ impl LoadoutDraft {
                 | Thing::Item(_)
                 | Thing::Weapon(_)
                 | Thing::Module(_)
-                | Thing::Valuable(_) => thing,
+                | Thing::Valuable(_)
+                | Thing::Material(_) => thing,
             };
             !is_new && whole(thing) == free
         });
@@ -704,7 +707,7 @@ impl LoadoutDraft {
 
     /// The draft with a step more of `thing` in the hold ([`step_count`]), as far as `stash`
     /// can spare it and there is room; `None` if there is none of either. Modules only go on
-    /// the ship, and valuables are of no use in a match.
+    /// the ship, and valuables and materials are of no use in a match.
     pub(super) fn with_carried(
         &self,
         thing: Thing,
@@ -714,7 +717,9 @@ impl LoadoutDraft {
     ) -> Option<Self> {
         match thing {
             Thing::Crystal(_) | Thing::Item(_) | Thing::Weapon(_) => {}
-            Thing::Module(_) | Thing::DamagedPart(_) | Thing::Valuable(_) => return None,
+            Thing::Module(_) | Thing::DamagedPart(_) | Thing::Valuable(_) | Thing::Material(_) => {
+                return None;
+            }
         }
         let free_grams = self
             .hold_capacity_grams(modules)

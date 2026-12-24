@@ -7,6 +7,7 @@ use crate::SimSet;
 use crate::crystal::CrystalKind;
 use crate::hold::Thing;
 use crate::item::ItemKind;
+use crate::salvage::HatchPart;
 use crate::weapon::WeaponKind;
 
 /// Per-tick control state of a ship. Written by the local device, an AI, or (later)
@@ -131,9 +132,13 @@ pub enum InventoryAction {
     /// Take a loose item, weapon or module pickup within reach (or the one the beam holds)
     /// into the hold, if it fits.
     Take(Entity),
-    /// Take what the open hatch `spot` of the derelict the beam holds keeps, as much as
-    /// fits.
-    TakeFromHatch { derelict: Entity, spot: usize },
+    /// Take `part` of what the open hatch `spot` of the derelict the beam holds keeps, as much
+    /// as fits.
+    TakeFromHatch {
+        derelict: Entity,
+        spot: usize,
+        part: HatchPart,
+    },
     /// Throw up to `count` of `thing` out of the back: crystals in as many canisters as they
     /// fill, anything else as a pickup each.
     Drop { thing: Thing, count: u32 },
@@ -472,6 +477,7 @@ mod tests {
             InventoryAction::TakeFromHatch {
                 derelict: entity,
                 spot: 3,
+                part: HatchPart::Loot,
             },
             InventoryAction::Drop {
                 thing: Thing::Weapon(WeaponKind::ChargeCannon),

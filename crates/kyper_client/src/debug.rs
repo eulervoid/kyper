@@ -1214,7 +1214,7 @@ fn fill_hatches(mut loot: Query<&mut DerelictLoot, Added<DerelictLoot>>) {
         }
     };
     for mut loot in &mut loot {
-        loot.0.fill(Loot::Valuable(wanted));
+        loot.0.fill(Loot::Valuable(wanted).into());
     }
 }
 
@@ -1765,8 +1765,8 @@ fn hold_buttons(
     }
 }
 
-/// Items, weapons, modules and valuables come from salvage; F6 drops them right away for testing (and a
-/// canister, `KYPER_DROP` once as the match starts).
+/// Items, weapons, modules, valuables and materials come from salvage; F6 drops them right away
+/// for testing (and a canister, `KYPER_DROP` once as the match starts).
 fn drop_items(
     keys: Res<ButtonInput<KeyCode>>,
     config: Res<PickupConfig>,
@@ -1816,7 +1816,15 @@ fn drop_items(
         let x = (index as f32 - (Valuable::ALL.len() - 1) as f32 / 2.0) * 1.2;
         (Pickup::Valuable(kind), Vec2::new(x, -3.0))
     });
-    for (pickup, offset) in drops.into_iter().chain(modules).chain(valuables) {
+    let materials = MaterialKind::BY_WORTH.into_iter().enumerate();
+    let materials = materials.map(|(index, kind)| {
+        (
+            Pickup::Material(kind),
+            Vec2::new(index as f32 * 1.2 - 1.2, -4.5),
+        )
+    });
+    let found = valuables.chain(materials);
+    for (pickup, offset) in drops.into_iter().chain(modules).chain(found) {
         let position = ship.0 + offset;
         commands.spawn((
             Name::new("Pickup"),

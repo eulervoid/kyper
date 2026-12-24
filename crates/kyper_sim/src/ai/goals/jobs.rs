@@ -414,7 +414,8 @@ fn collections(situation: &Situation, world: &GoalWorld) -> impl Iterator<Item =
                 | Pickup::Weapon(_)
                 | Pickup::Module(_)
                 | Pickup::DamagedPart(_)
-                | Pickup::Valuable(_) => situation.sense.gain_of(pickup.thing()?),
+                | Pickup::Valuable(_)
+                | Pickup::Material(_) => situation.sense.gain_of(pickup.thing()?),
             };
             (credits > 0.0).then(|| Job {
                 goal: AiGoal::Collect { pickup: entity },
@@ -464,12 +465,12 @@ fn hatches(
         .count() as f32;
     let expected = situation
         .sense
-        .expected_gain(salvage_config.loot_table(&derelict.kind));
+        .expected_gain(salvage_config, &derelict.kind);
     let wanted: f32 = contents
         .0
         .iter()
         .flatten()
-        .map(|&loot| situation.sense.gain_from(loot))
+        .map(|&stowage| situation.sense.gain_from_hatch(stowage))
         .sum();
     let hatch_ticks = salvage_config.salvage_ticks(&derelict.kind) as f32;
     // What is already done of the hatch it is opening.

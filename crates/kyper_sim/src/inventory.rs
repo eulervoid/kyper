@@ -29,7 +29,7 @@ use crate::hold::{Hold, HoldConfig, Thing};
 use crate::input::{InventoryAction, PreviousShipInput, ShipInput};
 use crate::loadout::Loadout;
 use crate::pickup::{Pickup, PickupConfig, PickupState, spawn_pickup};
-use crate::salvage::{Derelict, HatchContents, Loot, SpotState};
+use crate::salvage::{Derelict, HatchContents, HatchPart, Loot, SpotState};
 use crate::ship::{Ship, ShipInactive};
 use crate::ship_stats::ShipStats;
 use crate::weapon::Weapons;
@@ -242,7 +242,7 @@ fn despawn_stowed_pickups(
 }
 
 /// A press of [`InventoryAction::TakeFromHatch`] takes what the open hatch keeps, while the
-/// beam holds its derelict: a thing if it fits, crystals as many as fit. Only the
+/// beam holds its derelict: a thing if it fits, crystals and materials as many as fit. Only the
 /// authoritative instance empties the hatch; clients predict the hold.
 pub(crate) fn take_from_hatches(
     role: Res<SimRole>,
@@ -254,8 +254,11 @@ pub(crate) fn take_from_hatches(
     mut derelicts: Query<(&Derelict, &mut HatchContents)>,
 ) {
     for (input, previous, beam, mut hold) in &mut ships {
-        let Some(InventoryAction::TakeFromHatch { derelict, spot }) =
-            input.pressed_inventory(previous)
+        let Some(InventoryAction::TakeFromHatch {
+            derelict,
+            spot,
+            part,
+        }) = input.pressed_inventory(previous)
         else {
             continue;
         };
@@ -268,32 +271,46 @@ pub(crate) fn take_from_hatches(
         if body.spots.get(spot).map(|spot| spot.state) != Some(SpotState::Open) {
             continue;
         }
-        let left = match contents.of(spot) {
-            Loot::Nothing => continue,
-            loot @ (Loot::Item(_)
-            | Loot::Weapon(_)
-            | Loot::Module(_)
-            | Loot::DamagedPart(_)
-            | Loot::Valuable(_)) => {
-                let Some(thing) = loot.thing() else { continue };
-                if !hold.add(thing, &hold_config) {
+        let mut left = contents.of(spot);
+        match part {
+            HatchPart::Loot => {
+                let Some(loot) = take_loot(&mut hold, left.loot, &hold_config) else {
+                    continue;
+                };
+                left.loot = loot;
+            }
+            HatchPart::Material(kind) => {
+                let units = left.materials.units_of(kind);
+                let taken = hold.add_up_to(Thing::Material(kind), units, &hold_config);
+                if taken == 0 {
                     continue;
                 }
-                Loot::Nothing
+                left.materials.take_of(kind, taken);
             }
-            Loot::Crystals { kind, units } => {
-                let took = hold.add_crystals(Crystals::of(kind, units), &hold_config);
-                if took.is_empty() {
-                    continue;
-                }
-                match units - took.units() {
-                    0 => Loot::Nothing,
-                    units => Loot::Crystals { kind, units },
-                }
-            }
-        };
+        }
         if role.is_authoritative() {
             contents.0[spot] = Some(left);
+        }
+    }
+}
+
+/// Puts `loot` into `hold` as far as it fits; returns what is left of it, or `None` if it took
+/// nothing.
+fn take_loot(hold: &mut Hold, loot: Loot, config: &HoldConfig) -> Option<Loot> {
+    match loot {
+        Loot::Nothing => None,
+        Loot::Item(_)
+        | Loot::Weapon(_)
+        | Loot::Module(_)
+        | Loot::DamagedPart(_)
+        | Loot::Valuable(_) => hold.add(loot.thing()?, config).then_some(Loot::Nothing),
+        Loot::Crystals { kind, units } => {
+            let took = hold.add_crystals(Crystals::of(kind, units), config);
+            match (took.units(), units - took.units()) {
+                (0, _) => None,
+                (_, 0) => Some(Loot::Nothing),
+                (_, units) => Some(Loot::Crystals { kind, units }),
+            }
         }
     }
 }

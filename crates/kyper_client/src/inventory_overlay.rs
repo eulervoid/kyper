@@ -29,7 +29,7 @@ use bevy::{
     ui_widgets::ScrollIntoView,
 };
 use kyper_sim::prelude::*;
-use kyper_sim::salvage::{HatchContents, Loot};
+use kyper_sim::salvage::{HatchContents, HatchPart, Loot, Stowage};
 
 use crate::GameState;
 use crate::bindings::{BoundInput, ShipAction};
@@ -84,8 +84,13 @@ pub enum HoldRow {
 pub enum NearbyRow {
     /// A loose item, weapon or module within reach.
     Pickup(Entity),
-    /// A hatch of the derelict the beam holds.
-    Hatch { derelict: Entity, spot: usize },
+    /// Part of what a hatch of the derelict the beam holds has in it; all of it while it is
+    /// sealed ([`HatchPart::Loot`]).
+    Hatch {
+        derelict: Entity,
+        spot: usize,
+        part: HatchPart,
+    },
     /// The crystals of one kind in the canister the beam holds.
     Canister { canister: Entity, kind: CrystalKind },
 }
@@ -242,10 +247,16 @@ impl Listing {
         let mut derelict_name = None;
         if let Some((derelict, body, contents)) = beamed.derelict {
             for spot in 0..body.spots.len() {
-                let key = RowKey::Nearby(NearbyRow::Hatch { derelict, spot });
-                let row = match contents.revealed(spot) {
-                    None => Row {
-                        key,
+                let key = |part| {
+                    RowKey::Nearby(NearbyRow::Hatch {
+                        derelict,
+                        spot,
+                        part,
+                    })
+                };
+                let rows = match contents.revealed(spot) {
+                    None => vec![Row {
+                        key: key(HatchPart::Loot),
                         contents: Contents::Unsearched(
                             if beamed.salvage.hatch() == Some((derelict, spot)) {
                                 Search::Running
@@ -254,24 +265,30 @@ impl Listing {
                             },
                         ),
                         unit_grams: 0,
-                    },
-                    Some(Loot::Nothing) => continue,
-                    Some(Loot::Crystals { kind, units }) => {
-                        thing_row(key, Thing::Crystal(kind), units)
-                    }
-                    Some(
-                        loot @ (Loot::Item(_)
-                        | Loot::Weapon(_)
-                        | Loot::Module(_)
-                        | Loot::DamagedPart(_)
-                        | Loot::Valuable(_)),
-                    ) => {
-                        let Some(thing) = loot.thing() else { continue };
-                        thing_row(key, thing, 1)
+                    }],
+                    Some(Stowage { loot, materials }) => {
+                        let loot = match loot {
+                            Loot::Nothing => None,
+                            Loot::Crystals { kind, units } => Some((Thing::Crystal(kind), units)),
+                            Loot::Item(_)
+                            | Loot::Weapon(_)
+                            | Loot::Module(_)
+                            | Loot::DamagedPart(_)
+                            | Loot::Valuable(_) => loot.thing().map(|thing| (thing, 1)),
+                        };
+                        let loot = loot
+                            .map(|(thing, count)| thing_row(key(HatchPart::Loot), thing, count));
+                        let materials = materials.kinds().map(|(kind, units)| {
+                            let key = key(HatchPart::Material(kind));
+                            thing_row(key, Thing::Material(kind), units)
+                        });
+                        loot.into_iter().chain(materials).collect()
                     }
                 };
-                nearby.push(row);
-                derelict_name = Some(derelict_name_of(&body.kind));
+                if !rows.is_empty() {
+                    derelict_name = Some(derelict_name_of(&body.kind));
+                }
+                nearby.extend(rows);
             }
         }
         let canister = beamed.canister.map(|(entity, canister)| {
@@ -329,8 +346,8 @@ impl Listing {
         self.free_grams >= row.unit_grams
     }
 
-    /// A nearby row whose thing the hold has no room for: the row to make room for. Not
-    /// crystals, which go in as far as they fit.
+    /// A nearby row whose thing the hold has no room for, not even for one: the row to make room
+    /// for. Not crystals, which go in as far as they fit.
     pub fn wanted(&self, key: RowKey) -> Option<Row> {
         let row = self.row(key).filter(|_| key.column() == Column::Nearby)?;
         match row.contents {
@@ -340,7 +357,8 @@ impl Listing {
                     | Thing::Weapon(_)
                     | Thing::Module(_)
                     | Thing::DamagedPart(_)
-                    | Thing::Valuable(_),
+                    | Thing::Valuable(_)
+                    | Thing::Material(_),
                 ..
             } if !self.fits(row) => Some(*row),
             Contents::Things { .. } | Contents::Unsearched(_) | Contents::Canister { .. } => None,
@@ -355,13 +373,14 @@ impl Listing {
             | Thing::Weapon(_)
             | Thing::Module(_)
             | Thing::DamagedPart(_)
-            | Thing::Valuable(_) => 1,
+            | Thing::Valuable(_)
+            | Thing::Material(_) => 1,
         }
     }
 
     /// What throwing out of hold row `row` makes room for the thing of nearby row
-    /// `wanted`, or `None` if it doesn't: the thing, or a batch of the crystals, or all of
-    /// them if a batch isn't enough.
+    /// `wanted`, or `None` if it doesn't: the thing, a batch of the crystals or one of a
+    /// material, or all of them if that isn't enough.
     pub fn room_making_throw(&self, row: &Row, wanted: &Row) -> Option<InventoryAction> {
         let needed = wanted.unit_grams;
         let Contents::Things { thing: wanted, .. } = wanted.contents else {
@@ -373,7 +392,7 @@ impl Listing {
             Contents::Things { thing, count: held } => {
                 let press = self.throw_count(thing);
                 let most = match thing {
-                    Thing::Crystal(_) => held,
+                    Thing::Crystal(_) | Thing::Material(_) => held,
                     Thing::Item(_)
                     | Thing::Weapon(_)
                     | Thing::Module(_)
@@ -694,9 +713,15 @@ impl InventoryOverlay {
 fn take_action(row: NearbyRow) -> Option<InventoryAction> {
     match row {
         NearbyRow::Pickup(pickup) => Some(InventoryAction::Take(pickup)),
-        NearbyRow::Hatch { derelict, spot } => {
-            Some(InventoryAction::TakeFromHatch { derelict, spot })
-        }
+        NearbyRow::Hatch {
+            derelict,
+            spot,
+            part,
+        } => Some(InventoryAction::TakeFromHatch {
+            derelict,
+            spot,
+            part,
+        }),
         NearbyRow::Canister { .. } => None,
     }
 }
@@ -789,7 +814,10 @@ impl OpenOverlay {
             (RowKey::Hold(_), Contents::Things { thing, .. }) => match thing {
                 Thing::Item(_) => Some(ConfirmAction::Use),
                 Thing::Weapon(_) => Some(ConfirmAction::Equip),
-                Thing::Module(_) | Thing::DamagedPart(_) | Thing::Valuable(_) => None,
+                Thing::Module(_)
+                | Thing::DamagedPart(_)
+                | Thing::Valuable(_)
+                | Thing::Material(_) => None,
                 Thing::Crystal(_) => listing.fill_target.map(|_| ConfirmAction::IntoCanister),
             },
         }
@@ -1355,6 +1383,10 @@ fn panel_look(
                 thing: Thing::Valuable(_),
                 ..
             } => "VALUABLES",
+            Contents::Things {
+                thing: Thing::Material(_),
+                ..
+            } => "MATERIALS",
             // Never in a hold.
             Contents::Unsearched(_) => continue,
             // Not in the hold, so not in its weight.
@@ -1588,7 +1620,12 @@ fn glint_rows(
                 spot,
                 ..
             } = glint.discovered;
-            Some(finder) == ship && row.0 == NearbyRow::Hatch { derelict, spot }
+            let is_in_hatch = matches!(
+                row.0,
+                NearbyRow::Hatch { derelict: listed, spot: listed_spot, .. }
+                    if (listed, listed_spot) == (derelict, spot)
+            );
+            Some(finder) == ship && is_in_hatch
         });
         let color = match glint {
             Some(glint) => {
@@ -2364,7 +2401,11 @@ mod tests {
 
         let kit = Thing::Item(ItemKind::RepairKit);
         let first_known = listing(
-            &HatchContents(vec![Some(Loot::Item(ItemKind::RepairKit)), None, None]),
+            &HatchContents(vec![
+                Some(Loot::Item(ItemKind::RepairKit).into()),
+                None,
+                None,
+            ]),
             1,
         );
         assert_eq!(
@@ -2381,8 +2422,71 @@ mod tests {
         overlay.step(&controls(), 0.0, &first_known);
         assert_eq!(
             overlay.step(&confirm, 0.0, &first_known),
-            OverlayCommand::Press(InventoryAction::TakeFromHatch { derelict, spot: 0 })
+            OverlayCommand::Press(InventoryAction::TakeFromHatch {
+                derelict,
+                spot: 0,
+                part: HatchPart::Loot,
+            })
         );
+    }
+
+    /// A searched hatch lists its materials after its loot, each taken on its own; once the loot
+    /// is gone they stay.
+    #[test]
+    fn a_hatch_lists_its_materials_beside_its_loot() {
+        let derelict = entity(5);
+        let body = Derelict {
+            kind: DerelictKind::Satellite,
+            spots: vec![kyper_sim::salvage::SalvageSpot {
+                offset: Vec2::ZERO,
+                state: SpotState::Open,
+            }],
+        };
+        let mut materials = Materials::of(MaterialKind::Scrap, 2);
+        materials.add(Materials::of(MaterialKind::Electronics, 3));
+        // Room for one electronics, but neither for the kit nor for scrap.
+        let hold = hold_with(3_200, Crystals::default(), &[]);
+        for (loot, first_rows) in [(Loot::Item(ItemKind::RepairKit), 1), (Loot::Nothing, 0)] {
+            let contents = HatchContents(vec![Some(Stowage { loot, materials })]);
+            let listing = Listing::new(
+                &hold,
+                &HoldConfig::default(),
+                BATCH,
+                CAPACITY,
+                &CanisterMounts::default(),
+                [],
+                Beamed {
+                    derelict: Some((derelict, &body, &contents)),
+                    salvage: Salvage::Idle,
+                    canister: None,
+                },
+            );
+            assert_eq!(listing.derelict, Some("SATELLITE"));
+            assert_eq!(listing.nearby.len(), first_rows + 2);
+            let [electronics, scrap] = listing.nearby[first_rows..] else {
+                panic!("{:?}", listing.nearby);
+            };
+            for (row, kind, count) in [
+                (electronics, MaterialKind::Electronics, 3),
+                (scrap, MaterialKind::Scrap, 2),
+            ] {
+                let thing = Thing::Material(kind);
+                assert_eq!(row.contents, Contents::Things { thing, count });
+                let RowKey::Nearby(nearby) = row.key else {
+                    panic!("{row:?}");
+                };
+                assert_eq!(
+                    take_action(nearby),
+                    Some(InventoryAction::TakeFromHatch {
+                        derelict,
+                        spot: 0,
+                        part: HatchPart::Material(kind),
+                    })
+                );
+            }
+            assert_eq!(listing.wanted(electronics.key), None, "one fits");
+            assert_eq!(listing.wanted(scrap.key), Some(scrap), "to make room for");
+        }
     }
 
     /// A row scrolled out of its list lies behind the title or the hints, where a click isn't

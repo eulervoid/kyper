@@ -3,7 +3,7 @@
 //! order ([`catalog::things_by_kind_and_price`]), traded one at a time, or sold all at once.
 //!
 //! Damaged parts sell for less, by what is left of them; whole ones only are for sale, and no
-//! valuables.
+//! valuables or materials.
 //!
 //! Buying only fills the stash, and what the loadout takes, the player's draft of it included,
 //! is not for sale, so trading never changes the ship or the hold.
@@ -403,6 +403,7 @@ fn stash_things(stash: &Stash, draft: &LoadoutDraft, focused: Option<Thing>) -> 
         | Thing::Weapon(_)
         | Thing::Module(_)
         | Thing::Valuable(_)
+        | Thing::Material(_)
         | Thing::Crystal(_) => None,
     });
     catalog::things_with_damaged(stash.damaged_parts().chain(last_one))

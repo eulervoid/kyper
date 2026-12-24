@@ -19,6 +19,7 @@ use kyper_sim::hold::{HoldConfig, Thing};
 use kyper_sim::item::ItemKind;
 use kyper_sim::loadout::{Gear, Haul, Loadout, LoadoutFitting};
 use kyper_sim::match_loop::ShipResult;
+use kyper_sim::material::MaterialKind;
 use kyper_sim::part_damage::{ConditionPercent, DamagedPart};
 use kyper_sim::rarity::Rarity;
 use kyper_sim::ship_color::ShipColor;
@@ -53,6 +54,7 @@ pub fn price(thing: Thing) -> u64 {
         Thing::DamagedPart(part) => module_price(part.module) - repair_cost(part),
         Thing::Valuable(kind) => valuable_price(kind),
         // So that they sell for their credits.
+        Thing::Material(kind) => 2 * u64::from(kind.credits()),
         Thing::Crystal(kind) => 2 * u64::from(kind.credits()),
     }
 }
@@ -70,11 +72,14 @@ fn valuable_price(kind: Valuable) -> u64 {
     }
 }
 
-/// Whether the trader has it: whole parts only, and no valuables or warp beacons, which
-/// have to be found.
+/// Whether the trader has it: whole parts only, and no valuables, materials or warp beacons,
+/// which have to be found.
 pub fn is_for_sale(thing: Thing) -> bool {
     match thing {
-        Thing::DamagedPart(_) | Thing::Valuable(_) | Thing::Item(ItemKind::WarpBeacon) => false,
+        Thing::DamagedPart(_)
+        | Thing::Valuable(_)
+        | Thing::Material(_)
+        | Thing::Item(ItemKind::WarpBeacon) => false,
         Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_) | Thing::Crystal(_) => true,
     }
 }
@@ -91,6 +96,7 @@ pub fn sell_price(thing: Thing) -> u64 {
         | Thing::Weapon(_)
         | Thing::Module(_)
         | Thing::Valuable(_)
+        | Thing::Material(_)
         | Thing::Crystal(_) => price(thing) / 2,
     }
 }
@@ -239,8 +245,8 @@ pub struct Profile {
     pub ship_color: ShipColor,
 }
 
-/// What a player keeps between raids: credits, items, weapons, modules, valuables and crystals. The free ship's parts and
-/// its cannon are always there and never stashed.
+/// What a player keeps between raids: credits, items, weapons, modules, valuables,
+/// materials and crystals. The free ship's parts and its cannon are always there and never stashed.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stash {
     credits: u64,
@@ -253,6 +259,8 @@ pub struct Stash {
     damaged_parts: BTreeMap<DamagedPart, u32>,
     #[serde(default)]
     valuables: BTreeMap<Valuable, u32>,
+    #[serde(default)]
+    materials: BTreeMap<MaterialKind, u32>,
     #[serde(default)]
     crystals: BTreeMap<CrystalKind, u32>,
 }
@@ -296,6 +304,7 @@ impl Stash {
             Thing::Module(module) => self.module_count(module),
             Thing::DamagedPart(part) => self.damaged_parts.get(&part).copied().unwrap_or(0),
             Thing::Valuable(kind) => self.valuables.get(&kind).copied().unwrap_or(0),
+            Thing::Material(kind) => self.materials.get(&kind).copied().unwrap_or(0),
             Thing::Crystal(kind) => self.crystal_count(kind),
         }
     }
@@ -314,6 +323,7 @@ impl Stash {
             + sum(&self.modules, Thing::Module)
             + sum(&self.damaged_parts, Thing::DamagedPart)
             + sum(&self.valuables, Thing::Valuable)
+            + sum(&self.materials, Thing::Material)
             + sum(&self.crystals, Thing::Crystal)
     }
 
@@ -378,6 +388,7 @@ impl Stash {
             Thing::Module(module) => self.modules.entry(module).or_default(),
             Thing::DamagedPart(part) => self.damaged_parts.entry(part).or_default(),
             Thing::Valuable(kind) => self.valuables.entry(kind).or_default(),
+            Thing::Material(kind) => self.materials.entry(kind).or_default(),
             Thing::Crystal(kind) => self.crystals.entry(kind).or_default(),
         };
         *held += count;
@@ -403,6 +414,7 @@ impl Stash {
             Thing::Module(module) => take_up_to(&mut self.modules, module, count),
             Thing::DamagedPart(part) => take_up_to(&mut self.damaged_parts, part, count),
             Thing::Valuable(kind) => take_up_to(&mut self.valuables, kind, count),
+            Thing::Material(kind) => take_up_to(&mut self.materials, kind, count),
             Thing::Crystal(kind) => take_up_to(&mut self.crystals, kind, count),
         }
     }
@@ -972,7 +984,7 @@ mod tests {
         }
     }
 
-    /// Among crystals, items, weapons, modules and valuables, each on its own.
+    /// Among crystals, items, weapons, modules, valuables and materials, each on its own.
     #[test]
     fn rarer_things_cost_no_less() {
         let groups = [
@@ -981,6 +993,7 @@ mod tests {
             WeaponKind::ALL.map(Thing::Weapon).to_vec(),
             Module::ALL.map(Thing::Module).to_vec(),
             Valuable::ALL.map(Thing::Valuable).to_vec(),
+            MaterialKind::BY_WORTH.map(Thing::Material).to_vec(),
         ];
         for mut things in groups {
             things.sort_by_key(|&thing| (price(thing), thing.rarity()));
@@ -1020,6 +1033,41 @@ mod tests {
         profile.stash.credits = 100_000;
         assert!(!profile.stash.buy(beacon));
         assert_eq!(profile.stash.credits(), 100_000);
+    }
+
+    /// By the stack, and through the file. A profile from before there were any loads too.
+    #[test]
+    fn materials_are_banked_and_sold_but_never_bought() {
+        let mut profile = Profile::default();
+        profile.stash.credits = 1000;
+        let mut extracted = Gear::default();
+        for kind in MaterialKind::BY_WORTH {
+            assert!(!profile.stash.buy(Thing::Material(kind)));
+            extracted.add(Thing::Material(kind), 7);
+        }
+        let old = ron::to_string(&profile)
+            .unwrap()
+            .replace("materials:{},", "");
+        assert!(!old.contains("materials:{}"), "{old}");
+        assert_eq!(ron::from_str::<Profile>(&old).unwrap(), profile);
+
+        profile.stash.bank(&Haul {
+            extracted,
+            ..Haul::default()
+        });
+        let text = ron::to_string(&profile).unwrap();
+        let mut profile: Profile = ron::from_str(&text).unwrap();
+        let mut credits = 1000;
+        for kind in MaterialKind::BY_WORTH {
+            let thing = Thing::Material(kind);
+            assert_eq!(profile.stash.count(thing), 7);
+            assert_eq!(sell_price(thing), u64::from(kind.credits()));
+            assert_eq!(profile.sell(thing, 5), 5);
+            assert_eq!(profile.sell(thing, u32::MAX), 2);
+            credits += 7 * sell_price(thing);
+        }
+        assert_eq!(profile.stash.credits(), credits);
+        assert_eq!(profile.stash.worth(), 0);
     }
 
     /// What they banked for while they were sold as they came out.

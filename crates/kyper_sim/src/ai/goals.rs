@@ -204,7 +204,7 @@ struct Situation<'a> {
     evacuate_fill: f32,
     /// How many more crystals it can take.
     crystal_room: u32,
-    /// Credits of the crystals it carries, in the hold and on its mounts.
+    /// Credits of the crystals it carries, in the hold and on its mounts, and of the materials.
     cargo_credits: f32,
     clamp: &'a Clamp,
     salvage: &'a Salvage,
@@ -516,13 +516,13 @@ fn fill_without_rig(hold: &Hold, config: &HoldConfig) -> f32 {
     (load as f32 / hold.capacity_grams().max(1) as f32).min(1.0)
 }
 
-/// Credits of the crystals in `hold` and in the canisters on `mounts`.
+/// Credits of the crystals and materials in `hold` and of the canisters on `mounts`.
 fn cargo_credits(hold: &Hold, mounts: &CanisterMounts) -> f32 {
     let mounted: u32 = mounts
         .mounted()
         .map(|(_, canister)| canister.crystals.credits())
         .sum();
-    (hold.crystals().credits() + mounted) as f32
+    (hold.crystals().credits() + hold.materials().credits() + mounted) as f32
 }
 
 /// Where the ships in sight are, and where it expects those it lost sight of.

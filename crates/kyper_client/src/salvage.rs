@@ -16,6 +16,7 @@ use crate::camera::{PlayerView, ViewUi};
 use crate::glimpse::BeamClarity;
 use crate::guards::{GuardModelAssets, insert_derelict_guard_model};
 use crate::hud::HudPrompts;
+use crate::icons::material_color;
 use crate::input::ControlledShip;
 use crate::lighting::{
     SceneBuffers, SceneMaterial, ShadowlessLamp, SightFog, additive_glow, scene_material,
@@ -93,6 +94,7 @@ struct SalvageAssets {
     grenade_launcher: Handle<SceneMaterial>,
     module: Handle<SceneMaterial>,
     valuables: [(Valuable, Handle<SceneMaterial>); Valuable::ALL.len()],
+    materials: [(MaterialKind, Handle<SceneMaterial>); MaterialKind::BY_WORTH.len()],
 }
 
 impl FromWorld for SalvageAssets {
@@ -151,6 +153,8 @@ impl FromWorld for SalvageAssets {
                 let class = Thing::Valuable(kind).rarity();
                 (kind, glowing(colors::rarity(class), 3.0))
             }),
+            materials: MaterialKind::BY_WORTH
+                .map(|kind| (kind, glowing(material_color(kind), 3.0))),
         }
     }
 }
@@ -464,12 +468,17 @@ impl HoldCount {
                 count(&self.0) > count(&before.0)
             })
             .map(Pickup::Valuable);
+        let materials = MaterialKind::BY_WORTH
+            .into_iter()
+            .filter(|&kind| self.0.materials.units_of(kind) > before.0.materials.units_of(kind))
+            .map(Pickup::Material);
         crystals
             .chain(items)
             .chain(weapons)
             .chain(modules)
             .chain(damaged)
             .chain(valuables)
+            .chain(materials)
     }
 }
 
@@ -499,7 +508,7 @@ fn watch_salvage(
                 .insert(SalvageWatch { opened: None, hold });
             continue;
         };
-        if let Some(InventoryAction::TakeFromHatch { derelict, spot }) = input.inventory {
+        if let Some(InventoryAction::TakeFromHatch { derelict, spot, .. }) = input.inventory {
             watch.opened = Some(OpenedHatch {
                 body: derelict,
                 spot,
@@ -528,6 +537,12 @@ fn watch_salvage(
                     Pickup::Module(_) | Pickup::DamagedPart(_) => &assets.module,
                     Pickup::Valuable(kind) => {
                         match assets.valuables.iter().find(|(own, _)| *own == kind) {
+                            Some((_, material)) => material,
+                            None => continue,
+                        }
+                    }
+                    Pickup::Material(kind) => {
+                        match assets.materials.iter().find(|(own, _)| *own == kind) {
                             Some((_, material)) => material,
                             None => continue,
                         }

@@ -560,6 +560,20 @@ mod tests {
         );
     }
 
+    /// What an extracted ship brings out is what [`Hold::take_all`] gives.
+    #[test]
+    fn materials_come_out_with_the_rest() {
+        let config = HoldConfig::default();
+        let mut hold = Hold::with_capacity(60 * config.crystal_grams);
+        let scrap = Thing::Material(MaterialKind::Scrap);
+        assert_eq!(hold.add_up_to(scrap, 3, &config), 3);
+        assert!(hold.add(Thing::Material(MaterialKind::DroneCore), &config));
+        let gear = hold.take_all();
+        assert_eq!(gear.materials.units_of(MaterialKind::Scrap), 3);
+        assert_eq!(gear.materials.units_of(MaterialKind::DroneCore), 1);
+        assert!(hold.materials().is_empty());
+    }
+
     #[test]
     fn swapping_cycles_the_spare_weapons() {
         let config = HoldConfig::default();

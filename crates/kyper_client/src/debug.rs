@@ -24,7 +24,8 @@
 //! `KYPER_QUICKSTART_PLAYERS=2`, a second local player joins without a device, flown by
 //! the AI, so split-screen can be checked with a screenshot. Quickstart matches fly the
 //! free loadout and leave the profiles alone. `KYPER_QUICKSTART=loadout|trade|match|settings`
-//! stays at the base station instead, on that tab. `KYPER_PRESS=e,down,enter` presses those keys
+//! stays at the base station instead, on that tab, where a second player joins on the keyboard if
+//! the first one has a gamepad (`KYPER_CONTROLLER`). `KYPER_PRESS=e,down,enter` presses those keys
 //! there one after the other, or on the results or the in-match menu, to check in a screenshot
 //! run where the focus goes (`up`, `down`, `left`, `right`, `enter`, `escape` or a letter; `wait`
 //! waits a second; `launch` holds the button that launches, for the rest of the run). `KYPER_PROFILE_DIR=<dir>` keeps the profiles
@@ -900,6 +901,7 @@ fn buy_once_joined(
 
 fn quickstart(
     mut commands: Commands,
+    mut roster: ResMut<Roster>,
     mut settings: ResMut<MatchSettings>,
     mut next_state: ResMut<NextState<GameState>>,
     mut done: Local<bool>,
@@ -915,14 +917,20 @@ fn quickstart(
     {
         settings.duration = std::time::Duration::from_secs(secs);
     }
+    let players = std::env::var("KYPER_QUICKSTART_PLAYERS");
+    let two_players = players.is_ok_and(|players| players == "2");
     if let Some(tab) = Tab::ALL
         .into_iter()
         .find(|tab| tab.caption().eq_ignore_ascii_case(&value))
     {
         commands.insert_resource(tab);
+        // The keyboard is always there; a gamepad that is not connected would leave.
+        if two_players && roster.first_device() != InputDevice::KeyboardMouse {
+            roster.add_second(InputDevice::KeyboardMouse);
+        }
         return;
     }
-    if std::env::var("KYPER_QUICKSTART_PLAYERS").is_ok_and(|players| players == "2") {
+    if two_players {
         commands.insert_resource(QuickstartAiPlayer);
     }
     let fitting = fitting_from_env();

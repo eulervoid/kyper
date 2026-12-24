@@ -3,7 +3,7 @@
 # dependencies = ["numpy"]
 # ///
 """Synthesizes the one-shots in assets/sounds/kyper: the warp's, the docking arms',
-the ion cannon's, the scanner bow's and the discoveries'.
+the ion cannon's, the scanner bow's, the discoveries' and the compressing rig's.
 
 Run with `uv run tools/sound/one_shots.py` from the repository's root; needs ffmpeg.
 """
@@ -214,6 +214,23 @@ def discovery_legendary() -> np.ndarray:
     return echoes(mix(3.0, run + chord + glitter + under), 1.4, 0.4, 0.35)
 
 
+def press_slam() -> np.ndarray:
+    """A rig's press: its hydraulics strain for a moment, the jaws slam shut, and it vents."""
+    time = seconds(1.2)
+    slam = 0.18
+    after = np.maximum(time - slam, 0)
+    struck = time >= slam
+    strain = noise(1.2, 200, 900) * np.clip(time / slam, 0, 1) ** 2 * ~struck
+    thud = sweep(45 + 70 * np.exp(-after / 0.04)) * np.exp(-after / 0.16) * struck
+    knock = noise(1.2, 150, 2500) * np.exp(-after / 0.025) * struck
+    clang = sum(
+        sweep(np.full_like(time, pitch)) * level * np.exp(-after / decay) * struck
+        for pitch, level, decay in [(312, 0.3, 0.12), (507, 0.2, 0.09), (843, 0.12, 0.06)]
+    )
+    vent = noise(1.2, 2500, 9000) * np.clip((after - 0.12) / 0.05, 0, 1) * np.exp(-after / 0.25)
+    return echoes(0.35 * strain + 1.0 * thud + 0.9 * knock + clang + 0.35 * vent, 0.6, 0.12, 0.2)
+
+
 def save(name: str, sound: np.ndarray) -> None:
     # Fade the last bit out, and peak at -3 dB like the recordings.
     fade = np.clip(np.arange(len(sound))[::-1] / (0.02 * RATE), 0, 1)
@@ -241,5 +258,6 @@ for make in (
     engines_slowed,
     scan_finished,
     cargo_scanned,
+    press_slam,
 ):
     save(make.__name__, make())

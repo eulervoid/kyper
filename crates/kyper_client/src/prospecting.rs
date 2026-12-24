@@ -82,7 +82,7 @@ pub(crate) fn tell_finds(
             if !told.insert(find.rock) {
                 continue;
             }
-            let kind = find.deposit.kind;
+            let kind = find.deposit.kind.crystal();
             let crystals = ui::crystal_name(kind);
             let distance = units::length(
                 rock_transform

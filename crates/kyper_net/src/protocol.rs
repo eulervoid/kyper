@@ -7,7 +7,7 @@ use bevy::prelude::*;
 use kyper_profile::{FabricatorKind, FabricatorLevel, Profile};
 use kyper_sim::clamp::Clamp;
 use kyper_sim::guards::{GuardArrival, GuardProbe, GuardShip};
-use kyper_sim::rig::MiningRig;
+use kyper_sim::rig::Rig;
 use kyper_sim::salvage::HatchContents;
 
 use crate::contacts::{KnowledgeOwner, ServerContacts};
@@ -412,7 +412,7 @@ impl Plugin for ProtocolPlugin {
         // Set up by the server; clients see it tear loose in prediction. What a rig has in
         // store only the server changes.
         app.component::<Machine>().replicate().predict();
-        app.component::<MiningRig>().replicate().predict();
+        app.component::<Rig>().replicate().predict();
         // Predicted, but the server alone puts what is packed up into the hold.
         app.component::<Packing>().replicate().predict();
         app.component::<Canister>()
@@ -1270,14 +1270,14 @@ mod tests {
             .world_mut()
             .resource_mut::<MachineConfig>()
             .steal_ticks = 64;
-        let body = world.resource::<RigConfig>().body.clone();
+        let body = world.resource::<RigConfig>().mining.body.clone();
         let rig_of = |owner: &str, at: Vec2| {
             (
-                MiningRig {
+                Rig {
                     store: Crystals::of(CrystalKind::Common, 5),
                 },
                 Machine {
-                    kind: MachineKind::MiningRig,
+                    kind: MachineKind::Rig(RigKind::Mining),
                     owner: Name::new(owner.to_string()),
                     state: MachineState::Loose,
                 },
@@ -1343,7 +1343,7 @@ mod tests {
             client.world().resource::<Heard>().0,
             [MachineAlarm {
                 owner: Name::new("Client"),
-                kind: MachineKind::MiningRig,
+                kind: MachineKind::Rig(RigKind::Mining),
                 trouble: MachineTrouble::Destroyed,
             }]
         );

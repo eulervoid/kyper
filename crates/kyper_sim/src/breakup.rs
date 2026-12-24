@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use crate::health::{Destroyed, PartBroken};
 use crate::light::{Exposure, Observable};
 use crate::match_loop::MatchState;
+use crate::rig::RigKind;
 use crate::ship_stats::ShipStats;
 use crate::{SimSet, SimTick, is_authoritative};
 
@@ -42,7 +43,7 @@ pub enum Breakable {
     Canister,
     /// An engine, a pair of jets or a cargo pod of a ship that flies on without it.
     ShipPart,
-    MiningRig,
+    Rig(RigKind),
     Probe,
     Decoy,
     GuardProbe,

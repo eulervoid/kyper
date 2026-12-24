@@ -5,7 +5,7 @@
 //! in, then drills units into the hold until it is full. Then the bit pulls back and the ship
 //! stays clamped on.
 //!
-//! How fast it drills goes by the kind of crystal ([`DrillConfig::rate`]); a mining rig
+//! How fast it drills goes by the kind of crystal ([`DrillConfig::rate`]); a rig
 //! ([`crate::rig`]) is slower by a factor. Together they get no more out of a rock than it
 //! yields ([`CrystalDeposit::richness`]): past that, each gets its share ([`drill_deposits`]).
 //!
@@ -16,10 +16,10 @@ use bevy::{ecs::entity::EntityHashMap, prelude::*};
 use serde::{Deserialize, Serialize};
 
 use crate::clamp::Clamp;
-use crate::crystal::{CrystalDeposit, CrystalKind, Crystals, HiddenVein};
+use crate::crystal::{CrystalDeposit, Crystals, DepositKind, HiddenVein};
 use crate::hold::{Hold, HoldConfig};
-use crate::machine::Machine;
-use crate::rig::{MiningRig, RigConfig};
+use crate::machine::{Machine, MachineKind};
+use crate::rig::{Rig, RigConfig};
 use crate::ship::{Ship, ShipInactive};
 use crate::tally::Tally;
 use crate::{SimSet, SimTick, TICK_HZ, is_authoritative};
@@ -51,16 +51,16 @@ impl Default for DrillConfig {
 
 impl DrillConfig {
     /// Units a second a ship drills of `kind`.
-    pub fn rate(&self, kind: CrystalKind) -> f32 {
+    pub fn rate(&self, kind: DepositKind) -> f32 {
         match kind {
-            CrystalKind::Common => self.common_rate,
-            CrystalKind::Rare => self.rare_rate,
-            CrystalKind::Exotic => self.exotic_rate,
+            DepositKind::Common => self.common_rate,
+            DepositKind::Rare => self.rare_rate,
+            DepositKind::Exotic => self.exotic_rate,
         }
     }
 }
 
-/// How much of the next unit (0..1) a ship or a mining rig has drilled. Only the authority
+/// How much of the next unit (0..1) a ship or a rig has drilled. Only the authority
 /// drills, so only it keeps this.
 #[derive(Component, Reflect, Debug, Default, Clone, Copy, PartialEq)]
 #[reflect(Component)]
@@ -144,7 +144,7 @@ fn open_drilled_veins(
     tick: Res<SimTick>,
     config: Res<DrillConfig>,
     clamps: Query<&Clamp, Without<ShipInactive>>,
-    rigs: Query<&Machine, With<MiningRig>>,
+    rigs: Query<&Machine, With<Rig>>,
     veins: Query<&HiddenVein>,
 ) {
     let drilled = clamps
@@ -171,12 +171,15 @@ fn drill_deposits(
         (&Clamp, &mut Hold, &mut Tally, &mut UnitProgress),
         (With<Ship>, Without<ShipInactive>),
     >,
-    mut rigs: Query<(&Machine, &mut MiningRig, &mut UnitProgress), Without<Ship>>,
+    mut rigs: Query<(&Machine, &mut Rig, &mut UnitProgress), Without<Ship>>,
 ) {
     let ship_drills = |clamp: &Clamp| {
         clamp
             .rock()
             .filter(|_| clamp.drill().bites(tick.0, &config))
+    };
+    let rig_speed = |machine: &Machine| match machine.kind {
+        MachineKind::Rig(kind) => rig_config.of(kind).speed,
     };
     let mut total_rates: EntityHashMap<f32> = EntityHashMap::default();
     let ships_rocks = ships
@@ -184,7 +187,7 @@ fn drill_deposits(
         .filter_map(|(clamp, ..)| Some((ship_drills(clamp)?, 1.0)));
     let rigs_rocks = rigs
         .iter()
-        .filter_map(|(machine, ..)| Some((machine.rock()?, rig_config.speed)));
+        .filter_map(|(machine, ..)| Some((machine.rock()?, rig_speed(machine))));
     for (rock, speed) in ships_rocks.chain(rigs_rocks) {
         if let Ok(deposit) = deposits.get(rock) {
             *total_rates.entry(rock).or_default() += speed * config.rate(deposit.kind);
@@ -205,20 +208,20 @@ fn drill_deposits(
         };
         let whole = progress.advance(units);
         if whole > 0 {
-            let crystals = Crystals::of(kind, whole);
+            let crystals = Crystals::of(kind.crystal(), whole);
             tally.drilled.add(hold.add_crystals(crystals, &hold_config));
         }
     }
     for (machine, mut rig, mut progress) in &mut rigs {
         let Some((kind, units)) = machine
             .rock()
-            .and_then(|rock| drilled(rock, rig_config.speed))
+            .and_then(|rock| drilled(rock, rig_speed(machine)))
         else {
             continue;
         };
         let whole = progress.advance(units);
         if whole > 0 {
-            rig.store.add(Crystals::of(kind, whole));
+            rig.store.add(Crystals::of(kind.crystal(), whole));
         }
     }
 }

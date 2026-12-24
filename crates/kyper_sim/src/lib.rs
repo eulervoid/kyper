@@ -105,7 +105,9 @@ pub mod prelude {
     pub use crate::clamp::{Clamp, ClampConfig, ClampRefusal, ClampRocks, ClampStage, clamp_spot};
     pub use crate::collision_assist::{CollisionAssist, CollisionAssistConfig};
     pub use crate::concealment::{ConcealmentConfig, Cover, Optics, Surroundings};
-    pub use crate::crystal::{CrystalConfig, CrystalDeposit, CrystalKind, Crystals, HiddenVein};
+    pub use crate::crystal::{
+        CrystalConfig, CrystalDeposit, CrystalKind, Crystals, DepositKind, HiddenVein,
+    };
     pub use crate::decoy::{Decoy, DecoyConfig};
     pub use crate::docking::{DockRefusal, DockingConfig, DockingStage, dock_spot};
     pub use crate::drill::{AfterRetracting, Drill, DrillConfig};
@@ -154,7 +156,7 @@ pub mod prelude {
     pub use crate::probe::{Probe, ProbeConfig, ProbeKind, ProspectorTask};
     pub use crate::procedural_rock::RockFamily;
     pub use crate::rarity::Rarity;
-    pub use crate::rig::{MiningRig, RigConfig, RigRefusal, RigRocks, RigSpot, rig_spot};
+    pub use crate::rig::{Rig, RigConfig, RigKind, RigRefusal, RigRocks, RigSpot, rig_spot};
     pub use crate::rng::SimRng;
     pub use crate::rock_mesh::RockMesh;
     pub use crate::rocket::RocketConfig;

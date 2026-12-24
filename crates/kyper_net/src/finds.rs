@@ -199,7 +199,7 @@ mod tests {
     fn only_the_finder_is_told_of_a_hidden_vein() {
         let mut session = Session::start(2);
         let deposit = CrystalDeposit {
-            kind: CrystalKind::Exotic,
+            kind: DepositKind::Exotic,
             richness: 0.2,
         };
         let links = [session.clients[0].1, session.clients[1].1];

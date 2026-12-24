@@ -142,7 +142,9 @@ pub fn ready_item(chosen: ReadyItem, hold: &Hold) -> Option<ItemKind> {
             ItemKind::Flare => &[ItemKind::Flare],
             ItemKind::Smoke => &[ItemKind::Smoke],
             ItemKind::Decoy => &[ItemKind::Decoy],
+            // Not one for the other: they are for different rocks.
             ItemKind::MiningRig => &[ItemKind::MiningRig],
+            ItemKind::CompressingRig => &[ItemKind::CompressingRig],
             ItemKind::WarpBeacon => &[ItemKind::WarpBeacon],
         }
     };

@@ -847,6 +847,7 @@ pub fn item_name(kind: ItemKind) -> &'static str {
         ItemKind::Smoke => "SMOKE",
         ItemKind::Decoy => "DECOY",
         ItemKind::MiningRig => "MINING RIG",
+        ItemKind::CompressingRig => "COMPRESSING RIG",
         ItemKind::WarpBeacon => "WARP BEACON",
     }
 }
@@ -926,6 +927,8 @@ pub fn crystal_name(kind: CrystalKind) -> &'static str {
         CrystalKind::Common => "COMMON CRYSTALS",
         CrystalKind::Rare => "RARE CRYSTALS",
         CrystalKind::Exotic => "EXOTIC CRYSTALS",
+        CrystalKind::Condensed => "CONDENSED CRYSTALS",
+        CrystalKind::Fused => "FUSED CRYSTALS",
     }
 }
 

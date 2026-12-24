@@ -141,7 +141,11 @@ pub fn source(thing: Thing) -> Source {
         },
         Thing::Weapon(kind) => (FabricatorKind::Weapons, weapon_cost(kind)),
         Thing::Module(module) => (FabricatorKind::ShipParts, module_cost(module)),
-        Thing::Crystal(_) => return Source::Bought,
+        Thing::Crystal(CrystalKind::Common | CrystalKind::Rare | CrystalKind::Exotic) => {
+            return Source::Bought;
+        }
+        // Machines make them, in a match.
+        Thing::Crystal(CrystalKind::Condensed | CrystalKind::Fused) => return Source::FoundOnly,
         // A part is only ever made whole.
         Thing::DamagedPart(_) | Thing::Valuable(_) | Thing::Material(_) => {
             return Source::FoundOnly;
@@ -190,6 +194,10 @@ fn item_cost(kind: ItemKind) -> Option<Cost> {
             .crystals(Common, 50)
             .material(Scrap, 8)
             .material(Electronics, 3),
+        ItemKind::CompressingRig => Cost::credits(160)
+            .crystals(Rare, 20)
+            .material(Scrap, 12)
+            .material(Electronics, 6),
         ItemKind::WarpBeacon => return None,
     };
     Some(cost)
@@ -427,6 +435,7 @@ mod tests {
 
     use super::*;
     use crate::{gear_worth, is_for_sale, price, sell_price};
+    use kyper_sim::crystal::DepositKind;
 
     const LAUNCHER: Thing = Thing::Weapon(WeaponKind::GrenadeLauncher);
     const VECTORED_ENGINE: Thing = Thing::Module(Module::Engine(Engine::Vectored));
@@ -470,12 +479,12 @@ mod tests {
     }
 
     #[test]
-    fn the_trader_has_common_things_and_crystals_only() {
+    fn the_trader_has_common_things_and_mined_crystals_only() {
         for thing in things_with_recipe() {
             assert_eq!(is_for_sale(thing), thing.rarity() == Rarity::Common);
         }
-        for kind in CrystalKind::BY_WORTH {
-            assert!(is_for_sale(Thing::Crystal(kind)));
+        for kind in DepositKind::BY_WORTH {
+            assert!(is_for_sale(Thing::Crystal(kind.crystal())));
         }
         assert!(!is_for_sale(Thing::Item(ItemKind::WarpBeacon)));
     }

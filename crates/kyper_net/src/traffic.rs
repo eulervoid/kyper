@@ -24,7 +24,7 @@ use kyper_net::protocol::{
 use kyper_sim::clamp::Clamp;
 use kyper_sim::input::PreviousShipInput;
 use kyper_sim::prelude::*;
-use kyper_sim::rig::MiningRig;
+use kyper_sim::rig::Rig;
 use kyper_sim::transport::Transport;
 use kyper_sim::weapon::{Projectile, ProjectileHit, Weapons};
 use lightyear::prelude::server::ClientOf;
@@ -73,7 +73,7 @@ pub fn plugin(app: &mut App) {
                 ),
                 (
                     count::<Nest>,
-                    (count::<Machine>, count::<MiningRig>, count::<Packing>),
+                    (count::<Machine>, count::<Rig>, count::<Packing>),
                     count::<Sentry>,
                     count::<Derelict>,
                     count::<Salvage>,
@@ -190,7 +190,7 @@ fn entity_kind(entity: EntityRef) -> &'static str {
         ("asteroid", entity.contains::<Asteroid>()),
         ("pickup", entity.contains::<Pickup>()),
         ("canister", entity.contains::<Canister>()),
-        ("mining-rig", entity.contains::<MiningRig>()),
+        ("rig", entity.contains::<Rig>()),
         ("transport", entity.contains::<Transport>()),
         ("mine", entity.contains::<Mine>()),
         ("seeker", entity.contains::<Seeker>()),

@@ -1101,8 +1101,8 @@ struct PanelLook {
     /// Whether its player has the mouse, which scrolls the lists.
     takes_mouse: bool,
     weight: String,
-    /// The hold gauge's runs: colour and fraction of the capacity.
-    runs: Vec<(Color, f32)>,
+    /// The hold gauge's runs: colour, colour of the edges and fraction of the capacity.
+    runs: Vec<(Color, Color, f32)>,
     hold: Vec<Line>,
     nearby: Vec<Line>,
     hints: PromptText,
@@ -1347,15 +1347,20 @@ fn panel_look(
     livery: Color,
 ) -> PanelLook {
     let capacity = listing.capacity_grams.max(1) as f32;
-    let mut runs: Vec<(Color, f32)> = CrystalKind::BY_WORTH
+    let mut runs: Vec<(Color, Color, f32)> = CrystalKind::BY_WORTH
         .into_iter()
         .map(|kind| {
             let grams = hold.crystals().units_of(kind) * hold_config.crystal_grams;
-            (crystal_color(kind), grams as f32 / capacity)
+            (
+                crystal_color(kind),
+                hud::crystal_run_edge(kind),
+                grams as f32 / capacity,
+            )
         })
         .collect();
     runs.push((
         colors::HUD_TEXT,
+        Color::NONE,
         (hold.load_grams(hold_config) - hold.crystal_grams(hold_config)) as f32 / capacity,
     ));
 
@@ -1827,14 +1832,16 @@ fn show_look(
         let mut gauge = commands.entity(parts.gauge);
         gauge.despawn_related::<Children>();
         gauge.with_children(|gauge| {
-            for &(color, fraction) in &look.runs {
+            for &(color, edge, fraction) in &look.runs {
                 gauge.spawn((
                     Node {
                         height: percent(100),
                         width: percent(fraction.clamp(0.0, 1.0) * 100.0),
+                        border: hud::RUN_EDGE,
                         ..default()
                     },
                     BackgroundColor(color),
+                    BorderColor::all(edge),
                 ));
             }
         });

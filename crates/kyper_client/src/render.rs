@@ -30,6 +30,8 @@ use kyper_sim::{
 /// Crystal teal: crystals in general, the common kind, holds, mining rigs.
 pub const CRYSTAL_COLOR: Color = crate::ui::colors::COMMON;
 pub const MINING_RIG_COLOR: Color = CRYSTAL_COLOR;
+/// The colour of the condensed crystals it makes.
+pub const COMPRESSING_RIG_COLOR: Color = crate::ui::colors::RARE;
 
 /// The violet blue of torn space (`crate::warp`).
 pub const WARP_BEACON_COLOR: Color = Color::srgb(0.5, 0.52, 1.0);
@@ -1059,6 +1061,7 @@ fn item_model(kind: ItemKind) -> (Model, f32) {
         ItemKind::Smoke => (Model::Smoke, 0.5),
         ItemKind::Decoy => (Model::Decoy, 0.7),
         ItemKind::MiningRig => (Model::RigBase, 2.4),
+        ItemKind::CompressingRig => (Model::CompressingRigBase, 2.8),
         ItemKind::WarpBeacon => (Model::WarpBeacon, 0.58),
     }
 }
@@ -2414,7 +2417,7 @@ fn draw_motherlode_pointers(
         let pointers = EdgePointers::new(screen);
         for (deposit, position) in &rocks {
             if crystal_config.is_motherlode(deposit, &drill_config) {
-                let color = crystal_color(deposit.kind);
+                let color = crystal_color(deposit.kind.crystal());
                 pointers.draw(&mut gizmos, position.0, color, PointerStyle::Gem);
             }
         }
@@ -2448,8 +2451,13 @@ fn draw_prospecting_pointers(
             .filter(|find| !crystal_config.is_motherlode(&find.deposit, &drill_config))
             .filter_map(|find| {
                 let position = rocks.get(find.rock).ok()?.0;
-                (!pointers.in_view(position))
-                    .then(|| (position.distance(here.0), position, find.deposit.kind))
+                (!pointers.in_view(position)).then(|| {
+                    (
+                        position.distance(here.0),
+                        position,
+                        find.deposit.kind.crystal(),
+                    )
+                })
             })
             .collect();
         finds.sort_by(|a, b| a.0.total_cmp(&b.0));

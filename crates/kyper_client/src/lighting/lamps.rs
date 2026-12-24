@@ -101,7 +101,7 @@ fn shine_sim_lights(
             Option<&SimLightLamps>,
             Has<Sentry>,
             Has<Flare>,
-            Has<MiningRig>,
+            Has<Rig>,
         ),
         Without<Mine>,
     >,

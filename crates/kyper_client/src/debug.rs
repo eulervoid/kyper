@@ -65,7 +65,7 @@
 //! something beside the ship (e.g. `KYPER_DROP`'s canister, at `-1,0.2`).
 //! `KYPER_ITEMS=probe,probe,rocket` fills a quickstart's local holds with those items
 //! (`shield_charge`, `repair_kit`, `probe`, `drone_probe`, `prospector`, `rocket`, `mine`, `emp_rocket`,
-//! `emp_mine`, `flare`, `smoke`, `decoy`, `mining_rig`, `warp_beacon`), the first of them ready to use
+//! `emp_mine`, `flare`, `smoke`, `decoy`, `mining_rig`, `compressing_rig`, `warp_beacon`), the first of them ready to use
 //! (`KYPER_HOLD=item@1-1.05`), and `KYPER_WEAPON=cannon` fits that
 //! weapon (`mining_laser`, `cannon`, `charge_cannon`, `grenade_launcher`, `ion_cannon`).
 //!
@@ -86,7 +86,8 @@
 //! `slab`, `block`, `twin`, `bitten`), so rich that they keep `drills` ships' drills busy (1
 //! unless given; a motherlode from 1.6). Screenshot runs log where the
 //! biggest rocks, the derelicts, the mines, the rocks with crystals and the extraction zones lie, to put the ship next to one. `KYPER_RIG=1` then sets a
-//! drilling mining rig on the rock with crystals nearest the first local ship, once, to look at one (local
+//! drilling mining rig on the rock with crystals nearest the first local ship, once, to look at one
+//! (`KYPER_RIG=compressing` a compressing rig, on the nearest with common ones; local
 //! matches only; screenshot runs can't aim one). `KYPER_CAMERA_HEIGHT=<m>` sets the
 //! follow camera's height (70 m with one view), to look at things closer up.
 //! `KYPER_GRAPPLERS=<count>` keeps that many grapplers within 30 m of the first local ship,
@@ -556,9 +557,9 @@ fn spawn_rocks(
         };
         let deposit = match kind_name {
             "" => None,
-            "common" => crystals(CrystalKind::Common),
-            "rare" => crystals(CrystalKind::Rare),
-            "exotic" => crystals(CrystalKind::Exotic),
+            "common" => crystals(DepositKind::Common),
+            "rare" => crystals(DepositKind::Rare),
+            "exotic" => crystals(DepositKind::Exotic),
             other => {
                 warn!("KYPER_ROCKS: {other:?} is no kind of crystal");
                 None
@@ -1008,6 +1009,7 @@ fn item_named(name: &str) -> Option<ItemKind> {
         "smoke" => Some(ItemKind::Smoke),
         "decoy" => Some(ItemKind::Decoy),
         "mining_rig" => Some(ItemKind::MiningRig),
+        "compressing_rig" => Some(ItemKind::CompressingRig),
         "warp_beacon" => Some(ItemKind::WarpBeacon),
         _ => None,
     }
@@ -1647,7 +1649,7 @@ fn line_up_breakups(
             "scavenger" => (Breakable::Scavenger, 0.5),
             "nest" => (Breakable::Nest, 1.6),
             "canister" => (Breakable::Canister, 0.63),
-            "mining_rig" => (Breakable::MiningRig, 0.8),
+            "mining_rig" => (Breakable::Rig(RigKind::Mining), 0.8),
             "probe" => (Breakable::Probe, 0.25),
             "decoy" => (Breakable::Decoy, 0.3),
             "guard_probe" => (Breakable::GuardProbe, 0.55),
@@ -1675,8 +1677,12 @@ fn set_rig_once(
     config: Res<RigConfig>,
     local_ships: Res<LocalShips>,
     ships: Query<(&Position, &Name), With<Ship>>,
-    rocks: Query<(Entity, &CrossSection, &Position, &Rotation), With<CrystalDeposit>>,
+    rocks: Query<(Entity, &CrossSection, &Position, &Rotation, &CrystalDeposit)>,
 ) {
+    let kind = match std::env::var("KYPER_RIG").as_deref() {
+        Ok("compressing") => RigKind::Compressing,
+        Ok(_) | Err(_) => RigKind::Mining,
+    };
     let Some((ship, name)) = local_ships.0.first().and_then(|&ship| ships.get(ship).ok()) else {
         return;
     };
@@ -1686,7 +1692,8 @@ fn set_rig_once(
     // The spot nearest the ship on any rock with crystals.
     let nearest = rocks
         .iter()
-        .filter_map(|(rock, section, position, rotation)| {
+        .filter(|(.., deposit)| kind.drills(deposit.kind))
+        .filter_map(|(rock, section, position, rotation, _)| {
             let pose = Isometry2d::new(position.0, Rot2::from(*rotation));
             let local_ship = pose.inverse() * ship.0;
             let (surface, normal) = section.nearest_surface(local_ship)?;
@@ -1706,7 +1713,7 @@ fn set_rig_once(
         return;
     };
     *set = true;
-    spawn_rig(&mut commands, &config, name.clone(), spot, pose);
+    spawn_rig(&mut commands, &config, kind, name.clone(), spot, pose);
     info!("KYPER_RIG: rig set at {}", spot.surface);
 }
 
@@ -1839,6 +1846,8 @@ fn drop_items(
         (Pickup::Item(ItemKind::Smoke), Vec2::new(0.75, 10.5)),
         (Pickup::Item(ItemKind::Decoy), Vec2::new(2.25, 10.5)),
         (Pickup::Item(ItemKind::WarpBeacon), Vec2::new(0.0, 12.0)),
+        (Pickup::Item(ItemKind::MiningRig), Vec2::new(-1.5, 12.0)),
+        (Pickup::Item(ItemKind::CompressingRig), Vec2::new(1.5, 12.0)),
     ];
     // A row of one module of each kind.
     let modules = Module::ALL.into_iter().enumerate().map(|(index, module)| {
@@ -1856,7 +1865,13 @@ fn drop_items(
             Vec2::new(index as f32 * 1.2 - 1.2, -4.5),
         )
     });
-    let found = valuables.chain(materials);
+    // One loose crystal of each kind, clear of the ship, which would draw them in.
+    let kinds = CrystalKind::BY_WORTH.into_iter().enumerate();
+    let crystals = kinds.map(|(index, kind)| {
+        let offset = Vec2::new(-8.5, 3.0 - index as f32 * 1.2);
+        (Pickup::Crystals { kind, units: 1 }, offset)
+    });
+    let found = valuables.chain(materials).chain(crystals);
     for (pickup, offset) in drops.into_iter().chain(modules).chain(found) {
         let position = ship.0 + offset;
         commands.spawn((
@@ -1868,16 +1883,18 @@ fn drop_items(
             Transform::from_translation(position.extend(0.0)),
         ));
     }
-    // And a canister, half full.
-    let canister = Canister {
-        crystals: Crystals::of(CrystalKind::Rare, canister_config.capacity / 2),
-    };
-    commands.spawn(canister_bundle(
-        &canister_config,
-        canister,
-        ship.0 + Vec2::new(-5.0, 1.0),
-        Rot2::IDENTITY,
-    ));
+    // And canisters, half full, of a mined kind and a compact one of the same colour.
+    for (kind, x) in [(CrystalKind::Rare, -5.0), (CrystalKind::Condensed, -6.5)] {
+        let canister = Canister {
+            crystals: Crystals::of(kind, canister_config.capacity / 2),
+        };
+        commands.spawn(canister_bundle(
+            &canister_config,
+            canister,
+            ship.0 + Vec2::new(x, 1.0),
+            Rot2::IDENTITY,
+        ));
+    }
 }
 
 fn toggle_physics_gizmos(keys: Res<ButtonInput<KeyCode>>, mut store: ResMut<GizmoConfigStore>) {

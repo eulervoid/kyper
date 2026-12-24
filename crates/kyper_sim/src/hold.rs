@@ -50,6 +50,8 @@ pub struct HoldConfig {
     pub decoy_grams: u32,
     /// A mining rig: heavy, about twenty crystals' worth.
     pub mining_rig_grams: u32,
+    /// Half as heavy again.
+    pub compressing_rig_grams: u32,
     pub warp_beacon_grams: u32,
     /// Any weapon, about ten crystals' worth. All weigh the same, so swapping the fitted
     /// weapon for a carried one never changes the load.
@@ -98,6 +100,7 @@ impl Default for HoldConfig {
             smoke_grams: 12_800,
             decoy_grams: 16_000,
             mining_rig_grams: 64_000,
+            compressing_rig_grams: 96_000,
             warp_beacon_grams: 32_000,
             weapon_grams: 32_000,
             basic_bow_grams: 25_600,
@@ -147,6 +150,7 @@ impl HoldConfig {
             Thing::Item(ItemKind::Smoke) => self.smoke_grams,
             Thing::Item(ItemKind::Decoy) => self.decoy_grams,
             Thing::Item(ItemKind::MiningRig) => self.mining_rig_grams,
+            Thing::Item(ItemKind::CompressingRig) => self.compressing_rig_grams,
             Thing::Item(ItemKind::WarpBeacon) => self.warp_beacon_grams,
             Thing::Weapon(_) => self.weapon_grams,
             Thing::Module(module) | Thing::DamagedPart(DamagedPart { module, .. }) => {
@@ -268,6 +272,8 @@ pub struct Hold {
     #[serde(default)]
     mining_rigs: u32,
     #[serde(default)]
+    compressing_rigs: u32,
+    #[serde(default)]
     warp_beacons: u32,
     /// Spare weapons, in the order the swap button brings them up.
     weapons: Vec<WeaponKind>,
@@ -322,6 +328,7 @@ impl Hold {
             ItemKind::Smoke => self.smokes,
             ItemKind::Decoy => self.decoys,
             ItemKind::MiningRig => self.mining_rigs,
+            ItemKind::CompressingRig => self.compressing_rigs,
             ItemKind::WarpBeacon => self.warp_beacons,
         }
     }
@@ -341,6 +348,7 @@ impl Hold {
             ItemKind::Smoke => &mut self.smokes,
             ItemKind::Decoy => &mut self.decoys,
             ItemKind::MiningRig => &mut self.mining_rigs,
+            ItemKind::CompressingRig => &mut self.compressing_rigs,
             ItemKind::WarpBeacon => &mut self.warp_beacons,
         }
     }

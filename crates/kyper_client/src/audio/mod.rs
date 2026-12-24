@@ -51,6 +51,7 @@ use crate::{
     docking::{DockingStep, DockingStepped},
     emp::EnginesSlowed,
     hit::{DamageLayer, ShotLanded, UnseenBoltDamage, detect_landed_shots},
+    mining::RigPressed,
     prospecting::{ProspectorFound, tell_finds},
     ram::RamHit,
     rock_dust::CrumbledRock,
@@ -110,7 +111,12 @@ pub fn plugin(app: &mut App) {
                     play_guard_probe_finds,
                     play_scout_signals,
                 ),
-                (play_gathering_space, play_torn_space, play_docking_steps),
+                (
+                    play_gathering_space,
+                    play_torn_space,
+                    play_docking_steps,
+                    play_rig_presses,
+                ),
                 mute_while_paused,
             ),
         )
@@ -292,10 +298,12 @@ enum SoundFile {
     DockingGas,
     /// Docking claws or a berth's clamps closing on a hull.
     DockingClamps,
+    /// A compressing rig's jaws slamming shut on a unit of crystal.
+    RigPress,
 }
 
 impl SoundFile {
-    const ALL: [Self; 26] = [
+    const ALL: [Self; 27] = [
         Self::Shot,
         Self::ChargedShot,
         Self::LauncherShot,
@@ -322,6 +330,7 @@ impl SoundFile {
         Self::DockingArms,
         Self::DockingGas,
         Self::DockingClamps,
+        Self::RigPress,
     ];
 
     /// The files' path in `assets/sounds`, before the variation's number, and how many
@@ -356,6 +365,7 @@ impl SoundFile {
             Self::SpaceTearing => ("kyper/warp_tear", 1),
             Self::DockingArms => ("kyper/arms_move", 1),
             Self::DockingGas => ("kyper/gas_hiss", 1),
+            Self::RigPress => ("kyper/press_slam", 1),
         }
     }
 
@@ -464,6 +474,11 @@ impl SoundFile {
             Self::DockingGas => Mix {
                 volume: 0.35,
                 hearing_range: 40.0,
+            },
+            // Over the rig's own grinding, as far as that is heard.
+            Self::RigPress => Mix {
+                volume: 0.7,
+                hearing_range: NoiseKind::Drill.hearing_range(),
             },
             Self::DockingClamps => Mix {
                 volume: 0.9,
@@ -807,14 +822,18 @@ fn drill_intensity(drill: Drill) -> Intensity {
     }
 }
 
-/// A rig grinds slower and deeper than a ship's drill.
+/// A rig grinds slower and deeper than a ship's drill, a compressing one deeper still.
 fn machine_intensity(machine: &Machine) -> Intensity {
     match (machine.kind, machine.state) {
-        (MachineKind::MiningRig, MachineState::Working { .. }) => Intensity {
+        (MachineKind::Rig(RigKind::Mining), MachineState::Working { .. }) => Intensity {
             level: 0.8,
             speed: 0.8,
         },
-        (MachineKind::MiningRig, MachineState::Loose) => Intensity::SILENT,
+        (MachineKind::Rig(RigKind::Compressing), MachineState::Working { .. }) => Intensity {
+            level: 0.8,
+            speed: 0.65,
+        },
+        (MachineKind::Rig(_), MachineState::Loose) => Intensity::SILENT,
     }
 }
 
@@ -1137,7 +1156,8 @@ fn play_breakups(
             Breakable::Grappler | Breakable::Scavenger => (0.8, 0.8, Some(1.5)),
             Breakable::GuardScout | Breakable::GuardProbe => (0.8, 0.75, Some(1.3)),
             Breakable::Probe | Breakable::Decoy => (0.5, 1.2, Some(2.0)),
-            Breakable::MiningRig => (0.9, 0.65, Some(1.3)),
+            Breakable::Rig(RigKind::Mining) => (0.9, 0.65, Some(1.3)),
+            Breakable::Rig(RigKind::Compressing) => (1.0, 0.55, Some(1.2)),
             Breakable::Canister => (0.8, 0.7, None),
             Breakable::ShipPart => (1.0, 0.75, Some(1.1)),
             Breakable::Nest => (1.0, 0.5, None),
@@ -1157,6 +1177,13 @@ fn play_breakups(
                     .speed(crackle_speed + wobble(seed)),
             );
         }
+    }
+}
+
+fn play_rig_presses(mut pressed: MessageReader<RigPressed>, mut sounds: OneShots) {
+    for press in pressed.read() {
+        let seed = press.rig.to_bits();
+        sounds.play(SoundFile::RigPress, press.at, Playing::new(seed));
     }
 }
 

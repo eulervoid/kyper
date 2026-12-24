@@ -993,12 +993,36 @@ mod tests {
         assert_eq!(profile.stash.worth(), 0);
     }
 
+    #[test]
+    fn compact_crystals_are_sold_but_never_bought() {
+        for kind in [CrystalKind::Condensed, CrystalKind::Fused] {
+            let mut profile = Profile::default();
+            profile.stash.credits = 100_000;
+            assert!(!profile.stash.buy(Thing::Crystal(kind)));
+
+            profile.stash.bank(&Haul {
+                extracted: Gear {
+                    crystals: Crystals::of(kind, 10),
+                    ..Gear::default()
+                },
+                ..Haul::default()
+            });
+            let text = ron::to_string(&profile).unwrap();
+            let mut profile: Profile = ron::from_str(&text).unwrap();
+            assert_eq!(profile.sell(Thing::Crystal(kind), 10), 10);
+            let credits = 100_000 + 10 * u64::from(kind.credits());
+            assert_eq!(profile.stash.credits(), credits);
+        }
+    }
+
     /// What they banked for while they were sold as they came out.
     #[test]
     fn crystals_sell_for_their_credits() {
         for (kind, credits) in [
             (CrystalKind::Common, 1),
             (CrystalKind::Rare, 4),
+            (CrystalKind::Condensed, 6),
+            (CrystalKind::Fused, 10),
             (CrystalKind::Exotic, 12),
         ] {
             assert_eq!(sell_price(Thing::Crystal(kind)), credits);

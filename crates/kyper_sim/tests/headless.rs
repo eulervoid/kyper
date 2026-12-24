@@ -898,6 +898,8 @@ fn glancing_hit_breaks_a_rock_into_two_real_pieces() {
         .unwrap()
         .0;
     app.world_mut().write_message(kyper_sim::health::Destroyed {
+        damage: 1000.0,
+        area: HitArea::Point,
         entity: rock,
         point: position + Vec2::new(0.0, top * 0.9),
         direction: Vec2::X,
@@ -979,6 +981,13 @@ fn destroy_ship(app: &mut App, ship: Entity) {
     for _ in 0..3 {
         app.update();
     }
+}
+
+/// Everything aboard survives an explosion, for tests of what comes off a ship.
+fn spare_what_is_aboard(app: &mut App) {
+    app.world_mut()
+        .resource_mut::<ShipEndConfig>()
+        .survival_chance = 1.0;
 }
 
 /// How much damage `ship`'s main parts take in all.
@@ -3292,6 +3301,7 @@ fn a_crystal_on_the_beam_is_not_drawn_in() {
 #[test]
 fn ship_death_drops_cargo_in_canisters() {
     let mut app = empty_app();
+    spare_what_is_aboard(&mut app);
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     app.update();
     let mut crystals = common(100);
@@ -4068,7 +4078,14 @@ fn a_transport_shot_down_while_docking_takes_only_a_gripped_ship_with_it() {
         assert!(app.world().get_entity(transport).is_err());
         let inactive = app.world().get::<ShipInactive>(ship);
         if aboard {
-            assert!(matches!(inactive, Some(ShipInactive::Destroyed { .. })));
+            assert!(matches!(
+                inactive,
+                Some(ShipInactive::Destroyed {
+                    end: ShipEnd::Explosion,
+                    ..
+                })
+            ));
+            assert_eq!(count::<Derelict>(&mut app), 0);
         } else {
             assert!(inactive.is_none());
             app.update();
@@ -4489,6 +4506,7 @@ fn transport_leaves_empty_if_the_caller_dies() {
     app.world_mut()
         .entity_mut(ship)
         .insert(ShipInactive::Destroyed {
+            end: ShipEnd::Explosion,
             at: Vec2::ZERO,
             respawn_tick: None,
         });
@@ -4836,6 +4854,7 @@ fn a_call_is_dropped_if_the_caller_dies_before_the_warp() {
     app.world_mut()
         .entity_mut(ship)
         .insert(ShipInactive::Destroyed {
+            end: ShipEnd::Explosion,
             at: Vec2::ZERO,
             respawn_tick: None,
         });
@@ -5261,6 +5280,7 @@ fn a_lost_contact_is_forgotten_when_the_ship_is_destroyed() {
     app.world_mut()
         .entity_mut(b)
         .insert(ShipInactive::Destroyed {
+            end: ShipEnd::Explosion,
             at: Vec2::ZERO,
             respawn_tick: None,
         });
@@ -10701,6 +10721,7 @@ fn a_pickup_without_room_on_arrival_stays_beside_the_ship() {
 #[test]
 fn ship_death_drops_items() {
     let mut app = empty_app();
+    spare_what_is_aboard(&mut app);
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     app.update();
     give_items(&mut app, ship, ItemKind::ShieldCharge, 2);
@@ -10764,6 +10785,7 @@ fn press_inventory(app: &mut App, ship: Entity, action: InventoryAction) {
 #[test]
 fn a_found_weapon_goes_into_the_hold_swaps_in_and_drops_on_death() {
     let mut app = empty_app();
+    spare_what_is_aboard(&mut app);
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     let rival = spawn_test_ship(&mut app, Vec2::new(40.0, 0.0));
     app.update();
@@ -13290,6 +13312,7 @@ fn an_extracted_ship_brings_its_loadout_out_and_comes_back_free() {
 #[test]
 fn a_destroyed_ship_loses_its_loadout() {
     let mut app = empty_app();
+    spare_what_is_aboard(&mut app);
     let ship = spawn_outfitted_ship(&mut app, Vec2::ZERO);
     destroy_ship(&mut app, ship);
     assert_eq!(app.world().get::<Haul>(ship), Some(&Haul::default()));
@@ -13341,6 +13364,7 @@ fn free_parts_leave_a_match_by_no_way() {
     assert_eq!(own.len(), 4);
 
     let mut app = empty_app();
+    spare_what_is_aboard(&mut app);
     let ship = spawn_ship_with(&mut app, Vec2::ZERO, mixed_loadout());
     app.update();
     assert_eq!(
@@ -13448,6 +13472,7 @@ fn the_free_loadout_drops_nothing() {
 #[test]
 fn a_cannon_found_with_the_free_ship_drops() {
     let mut app = empty_app();
+    spare_what_is_aboard(&mut app);
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     app.update();
     give_spare(&mut app, ship, WeaponKind::Cannon);
@@ -13552,6 +13577,7 @@ fn an_ai_ship_starts_with_gear_of_its_own_and_drops_it() {
             },
             ..default()
         });
+    spare_what_is_aboard(&mut app);
     app.finish();
     app.cleanup();
     start_match(&mut app);
@@ -13645,6 +13671,7 @@ fn an_extracted_ship_brings_out_the_modules_it_found() {
 #[test]
 fn a_destroyed_ship_drops_the_modules_it_found_for_others() {
     let mut app = empty_app();
+    spare_what_is_aboard(&mut app);
     let ship = spawn_outfitted_ship_with_found_pod(&mut app, Vec2::ZERO);
     destroy_ship(&mut app, ship);
     assert_eq!(
@@ -14199,6 +14226,7 @@ fn ai_ships_fight_or_flee_guards_by_the_odds_and_their_cargo() {
 #[test]
 fn destroyed_guard_ship_drops_a_little_and_is_cleared() {
     let mut app = empty_app();
+    spare_what_is_aboard(&mut app);
     let guard = spawn_test_squad(&mut app, GuardAlert::Lockdown, &[Vec2::ZERO], Vec2::Y)[0];
     app.update();
     // The first hit breaks the shield, the second the hull.
@@ -16353,6 +16381,7 @@ fn what_a_ship_leaves_behind_is_as_damaged_as_it_was() {
     let jets = damaged_part(Module::Jets(Jets::Basic), 50);
     for destroyed in [true, false] {
         let mut app = empty_app();
+        spare_what_is_aboard(&mut app);
         let ship = spawn_outfitted_ship(&mut app, Vec2::ZERO);
         damage_parts(&mut app, ship, 0.5, is_jets);
         damage_parts(&mut app, ship, 1.0, is_engine);
@@ -16365,7 +16394,10 @@ fn what_a_ship_leaves_behind_is_as_damaged_as_it_was() {
                 // On the nose, which has no part that can break.
                 point: Vec2::Y * 3.0,
                 direction: Vec2::NEG_Y,
-                area: HitArea::Point,
+                area: HitArea::Blast {
+                    centre: Vec2::Y * 3.0,
+                    radius: 0.1,
+                },
                 source: None,
             });
             for _ in 0..3 {
@@ -16687,4 +16719,365 @@ fn pilots_drill_every_family() {
             );
         }
     });
+}
+
+// --- How ships end -----------------------------------------------------------------------
+
+/// Leaves `ship` without a shield and so weak that any hit destroys it.
+fn weaken(app: &mut App, ship: Entity) {
+    let mut entity = app.world_mut().entity_mut(ship);
+    entity.get_mut::<Shield>().unwrap().charge = 0.0;
+    entity.get_mut::<Health>().unwrap().current = 0.05;
+    entity
+        .get_mut::<PartConditions>()
+        .unwrap()
+        .set_shares(&[0.0; 16]);
+}
+
+/// How `ship` ended, if it is destroyed.
+fn ship_end(app: &App, ship: Entity) -> Option<ShipEnd> {
+    match app.world().get::<ShipInactive>(ship)? {
+        ShipInactive::Destroyed { end, .. } => Some(*end),
+        ShipInactive::Aboard | ShipInactive::Extracted { .. } => None,
+    }
+}
+
+/// How a ship ends that `attack` brings down, 20 m ahead of the attacker at the origin.
+fn end_by(attack: impl FnOnce(&mut App, Entity, Entity)) -> ShipEnd {
+    let mut app = empty_app();
+    let attacker = spawn_test_ship(&mut app, Vec2::ZERO);
+    let target = spawn_test_ship(&mut app, Vec2::new(0.0, 20.0));
+    app.update();
+    weaken(&mut app, target);
+    attack(&mut app, attacker, target);
+    run_until(&mut app, 64 * 4, |app| ship_end(app, target).is_some());
+    let end = ship_end(&app, target).expect("destroyed");
+    let derelicts = match end {
+        ShipEnd::Explosion => 0,
+        ShipEnd::Derelict => 1,
+    };
+    assert_eq!(count::<Derelict>(&mut app), derelicts);
+    end
+}
+
+/// Fires `kind` at what is ahead, its trigger held for `ticks`.
+fn fire_ahead(app: &mut App, ship: Entity, kind: WeaponKind, ticks: u32) {
+    fit_weapon(app, ship, kind);
+    for fire in [true, false] {
+        app.world_mut().entity_mut(ship).insert(ShipInput {
+            aim: Vec2::Y,
+            fire,
+            ..default()
+        });
+        if fire {
+            run_ticks(app, ticks);
+        }
+    }
+}
+
+/// Bolts, weak charges and the mining laser leave a derelict; blasts and hard hits blow the
+/// ship up.
+#[test]
+fn what_brings_a_ship_down_decides_how_it_ends() {
+    use WeaponKind::{Cannon, ChargeCannon, GrenadeLauncher, MiningLaser};
+    for (weapon, held_ticks, end) in [
+        (Cannon, 2, ShipEnd::Derelict),
+        (MiningLaser, 20, ShipEnd::Derelict),
+        (ChargeCannon, 30, ShipEnd::Derelict),
+        (ChargeCannon, 96, ShipEnd::Explosion),
+        (GrenadeLauncher, 2, ShipEnd::Explosion),
+    ] {
+        let by_weapon = end_by(|app, ship, _| fire_ahead(app, ship, weapon, held_ticks));
+        assert_eq!(by_weapon, end, "{weapon:?} held for {held_ticks} ticks");
+    }
+    let by_rocket = end_by(|app, ship, _| {
+        give_items(app, ship, ItemKind::Rocket, 1);
+        launch_item(app, ship, ItemKind::Rocket, Vec2::Y);
+    });
+    assert_eq!(by_rocket, ShipEnd::Explosion);
+    let by_mine = end_by(|app, _, target| {
+        let mine = spawn_test_mine(app, pos(app, target) + Vec2::X * 4.0);
+        app.update();
+        hit(app, mine, 1000.0);
+    });
+    assert_eq!(by_mine, ShipEnd::Explosion);
+    for (speed, end) in [(11.0, ShipEnd::Derelict), (30.0, ShipEnd::Explosion)] {
+        let by_rock = end_by(|app, _, target| {
+            let rock = spawn_test_asteroid(app, pos(app, target) + Vec2::Y * 6.0, 2.0);
+            app.update();
+            set_velocity(app, rock, Vec2::NEG_Y * speed);
+        });
+        assert_eq!(by_rock, end, "a rock at {speed} m/s");
+    }
+}
+
+/// Four rockets and mines aboard go off with a single bolt.
+#[test]
+fn a_ship_full_of_rockets_and_mines_blows_up_from_a_bolt() {
+    for (each, end) in [(1, ShipEnd::Derelict), (2, ShipEnd::Explosion)] {
+        let by_bolt = end_by(|app, ship, target| {
+            give_items(app, target, ItemKind::Rocket, each);
+            give_items(app, target, ItemKind::Mine, each);
+            fire_ahead(app, ship, WeaponKind::Cannon, 2);
+        });
+        assert_eq!(by_bolt, end, "{each} of each");
+    }
+}
+
+/// What the only derelict holds behind its sealed hatches.
+fn sealed_loot(app: &mut App) -> Vec<kyper_sim::salvage::Loot> {
+    let mut loot = app.world_mut().query::<&kyper_sim::salvage::DerelictLoot>();
+    loot.single(app.world()).unwrap().0.clone()
+}
+
+/// Destroys `ship` with a weak hit on its core, so that it ends as a derelict.
+fn bring_down(app: &mut App, ship: Entity) {
+    let middle = pos(app, ship);
+    let mut entity = app.world_mut().entity_mut(ship);
+    entity.get_mut::<Shield>().unwrap().charge = 0.0;
+    entity.get_mut::<Health>().unwrap().current = 0.05;
+    hit_at(app, ship, 10.0, middle);
+    app.update();
+    assert_eq!(ship_end(app, ship), Some(ShipEnd::Derelict));
+}
+
+/// A derelict drifts on as the ship did and holds everything it carried, once: nothing lies
+/// about besides the canisters off its mounts, and nothing is left on the ship.
+#[test]
+fn a_ship_left_a_derelict_keeps_everything_and_drifts_on() {
+    use avian2d::prelude::{AngularVelocity, LinearVelocity};
+    use kyper_sim::salvage::Loot;
+    let mut app = empty_app();
+    // The light fitting has no mounts for canisters.
+    let loadout = Loadout {
+        fitting: LoadoutFitting::whole(&StockFitting::Medium.fitting()),
+        ..test_loadout()
+    };
+    let ship = spawn_ship_with(&mut app, Vec2::ZERO, loadout);
+    let jets = damaged_part(Module::Jets(Jets::Basic), 50);
+    damage_parts(&mut app, ship, 0.5, is_jets);
+    damage_parts(&mut app, ship, 1.0, is_engine);
+    let mut hold = app.world_mut().get_mut::<Hold>(ship).unwrap();
+    hold.set_crystals(common(12));
+    mount_canister(&mut app, ship, 0, 10);
+    let velocity = Vec2::new(6.0, 2.0);
+    app.world_mut()
+        .entity_mut(ship)
+        .insert((LinearVelocity(velocity), AngularVelocity(0.5)));
+    let conditions = app.world().get::<PartConditions>(ship).unwrap().clone();
+    let flown = app.world().get::<Fitting>(ship).unwrap().clone();
+    bring_down(&mut app, ship);
+
+    let (kind, drift, spin, kept, brought_down) = app
+        .world_mut()
+        .query::<(
+            &Derelict,
+            &LinearVelocity,
+            &AngularVelocity,
+            &PartConditions,
+            &BroughtDown,
+        )>()
+        .single(app.world())
+        .map(|(derelict, drift, spin, conditions, brought_down)| {
+            (
+                derelict.kind.clone(),
+                drift.0,
+                spin.0,
+                conditions.clone(),
+                *brought_down,
+            )
+        })
+        .unwrap();
+    assert_eq!(kind, DerelictKind::Ship(flown));
+    assert!(drift.distance(velocity) < 0.1, "{drift}");
+    assert!((spin - 0.5).abs() < 0.05, "{spin}");
+    assert_eq!(kept, conditions);
+    assert_eq!(brought_down.at_tick, tick(&app));
+
+    let module = |module| Loot::Module(module);
+    assert_eq!(
+        sealed_loot(&mut app),
+        [
+            Loot::Crystals {
+                kind: CrystalKind::Common,
+                units: 12
+            },
+            Loot::Item(ItemKind::ShieldCharge),
+            Loot::Weapon(WeaponKind::GrenadeLauncher),
+            module(Module::Bow(Bow::Basic)),
+            module(Module::Core(Core::Basic)),
+            module(Module::CargoPod),
+            module(Module::Stern),
+            Loot::DamagedPart(jets),
+            Loot::DamagedPart(jets),
+        ]
+    );
+    assert_eq!(pickups(&mut app), []);
+    let loose: Vec<Crystals> = canisters(&mut app)
+        .into_iter()
+        .map(|(_, canister)| canister.crystals)
+        .collect();
+    assert_eq!(loose, [common(10)], "off its mount");
+    assert!(app.world().get::<Hold>(ship).unwrap().gear().is_empty());
+    assert!(is_free(&app, ship));
+
+    // It comes back without them, and the derelict stays.
+    let respawn_ticks = app.world().resource::<ShipConfig>().respawn_ticks;
+    run_until(&mut app, respawn_ticks + 5, |app| {
+        app.world().get::<ShipInactive>(ship).is_none()
+    });
+    assert!(app.world().get::<ShipInactive>(ship).is_none(), "back");
+    assert_eq!(count::<Derelict>(&mut app), 1);
+}
+
+/// A hold full of small things has more of them than the ship has places for hatches: each has
+/// one all the same.
+#[test]
+fn a_derelict_ship_has_a_hatch_for_everything_aboard() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    give_items(&mut app, ship, ItemKind::Flare, 40);
+    bring_down(&mut app, ship);
+    assert_eq!(sealed_loot(&mut app).len(), 40);
+    let mut derelicts = app.world_mut().query::<&Derelict>();
+    assert_eq!(derelicts.single(app.world()).unwrap().spots.len(), 40);
+}
+
+/// Of what an exploding ship carried some flies off and the rest is gone; nothing is made up,
+/// and the free ship's parts don't drop.
+#[test]
+fn an_explosion_leaves_a_share_of_what_was_aboard() {
+    let mut app = empty_app();
+    let (mut flares, mut units, mut modules) = (0, 0, 0);
+    for _ in 0..10 {
+        let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+        app.update();
+        give_items(&mut app, ship, ItemKind::Flare, 20);
+        let mut hold = app.world_mut().get_mut::<Hold>(ship).unwrap();
+        hold.set_crystals(common(50));
+        destroy_ship(&mut app, ship);
+        assert_eq!(ship_end(&app, ship), Some(ShipEnd::Explosion));
+        assert!(app.world().get::<Hold>(ship).unwrap().gear().is_empty());
+        for pickup in pickups(&mut app) {
+            match pickup {
+                Pickup::Item(ItemKind::Flare) => flares += 1,
+                Pickup::Module(_) => modules += 1,
+                other => panic!("{other:?} was not aboard"),
+            }
+        }
+        units += canisters(&mut app)
+            .iter()
+            .map(|(_, canister)| canister.crystals.units())
+            .sum::<u32>();
+        let loose: Vec<Entity> = app
+            .world_mut()
+            .query_filtered::<Entity, Or<(With<Pickup>, With<Canister>, With<Ship>)>>()
+            .iter(app.world())
+            .collect();
+        for entity in loose {
+            app.world_mut().despawn(entity);
+        }
+    }
+    assert_eq!(count::<Derelict>(&mut app), 0);
+    assert_eq!(modules, 0);
+    assert_eq!(units, 10 * 20, "40 % of the crystals each time");
+    assert!((55..=105).contains(&flares), "about 80 of 200: {flares}");
+}
+
+/// A Guard ship ends by the same rule: brought down with bolts it leaves its own hull, with what
+/// it would have dropped inside.
+#[test]
+fn a_guard_ship_brought_down_leaves_a_derelict() {
+    use kyper_sim::salvage::Loot;
+    let mut app = empty_app();
+    let guard = spawn_test_squad(&mut app, GuardAlert::Lockdown, &[Vec2::ZERO], Vec2::Y)[0];
+    app.update();
+    bring_down(&mut app, guard);
+    let mut derelicts = app.world_mut().query::<&Derelict>();
+    let kind = &derelicts.single(app.world()).unwrap().kind;
+    assert!(matches!(kind, DerelictKind::GuardShip(_)), "{kind:?}");
+    let units = app.world().resource::<GuardConfig>().drop_crystals;
+    let crystals = Loot::Crystals {
+        kind: CrystalKind::Common,
+        units,
+    };
+    assert_eq!(sealed_loot(&mut app)[0], crystals);
+    let cleared_after = app.world().resource::<GuardConfig>().wreck_ticks;
+    run_ticks(&mut app, cleared_after + 2);
+    assert!(app.world().get_entity(guard).is_err(), "cleared");
+    assert_eq!(count::<Derelict>(&mut app), 1, "its derelict stays");
+}
+
+/// With permadeath the pilot of a derelict is out, and the kill is the shooter's, as with an
+/// explosion.
+#[test]
+fn bringing_a_ship_down_counts_as_a_kill() {
+    let mut app = empty_app();
+    app.world_mut().resource_mut::<MatchSettings>().death_rule = DeathRule::Permadeath;
+    let hunter = spawn_test_ship(&mut app, Vec2::ZERO);
+    let prey = spawn_test_ship(&mut app, Vec2::new(0.0, 20.0));
+    app.update();
+    app.world_mut()
+        .entity_mut(hunter)
+        .insert(Name::new("Hunter"));
+    weaken(&mut app, prey);
+    fire_ahead(&mut app, hunter, WeaponKind::Cannon, 2);
+    run_until(&mut app, 64, |app| ship_end(app, prey).is_some());
+    assert_eq!(ship_end(&app, prey), Some(ShipEnd::Derelict));
+    let inactive = app.world().get::<ShipInactive>(prey).unwrap();
+    assert!(inactive.is_out_for_good());
+    assert_eq!(app.world().get::<Tally>(hunter).unwrap().kills, 1);
+    let by = app.world().get::<Tally>(prey).unwrap().destroyed_by.clone();
+    assert_eq!(by, Some(Killer::Ship("Hunter".into())));
+}
+
+#[test]
+fn ai_salvages_the_derelict_of_a_destroyed_ship() {
+    let mut app = empty_app();
+    let prey = spawn_test_ship(&mut app, Vec2::new(-12.0, 15.0));
+    app.update();
+    give_items(&mut app, prey, ItemKind::RepairKit, 2);
+    bring_down(&mut app, prey);
+    // For good, so that it doesn't come back to fight.
+    app.world_mut().despawn(prey);
+    let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+    run_until(&mut app, 64 * 20, |app| {
+        item_count(app, ai, ItemKind::RepairKit) == 2
+    });
+    assert_eq!(item_count(&app, ai, ItemKind::RepairKit), 2);
+}
+
+/// Past the limit the oldest empty derelicts break up; those that hold something stay.
+#[test]
+fn surplus_empty_derelicts_break_up_the_oldest_first() {
+    let mut app = empty_app();
+    app.world_mut()
+        .resource_mut::<ShipEndConfig>()
+        .most_derelicts = 2;
+    let mut bring_down_at = |x: f32, flares: u32| {
+        let ship = spawn_test_ship(&mut app, Vec2::new(x, 0.0));
+        app.update();
+        give_items(&mut app, ship, ItemKind::Flare, flares);
+        bring_down(&mut app, ship);
+        app.world_mut().despawn(ship);
+        app.update();
+        let mut left: Vec<i32> = app
+            .world_mut()
+            .query_filtered::<&Transform, With<Derelict>>()
+            .iter(app.world())
+            .map(|transform| transform.translation.x.round() as i32)
+            .collect();
+        left.sort();
+        (left, count::<Breakup>(&mut app))
+    };
+    assert_eq!(bring_down_at(0.0, 1).0, [0]);
+    assert_eq!(bring_down_at(10.0, 0).0, [0, 10]);
+    assert_eq!(bring_down_at(20.0, 0), (vec![0, 20], 1));
+    assert_eq!(bring_down_at(30.0, 1).0, [0, 30]);
+    assert_eq!(
+        bring_down_at(40.0, 1).0,
+        [0, 30, 40],
+        "none of them is empty"
+    );
 }

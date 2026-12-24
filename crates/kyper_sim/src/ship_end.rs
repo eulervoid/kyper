@@ -147,8 +147,8 @@ pub(crate) fn plugin(app: &mut App) {
                     .before(crate::loadout::lose_loadouts_of_destroyed_ships)
                     .before(crate::ship::respawn_ships),
                 break_up_empty_derelicts
-                    .in_set(SimSet::Gameplay)
-                    .after(crate::inventory::take_from_hatches),
+                    .in_set(SimSet::Destruction)
+                    .after(crate::ship::respawn_ships),
             )
                 // Death is the server's call. A predicted death can't be rolled back: the
                 // server never had that `ShipInactive`, so there is no confirmed state to

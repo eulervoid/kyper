@@ -63,7 +63,7 @@ pub use scene_material::{
 pub use shield_material::{MAX_EDGES, MAX_STRIKES, ShieldMaterial, ShieldParams};
 pub use slice_rows::LampPlace;
 pub(crate) use slice_rows::{GpuInputs, SliceInputs};
-pub use star::{ShadowlessLamp, StarLooks};
+pub use star::{ShadowlessLamp, SolidScenery, StarLooks};
 pub use warp_material::{WarpMaterial, WarpParams};
 
 /// The render passes that prepare what the media are shaded from, between Bevy's prepass and

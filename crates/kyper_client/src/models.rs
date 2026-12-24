@@ -1,6 +1,6 @@
 //! Models built in CAD (`tools/cad`, written by its `build.py` into `assets/models`): the
 //! ships' turrets (one per weapon), the sentry and the other hazards, the derelicts, the
-//! evac transport, the canister, the mining rig and the items. The ships' modules and the
+//! evac transport, the base station, the canister, the mining rig and the items. The ships' modules and the
 //! GuardShips' hull are only loaded here, by [`load_module_model`]: `ship_model.rs` and
 //! `guards.rs` place them.
 //!
@@ -52,6 +52,9 @@ pub enum Model {
     Wreck,
     Satellite,
     Transport,
+    /// The base station as it starts, behind the base station screen (`base_station/exterior.rs`).
+    /// It stands along +Z and turns about it.
+    StationOutpost,
     Canister,
     RigBase,
     /// Spins and plunges from `RIG_BIT_SEAT`, along -Y; ships that drill show it too.
@@ -115,7 +118,7 @@ pub const DOCKING_UPPER_ARM_LENGTH: f32 = 2.0;
 pub const DOCKING_FOREARM_LENGTH: f32 = 1.9;
 
 impl Model {
-    const ALL: [Model; 33] = [
+    const ALL: [Model; 34] = [
         Model::MiningLaserTurret,
         Model::CannonTurret,
         Model::ChargeCannonTurret,
@@ -125,6 +128,7 @@ impl Model {
         Model::Wreck,
         Model::Satellite,
         Model::Transport,
+        Model::StationOutpost,
         Model::Canister,
         Model::RigBase,
         Model::RigBit,
@@ -162,6 +166,7 @@ impl Model {
             Model::Wreck => "wreck.glb",
             Model::Satellite => "satellite.glb",
             Model::Transport => "transport.glb",
+            Model::StationOutpost => "station_outpost.glb",
             Model::Canister => "canister.glb",
             Model::RigBase => "rig_base.glb",
             Model::RigBit => "rig_bit.glb",
@@ -189,11 +194,11 @@ impl Model {
         }
     }
 
-    /// Derelicts are solid bodies, always visible like rocks; everything else lives in the
+    /// Derelicts and the base station are solid bodies, always visible like rocks; everything else lives in the
     /// plane and fogs like a ship.
     fn sight_fog(self) -> SightFog {
         match self {
-            Model::Wreck | Model::Satellite => SightFog::Unfogged,
+            Model::Wreck | Model::Satellite | Model::StationOutpost => SightFog::Unfogged,
             Model::MiningLaserTurret
             | Model::CannonTurret
             | Model::ChargeCannonTurret
@@ -242,7 +247,7 @@ impl Model {
         match (self, lamp) {
             // A rig's lamps glare, so a drilling rig is seen from afar.
             (Model::RigBase, Lamp::Lens | Lamp::Hopper) => Blink::Bright(8.0),
-            (_, Lamp::Glow | Lamp::Lens | Lamp::Hopper) => Blink::Steady,
+            (_, Lamp::Glow | Lamp::Lens | Lamp::Window | Lamp::Hopper) => Blink::Steady,
             (_, Lamp::Beacon) => Blink::Bright(12.0),
             (_, Lamp::Chase(index)) => {
                 let step = RIG_CHASE_SECS / RIG_CHASE_LAMPS as f32;
@@ -270,6 +275,9 @@ impl Model {
             }
             (Model::Transport, Lamp::NavRed) => flash(1.2, 0.18, 0.0, 6.0),
             (Model::Transport, Lamp::NavGreen) => flash(1.2, 0.18, 0.6, 6.0),
+            // Slower than any ship's: it goes nowhere.
+            (Model::StationOutpost, Lamp::NavRed) => flash(3.0, 0.3, 0.0, 6.0),
+            (Model::StationOutpost, Lamp::NavGreen) => flash(3.0, 0.3, 1.5, 6.0),
             (Model::Wreck, Lamp::NavRed | Lamp::NavGreen) => flash(2.4, 0.5, 0.0, 5.0),
             (Model::Satellite, Lamp::NavRed | Lamp::NavGreen) => flash(1.7, 0.12, 0.3, 3.0),
             (
@@ -394,6 +402,7 @@ impl Surface {
             Some("team") => Surface::Team,
             Some("lamp.glow") => Surface::Lamp(Lamp::Glow),
             Some("lamp.lens") => Surface::Lamp(Lamp::Lens),
+            Some("lamp.window") => Surface::Lamp(Lamp::Window),
             Some("lamp.nav_red") => Surface::Lamp(Lamp::NavRed),
             Some("lamp.nav_green") => Surface::Lamp(Lamp::NavGreen),
             Some("lamp.signal") => Surface::Lamp(Lamp::Signal),
@@ -427,6 +436,8 @@ enum Lamp {
     Glow,
     /// Headlights, searchlights, guide and runway lights.
     Lens,
+    /// A window of the base station with somebody in.
+    Window,
     NavRed,
     NavGreen,
     /// A canister's lamps, which say what state it is in ([`CanisterSignal`]).
@@ -1395,6 +1406,8 @@ mod tests {
             );
             assert_eq!(load(model).team_paint.is_some(), painted, "{model:?}");
         }
+        let found = lamps(Model::StationOutpost);
+        assert!(found.contains(&Lamp::Window), "StationOutpost: {found:?}");
         // Six containers, filling front to back a pair at a time, each strip across the
         // hull, starting inboard.
         for model in [Model::Transport] {
@@ -1435,6 +1448,39 @@ mod tests {
             "{:?}",
             fills[0].shape
         );
+    }
+
+    /// Where the base station's modules will go (`mounts` in `tools/cad/kyper_cad/station.py`): each
+    /// a node of its name, on the outside, facing away from the axis.
+    #[test]
+    fn the_station_has_its_mounts() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("assets/models")
+            .join(Model::StationOutpost.file_name());
+        let (document, _, _) = gltf::import(path).unwrap();
+        let station = document.nodes().find(|node| {
+            let name = node.name().unwrap_or_default();
+            name == "station_outpost"
+        });
+        let station = station.expect("the root is the station");
+        let to_z_up = Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2)
+            * Mat4::from_cols_array_2d(&station.transform().matrix());
+        for name in [
+            "mount.fabricator.ship_parts",
+            "mount.fabricator.weapons",
+            "mount.fabricator.equipment",
+            "mount.arm.1",
+            "mount.arm.2",
+            "mount.berth",
+        ] {
+            let mount = station.children().find(|node| node.name() == Some(name));
+            let mount = mount.unwrap_or_else(|| panic!("no {name}"));
+            let transform = to_z_up * Mat4::from_cols_array_2d(&mount.transform().matrix());
+            let place = transform.transform_point3(Vec3::ZERO).xy();
+            let outwards = transform.transform_vector3(Vec3::Z).xy();
+            assert!(place.length() > 4.0, "{name} at {place}");
+            assert!(outwards.dot(place.normalize()) > 0.99, "{name}: {outwards}");
+        }
     }
 
     #[test]

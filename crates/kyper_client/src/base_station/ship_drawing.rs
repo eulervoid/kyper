@@ -29,7 +29,7 @@ use crate::ship_model::{ShipModelAssets, ShipModelLayout, insert_ship_model};
 use crate::ui::{self, TEXT_SIZE, UiFont, colors};
 
 /// The sheet's size on the screen (logical px).
-pub(super) const SHEET_SIZE: Vec2 = Vec2::new(322.0, 346.0);
+pub(super) const SHEET_SIZE: Vec2 = Vec2::new(290.0, 346.0);
 /// How large a ship is drawn (px per metre): the largest at which it fits on the sheet. Whole
 /// pixels, for the sheet's grid.
 const SCALES: [f32; 6] = [72.0, 66.0, 60.0, 56.0, 52.0, 48.0];

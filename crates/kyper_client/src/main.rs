@@ -70,6 +70,9 @@ mod warp;
 use bindings::{DeviceBindings, ShipBindings};
 use roster::{InputDevice, Roster, RosterSlot};
 
+/// The smallest window (logical px): the base station's panel, with the station beside it.
+const MIN_WINDOW_SIZE: Vec2 = Vec2::new(1280.0, 720.0);
+
 fn main() -> AppExit {
     gamepad_mappings::install();
     let asset_root = asset_root();
@@ -88,6 +91,11 @@ fn main() -> AppExit {
             primary_window: Some(Window {
                 title: "Kyper".into(),
                 resolution,
+                resize_constraints: bevy::window::WindowResizeConstraints {
+                    min_width: MIN_WINDOW_SIZE.x,
+                    min_height: MIN_WINDOW_SIZE.y,
+                    ..default()
+                },
                 ..default()
             }),
             ..default()

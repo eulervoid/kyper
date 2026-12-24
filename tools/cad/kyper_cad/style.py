@@ -67,6 +67,7 @@ GLOW = Material("lamp.glow", Color("#c8ecff"), LAMP)  # engine cores
 LENS = Material("lamp.lens", Color("#fff1d0"), LAMP)  # headlights, searchlights, guide lights
 NAV_RED = Material("lamp.nav_red", Color("#ff4a3d"), LAMP)  # navigation light, left
 NAV_GREEN = Material("lamp.nav_green", Color("#4dff88"), LAMP)  # navigation light, right
+WINDOW = Material("lamp.window", Color("#ffb45c"), LAMP)  # the base station's windows with somebody in
 SIGNAL = Material("lamp.signal", Color("#ffb13b"), LAMP)  # a canister's lamps, blinking by its state
 BEACON = Material("lamp.beacon", Color("#ff9a1f"), LAMP)  # a mining rig's turning beacon
 HOPPER = Material("lamp.hopper", Color("#5cf0c8"), LAMP)  # a mining rig's hopper rim, lit in its vein's colour
@@ -95,4 +96,4 @@ CARGO = [Material(f"cargo.{n}", Color(f"#66ffc{n}"), LAMP) for n in range(6)]
 # `CARGO`), hidden until the container is shot open.
 BREACH = [Material(f"breach.{n}", Color(f"#2b201{n}"), BURNT) for n in range(6)]
 
-ALL = [HULL, PLATE, PANEL, DARK, TEAL, PEACH, COPPER, HAZARD, MARK, CLAMP, ALERT, OBSIDIAN, GLASS, SOLAR_CELL, GLOW, LENS, NAV_RED, NAV_GREEN, SIGNAL, BEACON, HOPPER, SCORCH, FOIL, TEAM, *BLEACHED, *CHASE, *CARGO, *BREACH]
+ALL = [HULL, PLATE, PANEL, DARK, TEAL, PEACH, COPPER, HAZARD, MARK, CLAMP, ALERT, OBSIDIAN, GLASS, SOLAR_CELL, GLOW, LENS, NAV_RED, NAV_GREEN, WINDOW, SIGNAL, BEACON, HOPPER, SCORCH, FOIL, TEAM, *BLEACHED, *CHASE, *CARGO, *BREACH]

@@ -4,7 +4,7 @@
     cd tools/cad && uv run python build.py --finishes
 
 Writes the models (`MODELS`: the ships' turrets and modules, the hazards, the Guards, the
-items, sentry, derelicts, transport and its docking arms, canister, mining rig and clamp arms) straight to the
+items, sentry, derelicts, transport and its docking arms, base station, canister, mining rig and clamp arms) straight to the
 client's `assets/models/`. Naming models builds only those. Builds run in parallel. With
 `--render`, Blender renders previews of them into the given directory (see `render.py`).
 `--finishes` builds nothing: it writes the finishes in `style.py` into the exported models.
@@ -19,7 +19,7 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 
 from build123d import export_gltf
 
-from kyper_cad import bow, canister, clamp, derelicts, hazards, items, modules, rig, sentry, style, transport, turrets
+from kyper_cad import bow, canister, clamp, derelicts, hazards, items, modules, rig, sentry, station, style, transport, turrets
 
 BLENDER = "/Applications/Blender.app/Contents/MacOS/Blender"
 MODELS_DIR = pathlib.Path(__file__).resolve().parents[2] / "crates/kyper_client/assets/models"
@@ -37,6 +37,7 @@ MODELS = {
     "transport": transport.transport,
     "docking_upper_arm": transport.docking_upper_arm,
     "docking_forearm": transport.docking_forearm,
+    "station_outpost": station.outpost,
     "canister": canister.canister,
     "rig_base": rig.base,
     "rig_bit": rig.bit,
@@ -126,8 +127,10 @@ RENDER_WORKERS = 3
 
 
 def build_model(name):
-    # Seen at gameplay zoom: coarse enough to keep the triangle count down.
-    return export(MODELS[name](), MODELS_DIR / f"{name}.glb", linear_deflection=4.0, angular_deflection=0.35)
+    # Seen at gameplay zoom: coarse enough to keep the triangle count down. The station is seen from
+    # further away, and most of it is thin rods.
+    linear, angular = (6.0, 0.6) if name == "station_outpost" else (4.0, 0.35)
+    return export(MODELS[name](), MODELS_DIR / f"{name}.glb", linear_deflection=linear, angular_deflection=angular)
 
 
 def render_previews(preview_dir, models):

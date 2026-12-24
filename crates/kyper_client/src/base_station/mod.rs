@@ -1,8 +1,9 @@
 //! The base station, the first screen and the one around every match (`docs/PLAN.md` §11.8):
 //! the local players put their loadouts together, trade, set the match up and launch.
 //!
-//! One panel that never moves: tabs on top, the open tab's page, and below it the details of
-//! what is focused beside what launching does. The tabs:
+//! One panel that never moves, with the station itself beside it ([`exterior`]): tabs on top, the
+//! open tab's page, and below it the details of what is focused beside what launching does. The
+//! tabs:
 //! - **Loadout** ([`loadout_tab`]): the stash, what the hold takes in, and the ship with its
 //!   slots.
 //! - **Trade** ([`trade_tab`]): the stash to sell from, and everything there is to buy.
@@ -26,6 +27,7 @@ mod catalog;
 #[cfg(test)]
 mod click;
 mod color_swatches;
+mod exterior;
 mod fitting_stats;
 mod loadout_draft;
 mod loadout_tab;
@@ -72,6 +74,7 @@ pub(crate) use ship_drawing::{PREVIEW_ORIGIN, preview_camera};
 
 pub fn plugin(app: &mut App) {
     app.add_plugins((
+        exterior::plugin,
         fitting_stats::plugin,
         loadout_tab::plugin,
         trade_tab::plugin,
@@ -313,7 +316,9 @@ enum LaunchText {
 #[derive(Component)]
 struct LaunchButton;
 
-const PANEL_WIDTH: f32 = 1122.0;
+/// As narrow as the LOADOUT tab gets, so that in the smallest window (`crate::MIN_WINDOW_SIZE`)
+/// the station still has room beside it.
+const PANEL_WIDTH: f32 = 1047.0;
 /// So that the last row that shows of a longer list is cut in half, which says that there is more.
 const PANEL_HEIGHT: f32 = 613.0;
 /// Room for the details' longest texts, six lines.
@@ -321,7 +326,7 @@ const DETAILS_HEIGHT: f32 = 93.0;
 /// Kept free while there are no hints, and never pushed by the details above.
 const KEY_HINTS_HEIGHT: f32 = 14.0;
 const FOOTER_HEIGHT: f32 = DETAILS_HEIGHT + GAP / 2.0 + KEY_HINTS_HEIGHT;
-const LAUNCH_WIDTH: f32 = 352.0;
+const LAUNCH_WIDTH: f32 = 300.0;
 /// Icons a little larger than the HUD's in the lists, to sit with the rows' text, and four
 /// times the HUD's in the details.
 const ICON_SIZE: f32 = 16.0;
@@ -345,13 +350,23 @@ fn spawn_base_station(
         .spawn((
             Name::new("Base station"),
             DespawnOnExit(GameState::BaseStation),
-            ui::screen(),
+            // The panel and the station beside it, together in the middle of a wide screen.
+            Node {
+                width: percent(100),
+                height: percent(100),
+                padding: UiRect::horizontal(px(GAP * 1.5)),
+                column_gap: px(GAP * 1.5),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            },
         ))
         .with_children(|screen| {
             let mut panel = screen.spawn(ui::panel(PANEL_WIDTH));
-            panel
-                .entry::<Node>()
-                .and_modify(|mut node| node.height = px(PANEL_HEIGHT));
+            panel.entry::<Node>().and_modify(|mut node| {
+                node.height = px(PANEL_HEIGHT);
+                node.flex_shrink = 0.0;
+            });
             panel.with_children(|panel| {
                 spawn_header(panel, font);
                 panel.spawn(ui::rule());
@@ -361,7 +376,7 @@ fn spawn_base_station(
                         flex_grow: 1.0,
                         flex_basis: px(0),
                         min_height: px(0),
-                        column_gap: px(GAP * 2.0),
+                        column_gap: px(GAP * 1.5),
                         ..default()
                     },
                 ));
@@ -404,6 +419,7 @@ fn spawn_base_station(
                         spawn_launch(footer, font);
                     });
             });
+            screen.spawn(exterior::station_area());
         });
 }
 

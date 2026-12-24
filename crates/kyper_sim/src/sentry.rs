@@ -208,7 +208,7 @@ pub(crate) fn plugin(app: &mut App) {
             (
                 set_sentries
                     .in_set(SimSet::Control)
-                    .after(crate::depot::set_depots)
+                    .after(crate::synthesizer::set_synthesizers)
                     .run_if(is_authoritative),
                 (
                     choose_targets.run_if(is_authoritative),

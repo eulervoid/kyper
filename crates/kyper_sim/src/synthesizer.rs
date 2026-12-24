@@ -340,7 +340,7 @@ pub(crate) fn plugin(app: &mut App) {
 /// A press of the item button with a synthesizer sets it where [`SynthesizerGround::site`] says,
 /// and it leaves the hold.
 #[expect(clippy::type_complexity)]
-fn set_synthesizers(
+pub(crate) fn set_synthesizers(
     mut commands: Commands,
     tug_config: Res<TugConfig>,
     ground: SynthesizerGround,

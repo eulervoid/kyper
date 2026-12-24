@@ -8,7 +8,7 @@ use kyper_sim::prelude::*;
 use kyper_sim::sentry::endangers;
 
 use crate::hud::HudNotice;
-use crate::input::ItemUsed;
+use crate::input::{ItemUsed, WriteShipInput};
 use crate::lighting::{
     HOSTILE_SEARCHLIGHT_COLOR, PEACEFUL_SEARCHLIGHT_COLOR, SEARCHLIGHT_COLOR, SceneMaterial,
 };
@@ -21,12 +21,13 @@ use crate::{GameState, LocalShip};
 pub fn plugin(app: &mut App) {
     app.register_required_components::<Sentry, SentryStance>()
         .add_systems(
-            Update,
-            (
-                (take_stances, colour_lamps).chain(),
-                explain_refused_sentries.run_if(in_state(GameState::Match)),
-            ),
-        );
+            PreUpdate,
+            // Before the fixed update takes the kit out of the hold and counts the sentry.
+            explain_refused_sentries
+                .after(WriteShipInput)
+                .run_if(in_state(GameState::Match)),
+        )
+        .add_systems(Update, (take_stances, colour_lamps).chain());
 }
 
 /// What a sentry is to the players of this client. In split screen they share its light, so it

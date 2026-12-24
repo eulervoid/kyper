@@ -746,6 +746,8 @@ impl DeviceBindings<'_, '_> {
 
 #[cfg(test)]
 mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+
     use super::*;
     use BoundInput::{Key, Mouse, Pad};
     use ShipAction::*;
@@ -1012,5 +1014,51 @@ mod tests {
         let bindings = SavedControls::from_file(file, Storage::Nowhere).bindings(KEYBOARD);
         let changes: Vec<_> = bindings.changes().collect();
         assert_eq!(changes, [(Brake, Key(KeyCode::KeyB))]);
+    }
+
+    /// A run of the game with its controls in `path`, and a controller that connects.
+    fn run(path: &Path) -> (App, Entity) {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, plugin))
+            // Instead of the player's own, before anything is saved.
+            .insert_resource(SavedControls::load_from(path.to_path_buf()));
+        app.update();
+        let pad = (Name::new("Test pad"), Gamepad::default());
+        let pad = app.world_mut().spawn(pad).id();
+        app.update();
+        (app, pad)
+    }
+
+    #[test]
+    fn a_change_is_saved_and_the_next_run_has_it() {
+        let directory = directory("runs");
+        let path = directory.join("controls.ron");
+        let (mut app, pad) = run(&path);
+        assert!(!path.exists(), "nothing changed yet");
+        let choice = LayoutChoice::Chosen(ButtonLayout::PlayStation);
+        app.world_mut()
+            .run_system_once(move |mut types: ControllerTypes| types.choose(pad, choice))
+            .unwrap();
+        app.world_mut()
+            .resource_mut::<SavedControls>()
+            .assign(XBOX, Brake, Pad(GamepadButton::North))
+            .unwrap();
+        app.update();
+
+        let (mut app, pad) = run(&path);
+        assert_eq!(app.world().get::<LayoutChoice>(pad), Some(&choice));
+        let controls = app.world().resource::<SavedControls>();
+        let brake = controls.bindings(XBOX).input(Brake);
+        assert_eq!(brake, Some(Pad(GamepadButton::North)));
+
+        app.world_mut()
+            .run_system_once(move |mut types: ControllerTypes| {
+                types.choose(pad, LayoutChoice::Detected);
+            })
+            .unwrap();
+        app.update();
+        let (app, pad) = run(&path);
+        assert_eq!(app.world().get::<LayoutChoice>(pad), None);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }

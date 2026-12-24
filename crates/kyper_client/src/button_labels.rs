@@ -293,30 +293,20 @@ impl ButtonLabels<'_, '_> {
         }
     }
 
-    /// What the connected gamepads print on `button`, for prompts to whoever presses first:
-    /// `(A) / (CROSS)`.
-    pub fn connected(&self, button: PadButton) -> String {
-        self.on_connected(|layout| Some(layout.position(button)))
-    }
-
-    /// What the connected gamepads print on the button of the ship's action, like
-    /// [`Self::connected`].
+    /// What the connected gamepads print on the button of the ship's action, for prompts to
+    /// whoever presses first: `(A) / (CROSS)`.
     pub fn connected_action(&self, action: ShipAction) -> String {
-        self.on_connected(
-            |layout| match self.bindings.of_layout(layout).input(action) {
-                Some(BoundInput::Pad(button)) => Some(button),
-                Some(BoundInput::Key(_) | BoundInput::Mouse(_)) | None => None,
-            },
-        )
-    }
-
-    fn on_connected(&self, button: impl Fn(ButtonLayout) -> Option<GamepadButton>) -> String {
         let labels: BTreeSet<&str> = self
             .bindings
             .layouts
             .connected()
             .into_iter()
-            .filter_map(|layout| Some(layout.label(button(layout)?)))
+            .filter_map(
+                |layout| match self.bindings.of_layout(layout).input(action)? {
+                    BoundInput::Pad(button) => Some(layout.label(button)),
+                    BoundInput::Key(_) | BoundInput::Mouse(_) => None,
+                },
+            )
             .collect();
         labels
             .into_iter()
@@ -438,7 +428,7 @@ mod tests {
                 let label = |pad| labels.label(InputDevice::Gamepad(pad), "", PadButton::Confirm);
                 (
                     [detected, chosen].map(label),
-                    labels.connected(PadButton::Cancel),
+                    labels.connected_action(ShipAction::HoldHeading),
                 )
             })
             .unwrap();

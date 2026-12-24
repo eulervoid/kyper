@@ -37,8 +37,8 @@ const COMPACT_GEM_RADIUS: f32 = 0.25;
 /// A chunk of several units is this power of their number as big as a single one: a little
 /// more than by volume, so that 2 and 6 units can be told apart...
 const GEM_GROWTH: f32 = 0.4;
-/// ...up to this many times as big (about 30 units).
-const MAX_GEM_SCALE: f32 = 3.9;
+/// ...up to this many times as big (about 16 units), or it would dwarf a ship's modules.
+const MAX_GEM_SCALE: f32 = 3.0;
 /// The light of the crystals in a rock shines from its middle, this far (m) past its surface.
 /// One per rock: every light costs per pixel. A motherlode's reaches much farther, so it is
 /// told from afar.

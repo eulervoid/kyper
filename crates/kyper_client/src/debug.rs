@@ -2049,19 +2049,15 @@ fn drop_items(
             Vec2::new(index as f32 * 1.2 - 1.2, -4.5),
         )
     });
-    // Loose crystals of each kind, clear of the ship: a row of chunks of growing size.
-    let crystals = CrystalKind::BY_WORTH
-        .into_iter()
-        .enumerate()
-        .flat_map(|(row, kind)| {
-            [1, 3, 6, 30]
-                .into_iter()
-                .enumerate()
-                .map(move |(column, units)| {
-                    let offset = Vec2::new(-12.5 + column as f32 * 1.4, 3.0 - row as f32 * 1.6);
-                    (Pickup::Crystals { kind, units }, offset)
-                })
-        });
+    // Loose crystals of each kind beside the ship, each a row of chunks of different sizes.
+    let chunks = [6, 3, 1, 30].into_iter().enumerate();
+    let kinds = CrystalKind::BY_WORTH.into_iter().enumerate();
+    let crystals = kinds.flat_map(|(row, kind)| {
+        chunks.clone().map(move |(column, units)| {
+            let offset = Vec2::new(4.0 + column as f32 * 1.5, 3.0 - row as f32 * 1.5);
+            (Pickup::Crystals { kind, units }, offset)
+        })
+    });
     let found = valuables.chain(materials).chain(crystals);
     for (pickup, offset) in drops.into_iter().chain(modules).chain(found) {
         let position = ship.0 + offset;

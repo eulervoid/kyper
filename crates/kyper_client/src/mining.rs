@@ -555,7 +555,7 @@ fn run_rig_lights(
                 RigLight::Hopper => LightPool {
                     radius: HOPPER_LIGHT_RADIUS,
                     brightness: HOPPER_LIGHT_BRIGHTNESS,
-                    color: substances.map_or(LinearRgba::BLACK, |kind| substance_light(kind)),
+                    color: substances.map_or(LinearRgba::BLACK, substance_light),
                 },
                 RigLight::Press => {
                     let Some(press) = press else { continue };

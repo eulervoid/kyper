@@ -1,5 +1,5 @@
 //! What substances look like, in rocks and loose. Each kind has a look of its own that shows
-//! without its colour (PLAN §6.2): Brack is a metal, Halcene a crystal, Morvane a liquid.
+//! without its colour (PLAN §6.2): Brack is a mineral, Halcene a crystal, Morvane a liquid.
 //!
 //! In a rock they show all over its surface as veins the rock shader draws
 //! (`lighting/vein_surface.wesl`), the more the richer it is ([`Richness`]): seams, shards, or

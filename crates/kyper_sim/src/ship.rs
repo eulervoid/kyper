@@ -256,7 +256,8 @@ impl ShipConfig {
     }
 }
 
-/// Tells when ships whose run ends come back.
+/// Tells when ships whose run ends come back. Only for authoritative systems: a network client
+/// may be without a [`RunningMatch`].
 #[derive(SystemParam)]
 pub(crate) struct NextRuns<'w, 's> {
     tick: Res<'w, SimTick>,

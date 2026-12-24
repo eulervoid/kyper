@@ -9,7 +9,7 @@
 //! seems to carry something they finish off with weak hits, which leave it a derelict.
 //! Then it gets out in time: with a full-ish hold, or while an extraction still fits before
 //! the match ends (with precious cargo, before the Lockdown), it flies to an extraction zone,
-//! calls a transport and docks with it, or in respawn matches tethers it and loads it. Then it
+//! calls a transport and docks with it. Then it
 //! shoots a scavenger that carries off crystals, or searches where it lost the enemy it fought or where it heard something it can't see (PLAN
 //! §7.5). While no transport can be called, it stashes a full-ish hold in a canister.
 //!
@@ -45,7 +45,8 @@
 //! keeps them off rocks, mines and sentries' reach, `hiding` tells where it is dark and who
 //! could see them there, `sentries` is what they remember of those,
 //! `progress` notices when they are stuck, `routes` tells how long and dangerous a way is;
-//! `loot` judges what to take, `gear` rolls what they start with, `temperament` makes them
+//! `loot` judges what to take, `gear` rolls what they start with, `next_run` brings them back
+//! for another run, `temperament` makes them
 //! differ.
 
 mod combat;
@@ -57,6 +58,7 @@ mod goals;
 mod hiding;
 mod items;
 mod loot;
+mod next_run;
 mod progress;
 mod routes;
 mod sentries;
@@ -71,24 +73,27 @@ use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::hold::Hold;
 use crate::input::CarriedCanister;
 use crate::loadout::{Gear, Loadout, LoadoutFitting};
-use crate::machine::{Machine, MachineKind};
+use crate::machine::MachineKind;
 use crate::match_loop::MatchSettings;
 use crate::megastructure::MegastructureFootprint;
 use crate::mine::Mine;
 use crate::rng::SimRng;
 use crate::seeker::Seeker;
-use crate::ship::{Ship, ShipConfig, ShipInactive, nearest_distance, spawn_ship};
+use crate::ship::{Ship, ShipConfig, nearest_distance, spawn_ship};
 use crate::weapon::{WeaponKind, Weapons};
 use crate::{SimSet, is_authoritative};
 pub(crate) use combat::fight_trigger;
 pub use combat::{CircleDirection, StationaryFighter, Weave};
-pub use config::{AiConfig, NextRunConfig};
+pub use config::AiConfig;
 use flying::fly_to_goals;
 use foes::Foe;
 pub use gear::StartingGearOdds;
 pub(crate) use goals::choose_goals;
 use hiding::{QuietWay, Suspicion};
 pub(crate) use items::use_items;
+pub use next_run::NextRunConfig;
+pub(crate) use next_run::start_next_runs;
+use next_run::{equip_miners_for_next_run, plan_next_run};
 use progress::{FledRival, GivenUp, Progress};
 use sentries::KnownSentry;
 pub(crate) use steering::{Airspace, Craft, FlightCourse};
@@ -101,6 +106,9 @@ pub struct AiPilot {
     pub temperament: Temperament,
     pub goal: AiGoal,
     pub next_think_tick: u64,
+    /// When it flies its next run ([`AiConfig::next_run`]): only while its ship is out of play,
+    /// and there is time for one.
+    pub next_run_tick: Option<u64>,
     /// Current misjudgement of the intercept point (rad), within `AiConfig::aim_error`.
     pub aim_error: f32,
     /// It launches or drops no item before this tick.
@@ -158,6 +166,7 @@ impl Default for AiPilot {
             temperament: Temperament::default(),
             goal: AiGoal::Idle,
             next_think_tick: 0,
+            next_run_tick: None,
             aim_error: 0.0,
             next_launch_tick: 0,
             machines: Vec::new(),
@@ -438,33 +447,15 @@ pub(crate) fn plugin(app: &mut App) {
                 .in_set(SimSet::Input)
                 .before(crate::input::sanitize_inputs)
                 .run_if(is_authoritative),
-        );
-}
-
-/// Hands a miner that comes back for another run ([`AiConfig::next_run`]) machines for another
-/// operation: the first is over early in the match, and the others would have nothing to come
-/// across after that. If some of its last one still stand, it goes on with those.
-fn equip_miners_for_next_run(
-    config: Res<AiConfig>,
-    mut rng: ResMut<SimRng>,
-    mut back_in_play: RemovedComponents<ShipInactive>,
-    machines: Query<&Machine>,
-    mut pilots: Query<(&Name, &AiPilot, &mut Hold), Without<ShipInactive>>,
-) {
-    for ship in back_in_play.read() {
-        let Ok((name, pilot, mut hold)) = pilots.get_mut(ship) else {
-            continue;
-        };
-        if pilot.temperament != Temperament::Miner
-            || machines.iter().any(|machine| machine.owner.is(name))
-        {
-            continue;
-        }
-        hold.put_gear(&Gear {
-            items: config.starting_gear.roll_operation(&mut rng),
-            ..default()
-        });
-    }
+        )
+        .add_systems(
+            FixedUpdate,
+            // The server's call, like a ship's end (`ship_end`).
+            start_next_runs
+                .in_set(SimSet::Destruction)
+                .run_if(is_authoritative),
+        )
+        .add_observer(plan_next_run);
 }
 
 pub fn spawn_ai_ship(commands: &mut Commands, config: &ShipConfig, position: Vec2) -> Entity {

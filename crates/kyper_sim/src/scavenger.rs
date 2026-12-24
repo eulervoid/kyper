@@ -85,7 +85,7 @@ pub(crate) fn plugin(app: &mut App) {
                 burst_destroyed_nests
                     .in_set(SimSet::Destruction)
                     // Both draw from `SimRng`.
-                    .after(crate::ship::respawn_ships),
+                    .after(crate::ai::start_next_runs),
                 deliver_loot
                     .in_set(SimSet::Gameplay)
                     .after(crate::docking::carry_callers)

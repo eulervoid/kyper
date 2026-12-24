@@ -151,7 +151,7 @@ pub mod prelude {
         makes_itself_known,
     };
     pub use crate::match_loop::{
-        DeathRule, MAX_SHIPS, MatchResults, MatchSettings, MatchState, PLAYER_SPAWNS, PlaceWorld,
+        MAX_SHIPS, MatchResults, MatchSettings, MatchState, PLAYER_SPAWNS, PlaceWorld,
         RunningMatch, ShipFate, ShipResult, player_name,
     };
     pub use crate::material::{MaterialKind, Materials};
@@ -231,7 +231,7 @@ pub enum SimSet {
     Projectiles,
     /// Apply damage, emit `Destroyed`.
     Damage,
-    /// React to destruction (splitting, ship death, respawn).
+    /// React to destruction (splitting, ship death), and AI pilots' next runs.
     Destruction,
     /// Everything else (arena, resources, ...).
     Gameplay,
@@ -258,7 +258,7 @@ pub enum SimRole {
     /// syncing and drives [`SimTick`].
     Server,
     /// Network client: predicts, but never makes decisions the server owns (spawning and
-    /// despawning entities, shots aside; respawn locations). Netcode-owned like `Server`.
+    /// despawning entities, shots aside; where AI pilots' next runs start). Netcode-owned like `Server`.
     Client,
 }
 

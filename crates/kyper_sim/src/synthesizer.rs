@@ -461,7 +461,6 @@ fn draw_in_brought_canisters(
                     nearest_collecting_transport(
                         transports.iter(),
                         &transport_config,
-                        tick.0,
                         at.0,
                         transport_config.canister_pull_range,
                     )

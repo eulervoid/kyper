@@ -606,8 +606,7 @@ fn next_rift(
         TransportState::Aborted { .. }
         | TransportState::Waiting { .. }
         | TransportState::Docking { .. }
-        | TransportState::Berthing { .. }
-        | TransportState::Loading { .. } => return None,
+        | TransportState::Berthing { .. } => return None,
     };
     (secs_left < OPENING_SECS).then_some((rift, secs_left))
 }

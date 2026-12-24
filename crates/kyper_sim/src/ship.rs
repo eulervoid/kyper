@@ -1,11 +1,7 @@
 use avian2d::prelude::*;
-use bevy::{
-    ecs::{query::QueryData, system::SystemParam},
-    prelude::*,
-};
+use bevy::{ecs::query::QueryData, prelude::*};
 use serde::{Deserialize, Serialize};
 
-use crate::ai::{AiConfig, AiPilot};
 use crate::beam::{BeamConfig, TractorBeam};
 use crate::canister::CanisterConfig;
 use crate::canister_mount::CanisterMounts;
@@ -18,7 +14,6 @@ use crate::collision_assist::{
 use crate::crystal::Crystals;
 use crate::drill::UnitProgress;
 use crate::fitting::Fitting;
-use crate::guards::GuardShip;
 use crate::health::{Health, Shield};
 use crate::hold::{Hold, HoldConfig, kilograms};
 use crate::input::{PointHeading, PreviousShipInput, ShipInput, Steering};
@@ -27,7 +22,7 @@ use crate::item::ItemUse;
 use crate::light::{Exposure, Observable, Sight};
 use crate::loadout::{Haul, Loadout, TakenIn};
 use crate::machine::Packing;
-use crate::match_loop::{DeathRule, MatchSettings, MatchState, RunningMatch};
+use crate::match_loop::MatchState;
 use crate::obstacle::Obstacles;
 use crate::part_damage::PartConditions;
 use crate::rng::SimRng;
@@ -156,12 +151,9 @@ pub enum Brake {
 #[derive(Component, Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 pub enum ShipInactive {
-    /// `respawn_tick` is `None` if it is out until the next match: with permadeath, but for
-    /// AI ships with time for another run ([`AiConfig::next_run`]).
     Destroyed {
         at: Vec2,
         end: ShipEnd,
-        respawn_tick: Option<u64>,
     },
     /// In the arms of its transport, which is on its way out of the arena. The run ends
     /// with [`ShipInactive::Extracted`] once it leaves, or [`ShipInactive::Destroyed`] if
@@ -170,26 +162,14 @@ pub enum ShipInactive {
     /// Ended the run by leaving on a transport or with a warp beacon, banking `banked`.
     Extracted {
         banked: Crystals,
-        respawn_tick: Option<u64>,
     },
 }
 
 impl ShipInactive {
-    /// When the ship starts its next run; `None` while that isn't decided yet, or if it
-    /// never does.
-    pub fn respawn_tick(&self) -> Option<u64> {
-        match *self {
-            ShipInactive::Destroyed { respawn_tick, .. }
-            | ShipInactive::Extracted { respawn_tick, .. } => respawn_tick,
-            ShipInactive::Aboard => None,
-        }
-    }
-
-    /// Out until the next match (permadeath).
-    pub fn is_out_for_good(&self) -> bool {
-        match *self {
-            ShipInactive::Destroyed { respawn_tick, .. }
-            | ShipInactive::Extracted { respawn_tick, .. } => respawn_tick.is_none(),
+    /// Destroyed or extracted, not just aboard its transport.
+    pub fn has_ended_run(&self) -> bool {
+        match self {
+            ShipInactive::Destroyed { .. } | ShipInactive::Extracted { .. } => true,
             ShipInactive::Aboard => false,
         }
     }
@@ -227,7 +207,6 @@ pub struct ShipConfig {
     /// Thrust input (stick fraction) above which thrust cancels the brake.
     pub brake_cancel_thrust: f32,
     pub max_shield: f32,
-    pub respawn_ticks: u32,
 }
 
 impl Default for ShipConfig {
@@ -243,7 +222,6 @@ impl Default for ShipConfig {
             brake_accel: 30.0,
             brake_cancel_thrust: 0.1,
             max_shield: 100.0,
-            respawn_ticks: 192,
         }
     }
 }
@@ -253,40 +231,6 @@ impl ShipConfig {
     /// (rad/s²): see [`ShipConfig::turn_spin_up`].
     pub fn top_turn_rate(&self, angular_acceleration: f32) -> f32 {
         (2.0 * self.turn_spin_up * angular_acceleration).sqrt()
-    }
-}
-
-/// Tells when ships whose run ends come back. Only for authoritative systems: a network client
-/// may be without a [`RunningMatch`].
-#[derive(SystemParam)]
-pub(crate) struct NextRuns<'w, 's> {
-    tick: Res<'w, SimTick>,
-    config: Res<'w, ShipConfig>,
-    ai_config: Res<'w, AiConfig>,
-    settings: Res<'w, MatchSettings>,
-    running: Res<'w, RunningMatch>,
-    guards: Query<'w, 's, (), With<GuardShip>>,
-    pilots: Query<'w, 's, (), With<AiPilot>>,
-}
-
-impl NextRuns<'_, '_> {
-    /// When `ship`, whose run ends now, comes back, if it does: every ship in a respawn match,
-    /// and in a permadeath match an AI pilot's while there is time for another run
-    /// ([`AiConfig::next_run`]). The Guards send new ships instead (PLAN §9.4).
-    pub(crate) fn respawn_tick(&self, ship: Entity) -> Option<u64> {
-        if self.guards.contains(ship) {
-            return None;
-        }
-        match self.settings.death_rule {
-            DeathRule::Respawn => Some(self.tick.0 + self.config.respawn_ticks as u64),
-            DeathRule::Permadeath => {
-                let next_run = self.ai_config.next_run?;
-                let starts_at = self.tick.0 + next_run.after_ticks as u64;
-                let in_time =
-                    starts_at + next_run.least_left_ticks as u64 <= self.running.end_tick();
-                (self.pilots.contains(ship) && in_time).then_some(starts_at)
-            }
-        }
     }
 }
 
@@ -328,16 +272,9 @@ pub(crate) fn plugin(app: &mut App) {
                 .chain()
                 .in_set(SimSet::Control),
         )
-        .add_systems(
-            FixedUpdate,
-            // The server's call, like the ship's end (`ship_end`).
-            respawn_ships
-                .in_set(SimSet::Destruction)
-                .run_if(is_authoritative),
-        )
         .add_observer(build_ship)
         .add_observer(disable_destroyed_physics)
-        .add_observer(enable_respawned_physics);
+        .add_observer(enable_physics_back_in_play);
 }
 
 /// Spawn a ship with the medium stock fitting; insert another [`Fitting`] to change it.
@@ -975,91 +912,6 @@ pub(crate) fn turn_turrets(
     }
 }
 
-pub(crate) fn respawn_ships(
-    mut commands: Commands,
-    tick: Res<SimTick>,
-    mut rng: ResMut<SimRng>,
-    arena: Res<ArenaConfig>,
-    field: Res<crate::asteroid::AsteroidFieldConfig>,
-    spatial: SpatialQuery,
-    hazards: Query<
-        &Position,
-        Or<(
-            With<crate::mine::Mine>,
-            With<crate::seeker::Seeker>,
-            With<crate::grappler::Grappler>,
-        )>,
-    >,
-    in_play: Query<&Position, (With<Ship>, Without<ShipInactive>)>,
-    mut ships: Query<(
-        Entity,
-        &ShipInactive,
-        (&mut Health, &mut PartConditions),
-        &mut Shield,
-        (&mut Turret, &mut ShipControls),
-        &mut LinearVelocity,
-        &mut AngularVelocity,
-        &mut CanisterMounts,
-        &Fitting,
-        &Loadout,
-    )>,
-) {
-    for (
-        entity,
-        inactive,
-        (mut health, mut conditions),
-        mut shield,
-        (mut turret, mut controls),
-        mut lin,
-        mut ang,
-        mut mounts,
-        fitting,
-        loadout,
-    ) in &mut ships
-    {
-        if inactive
-            .respawn_tick()
-            .is_none_or(|respawn_tick| tick.0 < respawn_tick)
-        {
-            continue;
-        }
-        lin.0 = Vec2::ZERO;
-        ang.0 = 0.0;
-        // Clear of the other ships like of the hazards, so nobody appears next to one.
-        let hazards: Vec<Vec2> = hazards
-            .iter()
-            .chain(&in_play)
-            .map(|position| position.0)
-            .collect();
-        let spawn = find_free_spot(
-            &mut rng,
-            &spatial,
-            &arena,
-            4.0,
-            &hazards,
-            field.hazard_clearance,
-        );
-        health.current = health.max;
-        conditions.restore_all();
-        shield.charge = shield.max;
-        *turret = Turret::default();
-        *controls = ShipControls::default();
-        // A run ends with the mounts emptied (destroyed or docked); this only makes sure.
-        mounts.release_all();
-        // Position/Rotation are written via commands: SpatialQuery already reads them.
-        commands.entity(entity).remove::<ShipInactive>().insert((
-            Position(spawn),
-            Rotation::IDENTITY,
-            Transform::from_translation(spawn.extend(0.0)),
-        ));
-        // The run that ended took its own modules (out, or lost): back to the free fitting.
-        let comes_back_with = loadout.fitting.fitting();
-        if *fitting != comes_back_with {
-            commands.entity(entity).insert(comes_back_with);
-        }
-    }
-}
-
 /// Random point in the asteroid field with no collider within `clearance` and no
 /// hazard within `hazard_clearance`. If none turns up, the free point farthest from the
 /// hazards.
@@ -1112,7 +964,7 @@ fn disable_destroyed_physics(trigger: On<Add<ShipInactive>>, mut commands: Comma
 
 /// `Remove` also fires when the ship is despawned, and the command then runs after the
 /// despawn, so it must tolerate a missing entity.
-fn enable_respawned_physics(trigger: On<Remove<ShipInactive>>, mut commands: Commands) {
+fn enable_physics_back_in_play(trigger: On<Remove<ShipInactive>>, mut commands: Commands) {
     commands
         .entity(trigger.entity)
         .try_remove::<(RigidBodyDisabled, ColliderDisabled)>();

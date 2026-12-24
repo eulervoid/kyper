@@ -1011,8 +1011,7 @@ fn call_transport(
     course
 }
 
-/// Meet our transport: wait beside its lane at the beacon, then dock with it by its stern, or
-/// hold the beam on it while the hold empties.
+/// Meet our transport: wait beside its lane at the beacon, then dock with it by its stern.
 fn evacuate(
     cockpit: &Cockpit,
     world: &FlightWorld,
@@ -1040,12 +1039,6 @@ fn evacuate(
             let clearance = transport_config.lane_width * 0.5 + cockpit.hull_reach + MARGIN;
             transport.beacon + approach.perp() * side * clearance
         }
-        // Hold off the hull and keep the beam on it while the hold empties, and follow it a
-        // little way as it leaves.
-        TransportState::Loading { .. } | TransportState::Hauling { .. } => {
-            let away = (here - transport_position.0).normalize_or(Vec2::X);
-            transport_position.0 + away * config.tether_standoff
-        }
         // Behind the stern, round the hull rather than into it.
         TransportState::Waiting { .. } => {
             let half = transport_config.half_size;
@@ -1064,6 +1057,7 @@ fn evacuate(
         TransportState::Aborted { .. }
         | TransportState::Berthing { .. }
         | TransportState::Departing { .. }
+        | TransportState::Hauling { .. }
         | TransportState::LeavingEmpty { .. } => transport.beacon,
     };
     let course = cockpit.steer(
@@ -1074,19 +1068,7 @@ fn evacuate(
         6.0,
     );
     next.aim = course.velocity;
-    if transport.state.takes_cargo(world.tick.0) {
-        next.aim = transport_position.0 - here;
-        // Let go of a snapped beam, or one that caught something else on the way, to fire
-        // again.
-        next.beam = match *cockpit.beam {
-            TractorBeam::Attached { target, .. } => target == entity,
-            TractorBeam::Broken => false,
-            TractorBeam::Idle | TractorBeam::Searching { .. } => {
-                cockpit.on_target(next.aim, config.fire_tolerance)
-                    && here.distance(meeting_point) < config.tether_standoff
-            }
-        };
-    } else if let TransportState::Waiting { .. } = transport.state {
+    if let TransportState::Waiting { .. } = transport.state {
         let stern = to_world(transport_config.winch());
         next.aim = stern - here;
         let behind = transport_rotation.inverse() * (here - stern);
@@ -1098,7 +1080,7 @@ fn evacuate(
             TractorBeam::Broken => false,
             TractorBeam::Idle | TractorBeam::Searching { .. } => {
                 behind.y < 0.0
-                    && here.distance(stern) < config.tether_standoff + cockpit.hull_reach
+                    && here.distance(stern) < config.dock_beam_range + cockpit.hull_reach
                     && cockpit.on_target(next.aim, config.fire_tolerance)
             }
         };

@@ -9,12 +9,10 @@ use kyper_sim::health::DamageKind;
 use kyper_sim::prelude::*;
 use kyper_sim::salvage::{HatchPart, Stowage};
 
-/// App whose match starts with the next update: no AI, a fixed seed. Ships respawn, so a
-/// match with a destroyed ship goes on.
+/// App whose match starts with the next update: no AI, a fixed seed.
 fn headless_app() -> App {
     match_app(MatchSettings {
         ai_count: 0,
-        death_rule: DeathRule::Respawn,
         seed: Some(0x6b_7970_6572),
         ..default()
     })
@@ -297,10 +295,9 @@ fn match_ends_when_the_time_is_up() {
 }
 
 #[test]
-fn permadeath_ends_the_match_once_every_ship_is_out() {
+fn the_match_ends_once_every_ship_is_out() {
     let mut app = match_app(MatchSettings {
         ai_count: 0,
-        death_rule: DeathRule::Permadeath,
         seed: Some(1),
         ..default()
     });
@@ -319,10 +316,7 @@ fn permadeath_ends_the_match_once_every_ship_is_out() {
     destroy_ship(&mut app, ships[0]);
     assert!(matches!(
         app.world().get::<ShipInactive>(ships[0]),
-        Some(ShipInactive::Destroyed {
-            respawn_tick: None,
-            ..
-        })
+        Some(ShipInactive::Destroyed { .. })
     ));
     assert_eq!(
         match_state(&app),
@@ -347,7 +341,6 @@ fn permadeath_ends_the_match_once_every_ship_is_out() {
 fn the_results_credit_a_kill_to_the_ship_that_made_it() {
     let mut app = match_app(MatchSettings {
         ai_count: 0,
-        death_rule: DeathRule::Permadeath,
         seed: Some(1),
         ..default()
     });
@@ -642,10 +635,10 @@ fn extraction_zones_start_clear() {
     }
 }
 
-/// AI ships don't keep a permadeath match going once the players are out. How the ones still
+/// AI ships don't keep a match going once the players are out. How the ones still
 /// in play would have done is unknown; the others keep their fate.
 #[test]
-fn permadeath_ends_the_match_once_the_players_are_out_even_with_ai_flying() {
+fn the_match_ends_once_the_players_are_out_even_with_ai_flying() {
     let (mut app, player) = match_with_a_player_and_ai_ships(4);
     let ai_ship = |app: &mut App, name: &str| {
         let mut ships = app.world_mut().query::<(Entity, &Name)>();
@@ -664,7 +657,6 @@ fn permadeath_ends_the_match_once_the_players_are_out_even_with_ai_flying() {
         .entity_mut(extracted)
         .insert(ShipInactive::Extracted {
             banked: Crystals::NONE,
-            respawn_tick: None,
         });
     linger_after_the_last_player(&mut app);
     assert_eq!(
@@ -696,11 +688,10 @@ fn ships_in_play_are_stranded_if_the_last_player_goes_out_just_before_the_end() 
     );
 }
 
-/// A running permadeath match with a player's ship, `P1`, and AI ships.
+/// A running match with a player's ship, `P1`, and AI ships.
 fn match_with_a_player_and_ai_ships(ai_count: usize) -> (App, Entity) {
     let mut app = match_app(MatchSettings {
         ai_count,
-        death_rule: DeathRule::Permadeath,
         seed: Some(1),
         ..default()
     });
@@ -714,10 +705,10 @@ fn match_with_a_player_and_ai_ships(ai_count: usize) -> (App, Entity) {
     (app, player)
 }
 
-/// In a permadeath match an AI pilot flies another run a while after its last one ended, as
+/// An AI pilot flies another run a while after its last one ended, as
 /// long as there is time for it; a player is out.
 #[test]
-fn ai_pilots_fly_on_in_a_permadeath_match_while_there_is_time() {
+fn ai_pilots_fly_on_while_there_is_time() {
     let (mut app, player) = match_with_a_player_and_ai_ships(1);
     let pilot = app
         .world_mut()
@@ -736,23 +727,21 @@ fn ai_pilots_fly_on_in_a_permadeath_match_while_there_is_time() {
         after_ticks: 64,
         least_left_ticks: 640,
     });
-    let respawn_tick = |app: &App, ship| {
-        app.world()
-            .get::<ShipInactive>(ship)
-            .expect("destroyed")
-            .respawn_tick()
-    };
+    let next_run_tick = |app: &App| app.world().get::<AiPilot>(pilot).unwrap().next_run_tick;
     // A miner brings machines for another operation.
     temper(&mut app, pilot, Temperament::Miner);
     destroy_ship(&mut app, player);
     destroy_ship(&mut app, pilot);
-    assert_eq!(respawn_tick(&app, player), None);
-    assert!(respawn_tick(&app, pilot).is_some());
+    assert!(app.world().get::<ShipInactive>(pilot).is_some());
+    assert!(next_run_tick(&app).is_some());
     run_until(&mut app, 128, |app| {
         app.world().get::<ShipInactive>(pilot).is_none()
     });
     assert!(app.world().get::<ShipInactive>(pilot).is_none());
+    assert_eq!(next_run_tick(&app), None);
     assert!(app.world().get::<ShipInactive>(player).is_some());
+    assert_eq!(health(&app, pilot), main_strength(&app, pilot));
+    assert_eq!(shield(&app, pilot), config.max_shield);
     assert!(pos(&app, pilot).distance(pos(&app, other)) > 40.0);
     app.update();
     assert_eq!(item_count(&app, pilot, ItemKind::MiningRig), 2);
@@ -766,7 +755,8 @@ fn ai_pilots_fly_on_in_a_permadeath_match_while_there_is_time() {
         .unwrap()
         .least_left_ticks = end_tick as u32;
     destroy_ship(&mut app, pilot);
-    assert_eq!(respawn_tick(&app, pilot), None);
+    assert!(app.world().get::<ShipInactive>(pilot).is_some());
+    assert_eq!(next_run_tick(&app), None);
 }
 
 /// How each ship's run ended, by name.
@@ -933,32 +923,6 @@ fn glancing_hit_breaks_a_rock_into_two_real_pieces() {
         );
         assert!(fragment.height <= parent.height);
     }
-}
-
-#[test]
-fn destroyed_ship_respawns() {
-    let mut app = empty_app();
-    let config = app.world().resource::<ShipConfig>().clone();
-    let ship = {
-        let mut commands = app.world_mut().commands();
-        spawn_ship(&mut commands, &config, Vec2::ZERO)
-    };
-    app.world_mut().flush();
-    app.update();
-    destroy_ship(&mut app, ship);
-    assert!(
-        app.world().get::<ShipInactive>(ship).is_some(),
-        "ship should be destroyed"
-    );
-    for _ in 0..(config.respawn_ticks + 5) {
-        app.update();
-    }
-    assert!(
-        app.world().get::<ShipInactive>(ship).is_none(),
-        "ship should respawn"
-    );
-    assert_eq!(health(&app, ship), main_strength(&app, ship));
-    assert_eq!(shield(&app, ship), config.max_shield);
 }
 
 fn hit(app: &mut App, target: Entity, amount: f32) {
@@ -3427,15 +3391,12 @@ fn a_thief_mounts_a_moored_canister() {
     assert_eq!(left, 7);
 }
 
-/// A transport that loads close by takes the moored canisters within its reach aboard.
+/// A transport that waits close by takes the moored canisters within its reach aboard.
 #[test]
 fn a_transport_takes_moored_canisters_aboard() {
     let (mut app, ship, depot) = depot_setup();
     let moored = moor_canisters(&mut app, depot, 4, 3);
-    let state = TransportState::Loading {
-        departs_tick: u64::MAX,
-    };
-    let transport = spawn_test_transport_in(&mut app, ship, Vec2::new(8.0, -3.0), state);
+    let transport = spawn_test_transport(&mut app, ship, Vec2::new(8.0, -3.0));
     run_until(&mut app, 64 * 15, |app| load(app, transport) == 6);
     assert_eq!(load(&app, transport), 6, "the two on its side");
     let left: Vec<bool> = moored
@@ -5020,8 +4981,8 @@ fn docking_takes_the_callers_beam_on_the_stern() {
     app.world_mut()
         .get_mut::<Transport>(transport)
         .unwrap()
-        .state = TransportState::Loading {
-        departs_tick: u64::MAX,
+        .state = TransportState::Hauling {
+        course: Course::Holding,
     };
     beam_transport(&mut app, ship, transport, config.winch());
     assert_eq!(refusal(&app, ship), Some(DockRefusal::NotWaiting));
@@ -5257,16 +5218,13 @@ fn a_waiting_transport_turns_towards_its_way_out_without_shoving() {
     }
 }
 
-/// A loading transport draws in a loose canister a few metres off its hull and takes its
+/// A waiting transport draws in a loose canister a few metres off its hull and takes its
 /// units aboard; one further out stays where it is.
 #[test]
-fn a_loading_transport_collects_canisters_in_range() {
+fn a_waiting_transport_collects_canisters_in_range() {
     let mut app = small_arena_app();
     let ship = spawn_test_ship(&mut app, Vec2::new(-15.0, 0.0));
-    let state = TransportState::Loading {
-        departs_tick: u64::MAX,
-    };
-    let transport = spawn_test_transport_in(&mut app, ship, Vec2::ZERO, state);
+    let transport = spawn_test_transport(&mut app, ship, Vec2::ZERO);
     stow(&mut app, transport, 5);
     // The hull is 2.5 m to either side of the centre.
     let near = spawn_loose_canister(&mut app, Vec2::new(6.5, 0.0), 12);
@@ -5294,16 +5252,13 @@ fn a_loading_transport_collects_canisters_in_range() {
     );
 }
 
-/// Canisters count towards the load: one can fill a loading transport, which leaves. It takes
+/// Canisters count towards the load: one can fill a transport, which waits on. It takes
 /// only what fits, the most valuable first; the canister stays outside with the rest.
 #[test]
-fn a_canister_fills_a_loading_transport_which_leaves_the_rest() {
+fn a_canister_fills_a_transport_which_leaves_the_rest() {
     let mut app = small_arena_app();
     let ship = spawn_test_ship(&mut app, Vec2::new(-15.0, 0.0));
-    let state = TransportState::Loading {
-        departs_tick: u64::MAX,
-    };
-    let transport = spawn_test_transport_in(&mut app, ship, Vec2::ZERO, state);
+    let transport = spawn_test_transport(&mut app, ship, Vec2::ZERO);
     let capacity = app.world().resource::<TransportConfig>().capacity();
     stow(&mut app, transport, capacity - 10);
     let canister = spawn_loose_canister(&mut app, Vec2::new(4.0, 0.0), 30);
@@ -5313,15 +5268,13 @@ fn a_canister_fills_a_loading_transport_which_leaves_the_rest() {
         .crystals
         .add(Crystals::of(CrystalKind::Exotic, 4));
     app.update();
-    run_until(&mut app, 64 * 4, |app| {
-        !matches!(
-            transport_state(app, transport),
-            TransportState::Loading { .. }
-        )
-    });
+    run_until(&mut app, 64 * 4, |app| load(app, transport) >= capacity);
+    for _ in 0..64 {
+        app.update();
+    }
     assert!(matches!(
         transport_state(&app, transport),
-        TransportState::Hauling { .. }
+        TransportState::Waiting { .. }
     ));
     let aboard = app.world().get::<Transport>(transport).unwrap().load();
     assert_eq!(aboard.units(), capacity, "only what fits goes aboard");
@@ -5370,12 +5323,11 @@ fn a_full_transport_takes_its_caller_but_no_more_canisters() {
     assert!(app.world().get_entity(canister).is_ok());
 }
 
-/// In a permadeath match, a player can send canisters off without docking, and call the next
+/// A player can send canisters off without docking, and call the next
 /// transport for more, as often as they like.
 #[test]
-fn a_permadeath_player_sends_canisters_off_again_and_again() {
+fn a_player_sends_canisters_off_again_and_again() {
     let mut app = small_arena_app();
-    app.world_mut().resource_mut::<MatchSettings>().death_rule = DeathRule::Permadeath;
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     app.update();
     for trip in 1..=3 {
@@ -5604,7 +5556,6 @@ fn transport_leaves_empty_if_the_caller_dies() {
         .insert(ShipInactive::Destroyed {
             end: ShipEnd::Explosion,
             at: Vec2::ZERO,
-            respawn_tick: None,
         });
     app.update();
     assert!(matches!(
@@ -5822,8 +5773,8 @@ fn a_clear_lane_warps_in_at_the_beacon_on_time() {
     assert_eq!(tick(&app), warp_tick);
     let state = app.world().get::<Transport>(transport).unwrap().state;
     assert!(
-        matches!(state, TransportState::Loading { .. }),
-        "respawn: it waits to be loaded: {state:?}"
+        matches!(state, TransportState::Waiting { .. }),
+        "it waits for its caller: {state:?}"
     );
     app.update();
     assert!(collides(&app, transport));
@@ -5921,7 +5872,7 @@ fn a_ship_parked_in_the_lane_does_not_block_it_and_gets_hurt() {
     run_until(&mut app, 64 * 10, |app| tick(app) >= warp_tick);
     assert!(matches!(
         app.world().get::<Transport>(transport).unwrap().state,
-        TransportState::Loading { .. }
+        TransportState::Waiting { .. }
     ));
     for _ in 0..4 {
         app.update();
@@ -5952,7 +5903,6 @@ fn a_call_is_dropped_if_the_caller_dies_before_the_warp() {
         .insert(ShipInactive::Destroyed {
             end: ShipEnd::Explosion,
             at: Vec2::ZERO,
-            respawn_tick: None,
         });
     app.update();
     assert!(app.world().get_entity(transport).is_err());
@@ -6378,7 +6328,6 @@ fn a_lost_contact_is_forgotten_when_the_ship_is_destroyed() {
         .insert(ShipInactive::Destroyed {
             end: ShipEnd::Explosion,
             at: Vec2::ZERO,
-            respawn_tick: None,
         });
     app.update();
     assert!(contacts(&app, a).is_empty());
@@ -7760,46 +7709,6 @@ fn ai_investigates_a_shot_fired_from_a_shadow() {
     );
 }
 
-#[test]
-fn respawn_ai_calls_a_transport_and_loads_it_over_the_tether() {
-    let mut app = small_arena_app();
-    // Leaves soon after the hold is emptied, rather than waiting the full 45 s.
-    app.world_mut()
-        .resource_mut::<TransportConfig>()
-        .loading_ticks = 64 * 15;
-    spawn_test_zone(&mut app, Vec2::new(10.0, 10.0));
-    let ai = spawn_test_ai(&mut app, Vec2::new(10.0, 10.0));
-    app.update();
-    let heavy = heavy_load(&app, ai);
-    app.world_mut()
-        .get_mut::<Hold>(ai)
-        .unwrap()
-        .set_crystals(common(heavy));
-    run_until(&mut app, 64 * 50, |app| {
-        app.world()
-            .get::<Haul>(ai)
-            .unwrap()
-            .extracted
-            .crystals
-            .units()
-            > 0
-    });
-    assert_eq!(
-        app.world()
-            .get::<Haul>(ai)
-            .unwrap()
-            .extracted
-            .crystals
-            .units(),
-        heavy
-    );
-    assert!(
-        app.world().get::<ShipInactive>(ai).is_none(),
-        "the ship stays in the arena"
-    );
-    assert_eq!(app.world().get::<Hold>(ai).unwrap().crystals().units(), 0);
-}
-
 /// A pilot with room in a canister on its mount stashes its hold there, rather than going
 /// for a loose one.
 #[test]
@@ -7874,15 +7783,12 @@ fn ai_stashes_a_heavy_hold_in_a_canister_and_mounts_it_while_it_cannot_call() {
     );
 }
 
-/// A pilot tows a loose canister near its loading transport there, whoever filled it.
+/// A pilot tows a loose canister near its waiting transport there, whoever filled it.
 #[test]
 fn ai_tows_a_canister_near_its_transport_aboard() {
     let mut app = small_arena_app();
     let ai = spawn_test_ai(&mut app, Vec2::new(15.0, 5.0));
-    let state = TransportState::Loading {
-        departs_tick: u64::MAX,
-    };
-    let transport = spawn_test_transport_in(&mut app, ai, Vec2::ZERO, state);
+    let transport = spawn_test_transport(&mut app, ai, Vec2::ZERO);
     let canister = spawn_loose_canister(&mut app, Vec2::new(14.0, -14.0), 12);
     app.update();
     run_until(&mut app, 64 * 30, |app| {
@@ -7909,10 +7815,7 @@ fn ai_tows_a_canister_near_its_transport_aboard() {
 fn ai_raids_a_rival_transport_and_collects_the_spill() {
     let mut app = empty_app();
     let rival = spawn_test_ship(&mut app, Vec2::new(150.0, -150.0));
-    let state = TransportState::Loading {
-        departs_tick: u64::MAX,
-    };
-    let transport = spawn_test_transport_in(&mut app, rival, Vec2::ZERO, state);
+    let transport = spawn_test_transport(&mut app, rival, Vec2::ZERO);
     stow(&mut app, transport, 20);
     let ai = spawn_test_ai(&mut app, Vec2::new(0.0, -20.0));
     // The mining laser is too weak on a shield to bring a transport down in time.
@@ -7953,7 +7856,6 @@ fn ai_leaves_a_transport_it_cannot_shoot_down_in_time() {
     let rival = spawn_test_ship(&mut app, Vec2::new(-150.0, -150.0));
     let state = TransportState::Hauling {
         course: kyper_sim::transport::Course::Holding,
-        loads_until_tick: 0,
     };
     let transport = spawn_test_transport_in(&mut app, rival, Vec2::new(0.0, 150.0), state);
     stow(&mut app, transport, 20);
@@ -7965,201 +7867,27 @@ fn ai_leaves_a_transport_it_cannot_shoot_down_in_time() {
     }
 }
 
-/// Respawn rules: a ship tethers its loading transport with the beam and its crystals move
-/// across; full, the transport leaves without it and banks them at the edge.
+/// A transport under fire waits on, on its shield first, then its hull; shot down, it spills
+/// its load.
 #[test]
-fn a_tethered_transport_is_loaded_and_leaves_when_full() {
+fn a_waiting_transport_stays_under_fire_and_spills_its_load_shot_down() {
     let mut app = small_arena_app();
     let beacon = Vec2::new(10.0, 0.0);
     let ship = spawn_test_ship(&mut app, beacon + Vec2::Y * 14.0);
-    let loading = TransportState::Loading {
-        departs_tick: u64::MAX,
-    };
-    let transport = spawn_test_transport_in(&mut app, ship, beacon, loading);
-    let fill = app.world().resource::<TransportConfig>().capacity();
-    app.world_mut()
-        .get_mut::<Hold>(ship)
-        .unwrap()
-        .set_crystals(common(fill + 4));
-    app.update();
-    let state = |app: &App| {
-        app.world()
-            .get::<Transport>(transport)
-            .map(|transport| transport.state)
-    };
-
-    // Not tethered: nothing moves.
-    for _ in 0..32 {
-        app.update();
-    }
-    assert_eq!(state(&app), Some(loading));
-
-    app.world_mut().entity_mut(ship).insert(ShipInput {
-        aim: Vec2::NEG_Y,
-        beam: true,
-        brake: true,
-        ..default()
-    });
-    run_until(&mut app, 64 * 20, |app| {
-        !matches!(state(app), Some(TransportState::Loading { .. }))
-    });
-    assert!(
-        matches!(state(&app), Some(TransportState::Hauling { .. })),
-        "{:?}",
-        state(&app)
-    );
-    assert_eq!(load(&app, transport), fill);
-    assert_eq!(
-        app.world().get::<Hold>(ship).unwrap().crystals().units(),
-        4,
-        "it takes a full hold, no more"
-    );
-
-    app.world_mut()
-        .entity_mut(ship)
-        .insert(ShipInput::default());
-    run_until(&mut app, 64 * 20, |app| {
-        app.world().get_entity(transport).is_err()
-    });
-    assert_eq!(
-        app.world()
-            .get::<Haul>(ship)
-            .unwrap()
-            .extracted
-            .crystals
-            .units(),
-        fill
-    );
-    assert!(
-        app.world().get::<ShipInactive>(ship).is_none(),
-        "the caller stays in the arena"
-    );
-}
-
-/// Leaving on time, a transport keeps taking crystals over the tether for a while as it flies
-/// off, then stops.
-#[test]
-fn a_transport_leaving_on_time_keeps_loading_for_a_while() {
-    let mut app = small_arena_app();
-    let beacon = Vec2::new(10.0, 0.0);
-    let ship = spawn_test_ship(&mut app, beacon + Vec2::Y * 14.0);
-    let loading = TransportState::Loading {
-        departs_tick: u64::MAX,
-    };
-    let transport = spawn_test_transport_in(&mut app, ship, beacon, loading);
-    let grace = app
-        .world()
-        .resource::<TransportConfig>()
-        .loading_grace_ticks as u64;
-    app.world_mut()
-        .get_mut::<Hold>(ship)
-        .unwrap()
-        .set_crystals(common(60));
-    app.world_mut().entity_mut(ship).insert(ShipInput {
-        aim: Vec2::NEG_Y,
-        beam: true,
-        ..default()
-    });
-    let state = |app: &App| {
-        app.world()
-            .get::<Transport>(transport)
-            .map(|transport| transport.state)
-    };
-    run_until(&mut app, 64 * 2, |app| load(app, transport) >= 2);
-    assert!(
-        matches!(state(&app), Some(TransportState::Loading { .. })),
-        "tethered and loading"
-    );
-
-    // Time's up: it leaves on the next tick.
-    let tick = app.world().resource::<SimTick>().0;
-    app.world_mut()
-        .get_mut::<Transport>(transport)
-        .unwrap()
-        .state = TransportState::Loading { departs_tick: tick };
-    app.update();
-    let left_with = load(&app, transport);
-    let Some(TransportState::Hauling {
-        loads_until_tick, ..
-    }) = state(&app)
-    else {
-        panic!("{:?}", state(&app))
-    };
-    assert!(
-        loads_until_tick > tick + grace / 2,
-        "{loads_until_tick} after {tick}"
-    );
-
-    run_until(&mut app, grace as u32 + 8, |app| {
-        app.world().resource::<SimTick>().0 >= loads_until_tick
-    });
-    assert!(
-        matches!(state(&app), Some(TransportState::Hauling { .. })),
-        "{:?}",
-        state(&app)
-    );
-    let grace_load = load(&app, transport);
-    assert!(
-        grace_load > left_with + 10,
-        "loaded {left_with} -> {grace_load} as it left"
-    );
-    let cargo = app.world().get::<Hold>(ship).unwrap().crystals().units();
-    assert!(cargo > 0, "the grace ended before the hold emptied");
-    assert_eq!(cargo + grace_load, 60, "every unit moved across");
-
-    for _ in 0..32 {
-        app.update();
-    }
-    assert_eq!(load(&app, transport), grace_load, "it takes no more");
-    assert_eq!(
-        app.world().get::<Hold>(ship).unwrap().crystals().units(),
-        cargo
-    );
-}
-
-/// A loading transport keeps loading under light fire and leaves with what it has once its
-/// shield is down to half; shot down, it spills it.
-#[test]
-fn a_loading_transport_flees_below_half_shield_and_shooting_it_down_spills_the_load() {
-    let mut app = small_arena_app();
-    let beacon = Vec2::new(10.0, 0.0);
-    let ship = spawn_test_ship(&mut app, beacon + Vec2::Y * 14.0);
-    let loading = TransportState::Loading {
-        departs_tick: u64::MAX,
-    };
-    let transport = spawn_test_transport_in(&mut app, ship, beacon, loading);
+    let transport = spawn_test_transport(&mut app, ship, beacon);
     stow(&mut app, transport, 12);
     app.update();
-    let state = |app: &App| app.world().get::<Transport>(transport).unwrap().state;
     let config = app.world().resource::<TransportConfig>().clone();
-    let flee_charge = config.max_shield * config.flee_shield_fraction;
 
-    // Light fire: it keeps loading until just above half.
-    hit(&mut app, transport, config.max_shield - flee_charge - 1.0);
+    hit(&mut app, transport, config.max_shield - 1.0);
     for _ in 0..3 {
         app.update();
     }
-    assert!(
-        matches!(state(&app), TransportState::Loading { .. }),
-        "{:?}",
-        state(&app)
-    );
-
-    // Down to half: it leaves with what it has.
-    hit(&mut app, transport, 1.0);
-    for _ in 0..3 {
-        app.update();
-    }
+    assert!(matches!(
+        transport_state(&app, transport),
+        TransportState::Waiting { .. }
+    ));
     assert_eq!(health(&app, transport), config.max_health);
-    assert!(
-        matches!(
-            state(&app),
-            TransportState::Hauling { loads_until_tick, .. }
-                if loads_until_tick <= app.world().resource::<SimTick>().0
-        ),
-        "{:?}",
-        state(&app)
-    );
     assert_eq!(load(&app, transport), 12);
 
     // Through the shield, then the hull.
@@ -8209,31 +7937,15 @@ fn containers(app: &App, transport: Entity) -> [Container; 6] {
     app.world().get::<Transport>(transport).unwrap().containers
 }
 
-/// Loading over the tether fills the containers in order, each up to its capacity.
+/// A canister's crystals fill the containers in order, each up to its capacity.
 #[test]
 fn containers_fill_in_order() {
     let mut app = small_arena_app();
     let beacon = Vec2::new(10.0, 0.0);
     let ship = spawn_test_ship(&mut app, beacon + Vec2::Y * 14.0);
-    let transport = spawn_test_transport_in(
-        &mut app,
-        ship,
-        beacon,
-        TransportState::Loading {
-            departs_tick: u64::MAX,
-        },
-    );
+    let transport = spawn_test_transport(&mut app, ship, beacon);
     let per_container = app.world().resource::<TransportConfig>().container_capacity;
-    app.world_mut()
-        .get_mut::<Hold>(ship)
-        .unwrap()
-        .set_crystals(common(per_container + 3));
-    app.world_mut().entity_mut(ship).insert(ShipInput {
-        aim: Vec2::NEG_Y,
-        beam: true,
-        brake: true,
-        ..default()
-    });
+    spawn_loose_canister(&mut app, beacon + Vec2::X * 4.0, per_container + 3);
     run_until(&mut app, 64 * 5, |app| {
         load(app, transport) == per_container + 3
     });
@@ -8262,7 +7974,6 @@ fn a_shot_container_spills_its_share_and_the_rest_is_banked() {
     let ship = spawn_test_ship(&mut app, Vec2::new(-20.0, -10.0));
     let state = TransportState::Hauling {
         course: kyper_sim::transport::Course::Holding,
-        loads_until_tick: 0,
     };
     let transport = spawn_test_transport_in(&mut app, ship, beacon, state);
     // Two and a half containers' worth.
@@ -8394,9 +8105,8 @@ fn cannon_fire_on_the_flank_breaks_a_container_open() {
 }
 
 #[test]
-fn permadeath_ai_calls_a_transport_and_docks() {
+fn ai_calls_a_transport_and_docks() {
     let mut app = small_arena_app();
-    app.world_mut().resource_mut::<MatchSettings>().death_rule = DeathRule::Permadeath;
     // Out of the zone (0 to 50 m on both axes): it flies there first.
     spawn_test_zone(&mut app, Vec2::new(10.0, 10.0));
     let ai = spawn_test_ai(&mut app, Vec2::new(-5.0, 10.0));
@@ -8416,7 +8126,6 @@ fn permadeath_ai_calls_a_transport_and_docks() {
                 | TransportState::Berthing { .. } => true,
                 TransportState::WarpingIn { .. }
                 | TransportState::Aborted { .. }
-                | TransportState::Loading { .. }
                 | TransportState::Departing { .. }
                 | TransportState::Hauling { .. }
                 | TransportState::LeavingEmpty { .. } => false,
@@ -8536,7 +8245,6 @@ fn load_crystals(app: &mut App, ship: Entity, units: u32) {
 #[test]
 fn ai_leaves_with_a_half_full_hold_before_time_out() {
     let mut app = empty_app();
-    app.world_mut().resource_mut::<MatchSettings>().death_rule = DeathRule::Permadeath;
     spawn_test_zone(&mut app, Vec2::new(150.0, 0.0));
     let ai = spawn_test_ai(&mut app, Vec2::ZERO);
     let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 3.0);
@@ -8585,7 +8293,6 @@ fn ai_drills_the_rock_that_yields_more() {
 #[test]
 fn ai_goes_home_crippled() {
     let mut app = empty_app();
-    app.world_mut().resource_mut::<MatchSettings>().death_rule = DeathRule::Permadeath;
     spawn_test_zone(&mut app, Vec2::new(60.0, 0.0));
     let ai = spawn_test_ai(&mut app, Vec2::ZERO);
     let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 3.0);
@@ -9490,10 +9197,7 @@ fn ai_hunter_raids_where_a_miner_mines() {
     for temperament in [Temperament::Hunter, Temperament::Miner] {
         let mut app = empty_app();
         let rival = spawn_test_ship(&mut app, Vec2::new(150.0, -150.0));
-        let state = TransportState::Loading {
-            departs_tick: u64::MAX,
-        };
-        let transport = spawn_test_transport_in(&mut app, rival, Vec2::ZERO, state);
+        let transport = spawn_test_transport(&mut app, rival, Vec2::ZERO);
         stow(&mut app, transport, 20);
         let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, -45.0), 3.0);
         let ai = spawn_test_ai(&mut app, Vec2::new(0.0, -20.0));
@@ -11966,7 +11670,7 @@ fn warp_beacon_ticks(app: &App) -> u32 {
 }
 
 /// A warp beacon takes the ship out where it is, hits or not, with what a transport would have
-/// taken out. In a respawn match it comes back with the free loadout.
+/// taken out. An AI pilot comes back with the free loadout.
 #[test]
 fn a_warp_beacon_takes_the_ship_out_on_the_spot() {
     let mut app = empty_app();
@@ -11998,13 +11702,14 @@ fn a_warp_beacon_takes_the_ship_out_on_the_spot() {
     }
     assert!(app.world().get::<ShipInactive>(ship).is_none(), "not yet");
     let spot = pos(&app, ship);
+    hand_to_pilot(&mut app, ship);
     run_until(&mut app, 4, |app| {
         app.world().get::<ShipInactive>(ship).is_some()
     });
 
     assert!(matches!(
         app.world().get::<ShipInactive>(ship),
-        Some(ShipInactive::Extracted { banked, respawn_tick: Some(_) }) if banked.units() == 7
+        Some(ShipInactive::Extracted { banked }) if banked.units() == 7
     ));
     let warp_out = app.world_mut().query::<&WarpOut>().single(app.world());
     assert_eq!(warp_out.unwrap().traveller, WarpOutTraveller::Ship);
@@ -12015,9 +11720,7 @@ fn a_warp_beacon_takes_the_ship_out_on_the_spot() {
     };
     assert_eq!(app.world().get::<Haul>(ship).unwrap().extracted, extracted);
 
-    run_until(&mut app, 64 * 10, |app| {
-        app.world().get::<ShipInactive>(ship).is_none()
-    });
+    run_until_next_run(&mut app, ship);
     app.update();
     assert!(is_free(&app, ship), "it comes back with the free loadout");
     assert_eq!(item_use(&app, ship), ItemUse::Idle);
@@ -12067,11 +11770,10 @@ fn a_ship_destroyed_while_space_gathers_stays_and_drops_its_warp_beacon() {
     assert_eq!(app.world().get::<Haul>(ship), Some(&Haul::default()));
 }
 
-/// With permadeath it ends the run, and the results tell of an extraction.
+/// It ends the run, and the results tell of an extraction.
 #[test]
-fn a_warp_beacon_ends_the_run_in_a_permadeath_match() {
+fn a_warp_beacon_ends_the_run() {
     let mut app = empty_app();
-    app.world_mut().resource_mut::<MatchSettings>().death_rule = DeathRule::Permadeath;
     let ship = spawn_outfitted_ship(&mut app, Vec2::ZERO);
     give_items(&mut app, ship, ItemKind::WarpBeacon, 2);
     press_use(&mut app, ship, ItemKind::WarpBeacon);
@@ -12081,10 +11783,7 @@ fn a_warp_beacon_ends_the_run_in_a_permadeath_match() {
     });
     assert!(matches!(
         app.world().get::<ShipInactive>(ship),
-        Some(ShipInactive::Extracted {
-            respawn_tick: None,
-            ..
-        })
+        Some(ShipInactive::Extracted { .. })
     ));
     run_until(&mut app, 64 * 4, |app| {
         app.world().contains_resource::<MatchResults>()
@@ -13837,7 +13536,6 @@ fn a_ships_sentry_goes_dead_without_its_owner() {
                 .entity_mut(owner)
                 .insert(ShipInactive::Extracted {
                     banked: Crystals::NONE,
-                    respawn_tick: None,
                 });
         }),
         ("disconnected", true, |app, owner| {
@@ -14965,10 +14663,7 @@ fn ai_saves_its_rocket_up_close_and_for_a_fresh_enemy() {
 fn ai_fires_a_rocket_at_a_loaded_transport() {
     let mut app = empty_app();
     let rival = spawn_test_ship(&mut app, Vec2::new(150.0, -150.0));
-    let state = TransportState::Loading {
-        departs_tick: u64::MAX,
-    };
-    let transport = spawn_test_transport_in(&mut app, rival, Vec2::ZERO, state);
+    let transport = spawn_test_transport(&mut app, rival, Vec2::ZERO);
     stow(&mut app, transport, 20);
     let ai = spawn_sharp_ai(&mut app, Vec2::new(0.0, -25.0));
     fit_weapon(&mut app, ai, WeaponKind::Cannon);
@@ -15358,7 +15053,6 @@ fn ai_packs_its_rig_up_before_it_leaves() {
     for (match_secs, watched, packs) in [(100, false, true), (30, false, false), (100, true, false)]
     {
         let (mut app, ai, _) = rig_scene();
-        app.world_mut().resource_mut::<MatchSettings>().death_rule = DeathRule::Permadeath;
         spawn_test_zone(&mut app, Vec2::new(80.0, 0.0));
         assert!(uses_item(&mut app, ai, ItemKind::MiningRig, 64 * 10));
         // Nothing to fetch before.
@@ -15414,7 +15108,6 @@ fn machines_of(app: &mut App, owner: &str) -> Vec<(Entity, MachineKind)> {
 fn miner_scene(support: ItemKind) -> (App, Entity, Entity) {
     let mut app = empty_app();
     app.world_mut().resource_mut::<RigConfig>().mining.speed = 1.5;
-    app.world_mut().resource_mut::<MatchSettings>().death_rule = DeathRule::Permadeath;
     spawn_test_zone(&mut app, Vec2::new(150.0, 0.0));
     let ai = spawn_test_ai(&mut app, Vec2::ZERO);
     app.world_mut().entity_mut(ai).insert(Name::new("Miner"));
@@ -16034,6 +15727,23 @@ fn spawn_ship_with(app: &mut App, position: Vec2, loadout: Loadout) -> Entity {
     ship
 }
 
+/// An AI pilot takes over `ship`, to fly another run a second after this one ends.
+fn hand_to_pilot(app: &mut App, ship: Entity) {
+    app.world_mut().resource_mut::<AiConfig>().next_run = Some(NextRunConfig {
+        after_ticks: 64,
+        least_left_ticks: 0,
+    });
+    app.world_mut().entity_mut(ship).insert(AiPilot::default());
+}
+
+/// Until the pilot of `ship` is on its next run (see [`hand_to_pilot`]).
+fn run_until_next_run(app: &mut App, ship: Entity) {
+    run_until(app, 64 + 5, |app| {
+        app.world().get::<ShipInactive>(ship).is_none()
+    });
+    assert!(app.world().get::<ShipInactive>(ship).is_none(), "back");
+}
+
 /// What `ship` took into the match.
 fn taken_in(app: &App, ship: Entity) -> Gear {
     app.world().get::<TakenIn>(ship).unwrap().0.clone()
@@ -16094,6 +15804,10 @@ fn an_extracted_ship_brings_its_loadout_out_and_comes_back_free() {
         },
         ..default()
     });
+    run_until(&mut app, 64 * 15, |app| {
+        app.world().get::<ShipInactive>(ship).is_some()
+    });
+    hand_to_pilot(&mut app, ship);
     run_until(&mut app, 64 * 25, |app| {
         app.world().get_entity(transport).is_err()
     });
@@ -16120,16 +15834,7 @@ fn an_extracted_ship_brings_its_loadout_out_and_comes_back_free() {
     assert!(is_free(&app, ship), "it left everything in the haul");
     assert_eq!(taken_in(&app, ship), test_loadout().gear());
 
-    app.world_mut()
-        .entity_mut(ship)
-        .insert(ShipInput::default());
-    run_until(&mut app, 64 * 10, |app| {
-        app.world().get::<ShipInactive>(ship).is_none()
-    });
-    assert!(
-        app.world().get::<ShipInactive>(ship).is_none(),
-        "it respawns"
-    );
+    run_until_next_run(&mut app, ship);
     assert!(is_free(&app, ship), "it comes back with the free loadout");
     app.update();
     assert_eq!(
@@ -16151,6 +15856,7 @@ fn a_destroyed_ship_loses_its_loadout() {
     let mut app = empty_app();
     spare_what_is_aboard(&mut app);
     let ship = spawn_outfitted_ship(&mut app, Vec2::ZERO);
+    hand_to_pilot(&mut app, ship);
     destroy_ship(&mut app, ship);
     assert_eq!(app.world().get::<Haul>(ship), Some(&Haul::default()));
     assert_eq!(taken_in(&app, ship), test_loadout().gear());
@@ -16173,11 +15879,8 @@ fn a_destroyed_ship_loses_its_loadout() {
         "what it carried and its own modules drop for others to find"
     );
 
-    // Its next run is with the free loadout, which costs nothing to lose.
-    let respawn_ticks = app.world().resource::<ShipConfig>().respawn_ticks;
-    run_until(&mut app, respawn_ticks + 5, |app| {
-        app.world().get::<ShipInactive>(ship).is_none()
-    });
+    // A pilot's next run is with the free loadout, which costs nothing to lose.
+    run_until_next_run(&mut app, ship);
     destroy_ship(&mut app, ship);
     assert_eq!(
         taken_in(&app, ship),
@@ -16209,6 +15912,7 @@ fn free_parts_leave_a_match_by_no_way() {
         Some(&mixed_loadout().fitting.fitting())
     );
     assert_eq!(sorted_modules(&taken_in(&app, ship)), own);
+    hand_to_pilot(&mut app, ship);
     destroy_ship(&mut app, ship);
     let mut dropped = Gear::default();
     for pickup in pickups(&mut app) {
@@ -16219,10 +15923,7 @@ fn free_parts_leave_a_match_by_no_way() {
     }
     assert_eq!(sorted_modules(&dropped), own, "destroyed");
     assert_eq!(app.world().get::<Haul>(ship), Some(&Haul::default()));
-    let respawn_ticks = app.world().resource::<ShipConfig>().respawn_ticks;
-    run_until(&mut app, respawn_ticks + 5, |app| {
-        app.world().get::<ShipInactive>(ship).is_none()
-    });
+    run_until_next_run(&mut app, ship);
     app.update();
     assert!(is_free(&app, ship));
     assert_eq!(app.world().get::<Fitting>(ship), Some(&Fitting::default()));
@@ -16399,8 +16100,6 @@ fn an_ai_ship_starts_with_gear_of_its_own_and_drops_it() {
         )))
         .insert_resource(MatchSettings {
             ai_count: 1,
-            // The match goes on once its only ship is destroyed.
-            death_rule: DeathRule::Respawn,
             seed: Some(1),
             ..default()
         })
@@ -16873,17 +16572,13 @@ fn squad_engages_with_anchor_flanker_and_cutter() {
     assert!(shield(&app, target) < 100.0, "they open fire");
 }
 
-/// A squad that comes within reach of a loading transport shoots at it, though they don't
-/// see its caller: it keeps loading under the first hits and flees once its shield is down
-/// to half.
+/// A squad that comes within reach of a waiting transport shoots it down, though they don't
+/// see its caller.
 #[test]
-fn guards_shoot_a_transport_within_reach_until_it_flees() {
+fn guards_shoot_down_a_transport_within_reach() {
     let mut app = empty_app();
     let caller = spawn_test_ship(&mut app, Vec2::new(150.0, 0.0));
-    let loading = TransportState::Loading {
-        departs_tick: u64::MAX,
-    };
-    let transport = spawn_test_transport_in(&mut app, caller, Vec2::ZERO, loading);
+    let transport = spawn_test_transport(&mut app, caller, Vec2::ZERO);
     stow(&mut app, transport, 12);
     let guards = spawn_test_squad(
         &mut app,
@@ -16891,7 +16586,6 @@ fn guards_shoot_a_transport_within_reach_until_it_flees() {
         &[Vec2::new(0.0, 35.0), Vec2::new(8.0, 35.0)],
         Vec2::NEG_Y,
     );
-    let state = |app: &App| app.world().get::<Transport>(transport).unwrap().state;
     run_until(&mut app, 64 * 8, |app| {
         shield(app, transport) < app.world().resource::<TransportConfig>().max_shield
     });
@@ -16901,22 +16595,11 @@ fn guards_shoot_a_transport_within_reach_until_it_flees() {
             .any(|&guard| role(&app, guard) == GuardRole::Anchor),
         "they attack it"
     );
-    assert!(
-        matches!(state(&app), TransportState::Loading { .. }),
-        "the first hits don't send it off: {:?}",
-        state(&app)
-    );
-    run_until(&mut app, 64 * 20, |app| {
-        !matches!(state(app), TransportState::Loading { .. })
+    run_until(&mut app, 64 * 40, |app| {
+        app.world().get_entity(transport).is_err()
     });
-    assert!(
-        matches!(state(&app), TransportState::Hauling { .. }),
-        "{:?}",
-        state(&app)
-    );
-    let config = app.world().resource::<TransportConfig>();
-    let flee_charge = config.max_shield * config.flee_shield_fraction;
-    assert!(shield(&app, transport) <= flee_charge);
+    assert!(app.world().get_entity(transport).is_err(), "shot down");
+    assert_eq!(loose_units(&mut app), 12, "it spills its load");
 }
 
 /// A GuardShip keeps the hold its fitting sized, with its drop in it.
@@ -17083,10 +16766,7 @@ fn destroyed_guard_ship_drops_a_little_and_is_cleared() {
     }
     assert!(matches!(
         app.world().get::<ShipInactive>(guard),
-        Some(ShipInactive::Destroyed {
-            respawn_tick: None,
-            ..
-        })
+        Some(ShipInactive::Destroyed { .. })
     ));
     let drops = app.world().resource::<GuardConfig>().drop_crystals;
     let dropped: u32 = canisters(&mut app)
@@ -19903,12 +19583,8 @@ fn a_ship_left_a_derelict_keeps_everything_and_drifts_on() {
     assert!(app.world().get::<Hold>(ship).unwrap().gear().is_empty());
     assert!(is_free(&app, ship));
 
-    // It comes back without them, and the derelict stays.
-    let respawn_ticks = app.world().resource::<ShipConfig>().respawn_ticks;
-    run_until(&mut app, respawn_ticks + 5, |app| {
-        app.world().get::<ShipInactive>(ship).is_none()
-    });
-    assert!(app.world().get::<ShipInactive>(ship).is_none(), "back");
+    // A pilot comes back without them, and the derelict stays.
+    run_until_next_run(&mut app, ship);
     assert_eq!(count::<Derelict>(&mut app), 1);
 }
 
@@ -20025,12 +19701,11 @@ fn a_guard_ship_brought_down_leaves_a_derelict() {
     assert_eq!(count::<Derelict>(&mut app), 1, "its derelict stays");
 }
 
-/// With permadeath the pilot of a derelict is out, and the kill is the shooter's, as with an
+/// The pilot of a derelict is out, and the kill is the shooter's, as with an
 /// explosion.
 #[test]
 fn bringing_a_ship_down_counts_as_a_kill() {
     let mut app = empty_app();
-    app.world_mut().resource_mut::<MatchSettings>().death_rule = DeathRule::Permadeath;
     let hunter = spawn_test_ship(&mut app, Vec2::ZERO);
     let prey = spawn_test_ship(&mut app, Vec2::new(0.0, 20.0));
     app.update();
@@ -20042,7 +19717,7 @@ fn bringing_a_ship_down_counts_as_a_kill() {
     run_until(&mut app, 64, |app| ship_end(app, prey).is_some());
     assert_eq!(ship_end(&app, prey), Some(ShipEnd::Derelict));
     let inactive = app.world().get::<ShipInactive>(prey).unwrap();
-    assert!(inactive.is_out_for_good());
+    assert!(inactive.has_ended_run());
     assert_eq!(app.world().get::<Tally>(hunter).unwrap().kills, 1);
     let by = app.world().get::<Tally>(prey).unwrap().destroyed_by.clone();
     assert_eq!(by, Some(Killer::Ship("Hunter".into())));
@@ -20055,7 +19730,7 @@ fn ai_salvages_the_derelict_of_a_destroyed_ship() {
     app.update();
     give_items(&mut app, prey, ItemKind::RepairKit, 2);
     bring_down(&mut app, prey);
-    // For good, so that it doesn't come back to fight.
+    // The match goes on without it.
     app.world_mut().despawn(prey);
     let ai = spawn_test_ai(&mut app, Vec2::ZERO);
     run_until(&mut app, 64 * 20, |app| {

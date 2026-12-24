@@ -1920,10 +1920,9 @@ pub(crate) fn evac_color(own: bool) -> Color {
     if own { EVAC_OWN } else { EVAC_ENEMY }
 }
 
-/// The load bar of a transport while it takes cargo or canisters.
+/// The load bar of a transport while it takes canisters.
 fn draw_transports(
     mut gizmos: Gizmos,
-    tick: Res<SimTick>,
     config: Res<TransportConfig>,
     transports: Query<(&Transport, &Transform)>,
 ) {
@@ -1931,13 +1930,10 @@ fn draw_transports(
         let center = transform.translation.truncate();
         match transport.state {
             // A load bar beside the hull, filling towards the level at which it is full, while
-            // it takes cargo or canisters. Its shield shows only in how it takes hits
+            // it takes canisters. Its shield shows only in how it takes hits
             // (`crate::shield`), so there is no hull bar.
-            TransportState::Waiting { .. }
-            | TransportState::Docking { .. }
-            | TransportState::Loading { .. }
-            | TransportState::Hauling { .. }
-                if transport.state.lets_canisters_aboard(tick.0) =>
+            TransportState::Waiting { .. } | TransportState::Docking { .. }
+                if transport.state.lets_canisters_aboard() =>
             {
                 let start = center + Vec2::new(-config.half_size.y, config.half_size.y + 1.5);
                 let full = Vec2::X * config.half_size.y * 2.0;
@@ -1957,7 +1953,6 @@ fn draw_transports(
             | TransportState::Waiting { .. }
             | TransportState::Docking { .. }
             | TransportState::Berthing { .. }
-            | TransportState::Loading { .. }
             | TransportState::Departing { .. }
             | TransportState::Hauling { .. }
             | TransportState::LeavingEmpty { .. } => {}
@@ -2290,7 +2285,6 @@ fn draw_evac_pointers(
                 TransportState::Waiting { .. }
                 | TransportState::Docking { .. }
                 | TransportState::Berthing { .. }
-                | TransportState::Loading { .. }
                 | TransportState::Departing { .. }
                 | TransportState::Hauling { .. }
                 | TransportState::LeavingEmpty { .. } => transform.translation.truncate(),
@@ -2378,9 +2372,7 @@ const LANE_CORNER: f32 = 1.4;
 fn draw_warp_lanes(
     mut gizmos: Gizmos<ScreenMarkGizmos>,
     screens: ViewScreens,
-    tick: Res<SimTick>,
     config: Res<TransportConfig>,
-    transports: Query<&Transport>,
 ) {
     let screens: Vec<_> = screens.iter().collect();
     for (transport, screen) in transports
@@ -2642,10 +2634,6 @@ fn draw_beams<const VIEW: usize>(
                     color,
                 );
                 let hold = holds.get(holder).ok();
-                // The caller's crystals going over to its loading transport (`load_over_tethers`).
-                let loading = transports.get(target).is_ok_and(|transport| {
-                    transport.caller == holder && transport.state.takes_cargo(tick.0)
-                }) && hold.is_some_and(|(hold, _)| !hold.crystals().is_empty());
                 // Crystals going between the hold and a canister or a synthesizer's store
                 // (`transfer_canisters`).
                 let transfer = inputs
@@ -2667,15 +2655,13 @@ fn draw_beams<const VIEW: usize>(
                     },
                     _ => (false, false),
                 };
-                // Crystals leaving the hold along the beam, or coming into it.
-                let unloading = loading || filling;
                 // A derelict's hatch opening into the hold (`salvage`).
                 let salvaging = hold.is_some_and(|(_, salvage)| {
                     salvage.hatch().is_some_and(|(body, _)| body == target)
                 });
                 // A pickup flying into the hold (`inventory::take_pickups`).
                 let taking_in = beam.taking_in().is_some();
-                let flow = match (unloading, salvaging || emptying || taking_in) {
+                let flow = match (filling, salvaging || emptying || taking_in) {
                     (true, _) => Some((from, anchor)),
                     (false, true) => Some((anchor, from)),
                     (false, false) => None,
@@ -2688,7 +2674,7 @@ fn draw_beams<const VIEW: usize>(
                         gizmos.line(from.extend(BEAM_Z), anchor.extend(BEAM_Z), color);
                     }
                 }
-                if unloading {
+                if filling {
                     draw_value_flow(&mut gizmos, from, anchor, secs, fade);
                 } else if emptying {
                     draw_value_flow(&mut gizmos, anchor, from, secs, fade);

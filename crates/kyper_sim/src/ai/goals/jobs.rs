@@ -277,11 +277,9 @@ fn raids(situation: &Situation, world: &GoalWorld) -> impl Iterator<Item = Job> 
             {
                 return None;
             }
-            let time_left = world.transport_config.time_left_under_fire(
+            let time_left = world.transport_config.time_left_in_arena(
                 transport.state,
                 position.0,
-                shield,
-                shield_rate,
                 &world.arena,
                 world.tick.0,
             )?;
@@ -372,7 +370,7 @@ pub(super) fn spoils(
 fn bank(situation: &Situation, world: &GoalWorld) -> impl Iterator<Item = Job> {
     let ours = world.transports.iter().find(|(_, transport, ..)| {
         transport.caller == situation.ship
-            && transport.collects_canisters(world.tick.0, world.transport_config.container_capacity)
+            && transport.collects_canisters(world.transport_config.container_capacity)
     });
     ours.into_iter().flat_map(
         move |(our_transport, transport, transport_position, rotation, ..)| {

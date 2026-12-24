@@ -64,7 +64,6 @@ fn count_kills(
                 | TransportState::Aborted { .. }
                 | TransportState::Waiting { .. }
                 | TransportState::Docking { .. }
-                | TransportState::Loading { .. }
                 | TransportState::Hauling { .. }
                 | TransportState::LeavingEmpty { .. } => continue,
             },

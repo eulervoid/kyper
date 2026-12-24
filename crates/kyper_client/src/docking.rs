@@ -143,7 +143,6 @@ fn update_prompts(
                     } => Some(prompt!["ARMS CLOSING / ", back, " TO LET GO"]),
                     TransportState::WarpingIn { .. }
                     | TransportState::Aborted { .. }
-                    | TransportState::Loading { .. }
                     | TransportState::Berthing { .. }
                     | TransportState::Departing { .. }
                     | TransportState::Hauling { .. }
@@ -370,7 +369,6 @@ fn move_docking_arms(
             TransportState::WarpingIn { .. }
             | TransportState::Aborted { .. }
             | TransportState::Waiting { .. }
-            | TransportState::Loading { .. }
             | TransportState::Hauling { .. }
             | TransportState::LeavingEmpty { .. } => 0.0,
         };
@@ -417,7 +415,6 @@ fn switch_docking_lights(
             | TransportState::Berthing { .. } => true,
             TransportState::WarpingIn { .. }
             | TransportState::Aborted { .. }
-            | TransportState::Loading { .. }
             | TransportState::Departing { .. }
             | TransportState::Hauling { .. }
             | TransportState::LeavingEmpty { .. } => false,
@@ -477,7 +474,6 @@ impl DockingStep {
             TransportState::WarpingIn { .. }
             | TransportState::Aborted { .. }
             | TransportState::Waiting { .. }
-            | TransportState::Loading { .. }
             | TransportState::Hauling { .. }
             | TransportState::LeavingEmpty { .. } => DockingStep::Apart,
         }

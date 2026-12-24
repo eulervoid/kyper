@@ -13,8 +13,7 @@
 //! - All state lives in one plain component, which makes it easy to replicate/predict.
 //!
 //! It latches onto dynamic bodies, and onto evac transports, which are kinematic: a rope to
-//! a transport holds the holder to it, and in respawn matches loads the caller's crystals
-//! into it (`crate::transport`).
+//! a transport holds the holder to it.
 //!
 //! A ship taking a pickup on its beam into the hold pulls it in instead of roping it
 //! ([`BeamPull::TakeIn`], driven by [`crate::inventory`]); from the press on, that needs

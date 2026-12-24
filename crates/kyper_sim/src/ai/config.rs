@@ -3,17 +3,9 @@
 use bevy::prelude::*;
 
 use super::gear::StartingGearOdds;
+use super::next_run::NextRunConfig;
 use super::temperament::{Leanings, Stance, Temperament};
 use crate::TICK_HZ;
-
-/// When a pilot whose run ended in a permadeath match flies the next one, on the free loadout.
-#[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NextRunConfig {
-    /// How long (ticks) after its last run ended.
-    pub after_ticks: u32,
-    /// How much of the match (ticks) has to be left by then: enough to mine and get out.
-    pub least_left_ticks: u32,
-}
 
 #[derive(Resource, Reflect, Debug, Clone)]
 #[reflect(Resource)]
@@ -39,8 +31,8 @@ pub struct AiConfig {
     /// `precious_cargo` (credits) or more aboard, before the Guards' Lockdown.
     pub leave_margin_secs: f32,
     pub precious_cargo: f32,
-    /// AI pilots fly on after a run in a permadeath match, unlike players, so that a long
-    /// match doesn't empty. `None`: one run each.
+    /// AI pilots fly on after a run, unlike players, so that a long match doesn't empty.
+    /// `None`: one run each.
     pub next_run: Option<NextRunConfig>,
     /// How fast (m/s) a pilot reckons it gets across the arena, rocks and all.
     pub travel_speed: f32,
@@ -81,8 +73,9 @@ pub struct AiConfig {
     pub salvage_range: f32,
     /// Distance (m) to keep off a derelict's hull (its bounding radius) while beaming it.
     pub salvage_standoff: f32,
-    /// Distance (m) from a loading transport's centre to hold while tethered to it.
-    pub tether_standoff: f32,
+    /// How close (m) to the stern of its transport a ship's hull has to be before the pilot
+    /// beams it to dock.
+    pub dock_beam_range: f32,
     /// Distance (m) from its nose to the stern of a waiting transport to hold while beaming it
     /// to dock.
     pub dock_standoff: f32,
@@ -335,7 +328,7 @@ impl Default for AiConfig {
             salvage_range: 40.0,
             salvage_standoff: 6.0,
             // Clear of the hull (7 m to the nose), well within beam range.
-            tether_standoff: 11.0,
+            dock_beam_range: 11.0,
             dock_standoff: 5.0,
             bank_range: 40.0,
             bank_standoff: 3.0,

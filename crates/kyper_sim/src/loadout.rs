@@ -10,8 +10,8 @@
 //! cannon is gear like the rest.
 //!
 //! A ship's loadout is at risk for one run. Extracting brings it out (with whatever else
-//! the ship carries) into the haul; being destroyed or stranded loses it. A ship that
-//! comes back in a respawn match flies the free loadout: only extracted hauls go home.
+//! the ship carries) into the haul; being destroyed or stranded loses it. An AI pilot
+//! flies its next run ([`crate::ai::NextRunConfig`]) with the free loadout.
 
 use std::iter::repeat_n;
 
@@ -255,7 +255,7 @@ pub(crate) fn take_first<T: PartialEq>(list: &mut Vec<T>, wanted: &T, count: u32
 
 /// What a ship took into the match out of its owner's stash: the gear of its first run's
 /// [`Loadout`] (an AI ship's starting gear). It stays as it is whatever happens to the ship,
-/// and a respawned ship's free loadout adds nothing to it. Only the authority has it; players
+/// and the free loadout of an AI pilot's next run adds nothing to it. Only the authority has it; players
 /// learn it from the match's results.
 #[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Eq)]
 #[reflect(Component)]
@@ -266,7 +266,7 @@ pub struct TakenIn(pub Gear);
 #[reflect(Component)]
 pub struct Haul {
     /// The crystals its transports carried out, with the ship or without it (hauled off in
-    /// canisters or over the tether), and, when the ship left on one or with a warp beacon, its fitted weapon,
+    /// canisters), and, when the ship left on one or with a warp beacon, its fitted weapon,
     /// everything else in its hold and its own modules, without the free ship's cannon. Damaged
     /// parts come out damaged, and broken ones not at all.
     pub extracted: Gear,
@@ -288,8 +288,8 @@ pub struct ExtractedPart {
 impl Haul {
     /// The ship leaves the arena with `load`, what its transport's containers hold or, with a warp
     /// beacon, all its crystals: that, its fitted weapon,
-    /// the gear in its hold and its own modules go into the haul, and its loadout is safe. It
-    /// comes back (in a respawn match) with the free loadout. Crystals still in its hold found
+    /// the gear in its hold and its own modules go into the haul, and its loadout is safe:
+    /// what is left is the free one. Crystals still in its hold found
     /// no intact container, so they stay behind.
     pub(crate) fn extract(
         &mut self,
@@ -299,7 +299,7 @@ impl Haul {
         loadout: &mut Loadout,
         conditions: &PartConditions,
     ) {
-        // A later run of a respawn match has none, and leaves the first one's.
+        // An AI pilot's next run has none, and leaves the first one's.
         let parts = loadout.fitting.extracted_parts(conditions);
         if !parts.is_empty() {
             self.extracted_parts = parts;
@@ -326,8 +326,8 @@ pub(crate) fn plugin(app: &mut App) {
                 lose_loadouts_of_destroyed_ships
                     .in_set(SimSet::Destruction)
                     .after(crate::transport::shoot_down_transports)
-                    // A respawn rebuilds the ship from what its loadout became.
-                    .before(crate::ship::respawn_ships),
+                    // An AI pilot's next run builds the ship from what its loadout became.
+                    .before(crate::ai::start_next_runs),
             )
                 .run_if(is_authoritative),
         );
@@ -377,7 +377,7 @@ pub(crate) fn outfit_ships(
     }
 }
 
-/// A destroyed ship's loadout is gone: it comes back (in a respawn match) with the free one.
+/// A destroyed ship's loadout is gone: what is left is the free one.
 pub(crate) fn lose_loadouts_of_destroyed_ships(
     mut destroyed: MessageReader<Destroyed>,
     mut loadouts: Query<&mut Loadout, With<Ship>>,

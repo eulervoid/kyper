@@ -49,7 +49,7 @@ use crate::inventory::InventoryConfig;
 use crate::item::{ItemConfig, ItemKind, ItemUse};
 use crate::light::{Contact, ContactKind, Exposure, LightConfig, Sight};
 use crate::machine::{Machine, MachineAlarm, MachineBodies, MachineConfig};
-use crate::match_loop::{MatchSettings, RunningMatch};
+use crate::match_loop::RunningMatch;
 use crate::megastructure::MegastructureFootprint;
 use crate::mooring::MooringRoom;
 use crate::noise::{Noise, Noises};
@@ -82,7 +82,6 @@ type EnemyShip<'a> = (
 pub(crate) struct GoalWorld<'w, 's> {
     tick: Res<'w, SimTick>,
     running: Res<'w, RunningMatch>,
-    settings: Res<'w, MatchSettings>,
     guard_config: Res<'w, GuardConfig>,
     config: Res<'w, AiConfig>,
     rig_config: Res<'w, RigConfig>,

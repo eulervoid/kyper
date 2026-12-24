@@ -76,13 +76,6 @@ pub fn host(
     command
         .args(["--ships", &roster.ship_count().to_string()])
         .args(["--secs", &settings.duration.as_secs().to_string()])
-        .args([
-            "--death",
-            match settings.death_rule {
-                DeathRule::Respawn => "respawn",
-                DeathRule::Permadeath => "permadeath",
-            },
-        ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped());
     if let Some(seed) = settings.seed {

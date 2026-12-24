@@ -64,7 +64,6 @@ pub struct MatchSettings {
     /// AI ships spawned at the start of the match.
     pub ai_count: usize,
     pub duration: Duration,
-    pub death_rule: DeathRule,
     /// World seed. `None` picks a new random one for every match.
     pub seed: Option<u64>,
     /// What the ships take in, by ship name. Ships not listed (AI) fly the free loadout.
@@ -78,22 +77,11 @@ impl Default for MatchSettings {
         Self {
             ai_count: 3,
             duration: Duration::from_secs(15 * 60),
-            death_rule: DeathRule::Permadeath,
             seed: None,
             loadouts: BTreeMap::new(),
             ship_colors: BTreeMap::new(),
         }
     }
-}
-
-/// What happens to a ship whose run ends (destroyed or extracted).
-#[derive(Reflect, Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum DeathRule {
-    /// Out until the next match (classic extraction rules): the main match.
-    #[default]
-    Permadeath,
-    /// Back into the arena after `ShipConfig::respawn_ticks`.
-    Respawn,
 }
 
 /// The match being played. Present only while [`MatchState::Running`].
@@ -253,9 +241,8 @@ fn begin_match(
     commands.remove_resource::<MatchResults>();
 }
 
-/// End the match once the time is up, or early when no player can play on (with
-/// permadeath, once every player's ship is destroyed or extracted): then
-/// [`OUT_LINGER_SECS`] later. AI ships don't keep a match going, unless there are only AI
+/// End the match once the time is up, or early when no player can play on (once every
+/// player's ship is destroyed or extracted): then [`OUT_LINGER_SECS`] later. AI ships don't keep a match going, unless there are only AI
 /// ships. The Guards are no players: they neither keep it going nor show in the results.
 fn end_match(
     mut commands: Commands,
@@ -269,7 +256,7 @@ fn end_match(
             &Haul,
             &Tally,
             Option<&ShipInactive>,
-            Has<AiPilot>,
+            Option<&AiPilot>,
         ),
         (With<Ship>, Without<GuardShip>),
     >,
@@ -280,12 +267,15 @@ fn end_match(
         return;
     }
     let time_up = tick.0 >= running.end_tick();
-    let only_ai = ships.iter().all(|(.., ai)| ai);
+    let only_ai = ships.iter().all(|(.., pilot)| pilot.is_some());
     let everyone_out = !ships.is_empty()
         && ships
             .iter()
-            .filter(|(.., ai)| only_ai || !ai)
-            .all(|(_, _, _, _, inactive, _)| inactive.is_some_and(ShipInactive::is_out_for_good));
+            .filter(|(.., pilot)| only_ai || pilot.is_none())
+            .all(|(.., inactive, pilot)| {
+                inactive.is_some_and(ShipInactive::has_ended_run)
+                    && pilot.is_none_or(|pilot| pilot.next_run_tick.is_none())
+            });
     if everyone_out && running.end == MatchEnd::FullTime {
         let linger_ticks = (OUT_LINGER_SECS * TICK_HZ).round() as u64;
         let linger_end = tick.0 + linger_ticks;

@@ -16,7 +16,7 @@ use crate::hold::Hold;
 use crate::item::{ItemKind, ItemUse};
 use crate::loadout::{Haul, Loadout};
 use crate::part_damage::PartConditions;
-use crate::ship::{NextRuns, Ship, ShipInactive};
+use crate::ship::{Ship, ShipInactive};
 use crate::transport::{WARP_OUT_TICKS, WarpOut, WarpOutTraveller};
 use crate::weapon::Weapons;
 use crate::{SimSet, SimTick, is_authoritative};
@@ -37,7 +37,6 @@ pub(crate) fn plugin(app: &mut App) {
 /// already.
 fn leave_with_warp_beacons(
     tick: Res<SimTick>,
-    next_runs: NextRuns,
     mut ships: Query<
         (
             Entity,
@@ -75,10 +74,9 @@ fn leave_with_warp_beacons(
             load.add(canister.crystals);
         }
         haul.extract(load, &mut hold, &mut weapons, &mut loadout, parts);
-        commands.entity(ship).insert(ShipInactive::Extracted {
-            banked: load,
-            respawn_tick: next_runs.respawn_tick(ship),
-        });
+        commands
+            .entity(ship)
+            .insert(ShipInactive::Extracted { banked: load });
         commands.spawn((
             Name::new("Warp out"),
             WarpOut {

@@ -1,5 +1,4 @@
-//! Docking (`docs/PLAN.md` §6.5): how a caller gets aboard its evac transport in permadeath
-//! matches.
+//! Docking (`docs/PLAN.md` §6.5): how a caller gets aboard its evac transport.
 //!
 //! With the tractor beam on the rear end of its waiting transport ([`dock_spot`]), a press of
 //! the attach button starts it ([`TransportState::Docking`]). The transport stands still and
@@ -102,8 +101,7 @@ pub enum DockRefusal {
     NoTransportOnBeam,
     /// Somebody else called it.
     NotTheCaller,
-    /// It doesn't wait for its caller to dock: it takes crystals over the beam (respawn
-    /// matches), already docks with it, or is leaving.
+    /// It doesn't wait for its caller to dock: it already docks with it, or is leaving.
     NotWaiting,
     /// The beam holds it, but not by its rear end.
     NotTheStern,
@@ -185,7 +183,6 @@ impl TransportConfig {
             | TransportState::Aborted { .. }
             | TransportState::Waiting { .. }
             | TransportState::Docking { .. }
-            | TransportState::Loading { .. }
             | TransportState::Hauling { .. }
             | TransportState::LeavingEmpty { .. } => return None,
         };
@@ -392,7 +389,6 @@ pub(crate) fn run_docking(
             TransportState::WarpingIn { .. }
             | TransportState::Aborted { .. }
             | TransportState::Waiting { .. }
-            | TransportState::Loading { .. }
             | TransportState::Departing { .. }
             | TransportState::Hauling { .. }
             | TransportState::LeavingEmpty { .. } => continue,

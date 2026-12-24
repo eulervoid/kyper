@@ -76,11 +76,11 @@ pub(crate) fn plugin(app: &mut App) {
             (
                 launch_or_recall
                     .in_set(SimSet::Control)
-                    .after(crate::item::use_items)
-                    .after(crate::light::update_exposure),
+                    .after(crate::sentry::set_sentries),
                 (drop_hopeless_tasks, take_what_is_in_front)
                     .chain()
                     .in_set(SimSet::Hazards)
+                    .after(crate::grappler::steer_grapplers)
                     .before(crate::tug::choose_loot),
                 stow_deliveries
                     .in_set(SimSet::Gameplay)

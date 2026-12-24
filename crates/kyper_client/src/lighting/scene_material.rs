@@ -68,7 +68,10 @@ pub fn scene_material(
 pub enum RockCrystals {
     None,
     /// Glowing in this colour, `strength` times as richly as `CrystalLooks` says.
-    Glowing { color: LinearRgba, strength: f32 },
+    Glowing {
+        color: LinearRgba,
+        strength: f32,
+    },
 }
 
 /// [`RockCrystals`] and the [`CrystalLooks`] they are drawn with, as the shader reads them. Must

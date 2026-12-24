@@ -219,7 +219,7 @@ impl Default for CrystalConfig {
             drills_fed_by_motherlode: 2.0..=2.4,
             motherlode_from: 1.6,
             break_release: 0.15,
-            blasted_secs: 4.0,
+            blasted_secs: 2.5,
             spill_speed: 3.0,
             units_per_pickup: 5,
         }

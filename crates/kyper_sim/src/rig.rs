@@ -95,7 +95,10 @@ impl RigConfig {
 
     /// How full (0..1) a canister's worth of `store` is.
     pub fn store_fill(&self, store: &Crystals) -> f32 {
-        store.kinds().map(|(kind, units)| units as f32 / self.canister_units(kind).max(1) as f32).sum()
+        store
+            .kinds()
+            .map(|(kind, units)| units as f32 / self.canister_units(kind).max(1) as f32)
+            .sum()
     }
 }
 
@@ -220,7 +223,11 @@ pub(crate) fn plugin(app: &mut App) {
                     .after(crate::smoke::drop_smoke)
                     .after(crate::mine::drop_mines)
                     .run_if(is_authoritative),
-                (release_rigs, push_out_canisters.run_if(is_authoritative), light_rigs)
+                (
+                    release_rigs,
+                    push_out_canisters.run_if(is_authoritative),
+                    light_rigs,
+                )
                     .chain()
                     .in_set(SimSet::Gameplay)
                     .before(crate::pickup::pull_crystals)

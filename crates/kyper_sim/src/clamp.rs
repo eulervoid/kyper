@@ -565,11 +565,7 @@ pub(crate) fn run_clamps(
                             drill: Drill::Idle,
                         },
                         Drill::Drilling { .. }
-                            if !can_drill(
-                                deposits.get(weld.asteroid).ok(),
-                                hold,
-                                &hold_config,
-                            ) =>
+                            if !can_drill(deposits.get(weld.asteroid).ok(), hold, &hold_config) =>
                         {
                             Clamp::Clamped {
                                 weld,

@@ -8,8 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::arena::{ArenaConfig, ArenaPart};
 use crate::asteroid_model::{AsteroidModel, AsteroidModelId, AsteroidModels};
 use crate::crystal::{
-    CrystalConfig, CrystalDeposit, Spill, choose_deposit_rocks,
-    spawn_crystal_pickups,
+    CrystalConfig, CrystalDeposit, Spill, choose_deposit_rocks, spawn_crystal_pickups,
 };
 use crate::drill::DrillConfig;
 use crate::extraction_zone::{ExtractionZone, clear_of_zones};

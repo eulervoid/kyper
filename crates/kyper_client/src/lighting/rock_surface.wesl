@@ -165,7 +165,7 @@ fn rock_surface(
         }
         case STONE_BRECCIA: {
             // Shards from cells of two sizes, always with stone between them: joints would look
-            // like cracks mined dry.
+            // like cracks for crystals.
             let big_at = turned + bend * 0.5;
             let big = read(cell_texture, smp, point, big_at, 0.75);
             let big_slopes = read(cell_slope_texture, smp, point, big_at, 0.75);

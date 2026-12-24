@@ -14,10 +14,11 @@ use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::ui::UiSystems;
+use kyper_profile::FabricatorKind;
 use kyper_sim::fitting::{Bow, Core, Engine, Jets, Module};
 use kyper_sim::prelude::*;
 use tiny_skia::{
-    FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, StrokeDash, Transform,
+    ColorU8, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, StrokeDash, Transform,
 };
 
 use crate::button_labels::ButtonCap;
@@ -50,6 +51,9 @@ pub enum Icon {
     /// An item, weapon, module or crystals: mined ones are a cut gem, whatever their kind,
     /// compact ones a pressed block.
     Thing(Thing),
+    /// The filled outline of a thing the player can't make yet.
+    Silhouette(Thing),
+    Fabricator(FabricatorKind),
     /// No item is ready: an empty slot.
     NoItem,
     Clamp(ClampStage),
@@ -99,7 +103,9 @@ impl Icon {
     pub fn size(self) -> Vec2 {
         match self {
             Icon::Shield | Icon::Hull | Icon::Banked => Vec2::splat(12.0),
-            Icon::Thing(_) | Icon::NoItem => Vec2::splat(14.0),
+            Icon::Thing(_) | Icon::Silhouette(_) | Icon::Fabricator(_) | Icon::NoItem => {
+                Vec2::splat(14.0)
+            }
             Icon::Clamp(_) => Vec2::splat(18.0),
             Icon::Signal(_) => Vec2::new(20.0, 12.0),
             Icon::Evac(_) => Vec2::splat(20.0),
@@ -123,6 +129,11 @@ impl Icon {
                 CrystalKind::Condensed => condensed_crystal(sketch),
                 CrystalKind::Fused => fused_crystal(sketch),
             },
+            Icon::Silhouette(thing) => {
+                Icon::Thing(thing).draw(sketch);
+                sketch.fill_outline();
+            }
+            Icon::Fabricator(kind) => fabricator(sketch, kind),
             Icon::NoItem => {
                 sketch.dash = Some(2.0);
                 sketch.ink = 0.6;
@@ -222,7 +233,8 @@ fn rasterize(icon: Icon, size: UVec2, ui_scale: f32) -> Image {
         dash: None,
     };
     icon.draw(&mut sketch);
-    if magnification >= DETAIL_MAGNIFICATION {
+    let is_silhouette = matches!(icon, Icon::Silhouette(_));
+    if magnification >= DETAIL_MAGNIFICATION && !is_silhouette {
         drafting_marks(&mut sketch, icon.size());
     }
     ui_image(&sketch.pixmap)
@@ -364,6 +376,36 @@ impl Sketch {
             Transform::from_scale(self.scale, self.scale),
             None,
         );
+    }
+
+    /// Fills everything that the lines drawn so far enclose.
+    fn fill_outline(&mut self) {
+        /// How opaque (of 255) a pixel has to be to hold the outside out.
+        const LINE_ALPHA: u8 = 60;
+        let (width, height) = (self.pixmap.width() as usize, self.pixmap.height() as usize);
+        let pixels = self.pixmap.pixels_mut();
+        let mut outside = vec![false; pixels.len()];
+        let on_edge = |index: usize| {
+            let (x, y) = (index % width, index / width);
+            x == 0 || y == 0 || x == width - 1 || y == height - 1
+        };
+        let mut open: Vec<usize> = (0..pixels.len()).filter(|&index| on_edge(index)).collect();
+        while let Some(index) = open.pop() {
+            if outside[index] || pixels[index].alpha() >= LINE_ALPHA {
+                continue;
+            }
+            outside[index] = true;
+            let x = index % width;
+            open.extend((x > 0).then(|| index - 1));
+            open.extend((x + 1 < width).then_some(index + 1));
+            open.extend(index.checked_sub(width));
+            open.extend((index + width < outside.len()).then_some(index + width));
+        }
+        for (pixel, outside) in pixels.iter_mut().zip(outside) {
+            if !outside {
+                *pixel = ColorU8::from_rgba(255, 255, 255, 255).premultiply();
+            }
+        }
     }
 
     fn line(&mut self, from: Point, to: Point) {
@@ -1202,6 +1244,27 @@ fn valuable(sketch: &mut Sketch, kind: Valuable) {
     }
 }
 
+/// A gantry over a bed, its nozzle over what it makes: a hull's nose, a gun, a crate.
+fn fabricator(sketch: &mut Sketch, kind: FabricatorKind) {
+    sketch.polyline(&[(1.5, 11.5), (1.5, 1.8), (12.5, 1.8), (12.5, 11.5)]);
+    sketch.line((0.5, 12.0), (13.5, 12.0));
+    sketch.fill_polygon(&[(5.6, 1.8), (8.4, 1.8), (7.0, 4.6)]);
+    sketch.ink = 0.8;
+    match kind {
+        FabricatorKind::ShipParts => {
+            sketch.polygon(&[(7.0, 5.8), (9.8, 9.0), (9.8, 11.8), (4.2, 11.8), (4.2, 9.0)]);
+        }
+        FabricatorKind::Weapons => {
+            sketch.polygon(&[(3.8, 8.2), (6.8, 8.2), (6.8, 11.8), (3.8, 11.8)]);
+            sketch.line((6.8, 9.4), (10.8, 9.4));
+        }
+        FabricatorKind::Equipment => {
+            sketch.polygon(&[(4.2, 7.0), (9.8, 7.0), (9.8, 11.8), (4.2, 11.8)]);
+            sketch.line((4.2, 9.4), (9.8, 9.4));
+        }
+    }
+}
+
 /// Scrap: two torn plates, one over the other. Electronics: a chip with its legs. A drone core:
 /// an eye in a belted ball, its cables cut off.
 fn material(sketch: &mut Sketch, kind: MaterialKind) {
@@ -1364,8 +1427,24 @@ mod tests {
                 Icon::Thing(Thing::Material(MaterialKind::Electronics)),
                 Icon::Thing(Thing::Material(MaterialKind::DroneCore)),
             ],
+            FabricatorKind::ALL
+                .map(Icon::Fabricator)
+                .into_iter()
+                .chain(WeaponKind::ALL.map(|kind| Icon::Thing(Thing::Weapon(kind))))
+                .collect(),
             WeaponKind::ALL
-                .map(|kind| Icon::Thing(Thing::Weapon(kind)))
+                .map(|kind| Icon::Silhouette(Thing::Weapon(kind)))
+                .to_vec(),
+            Module::ALL[..9]
+                .iter()
+                .map(|&module| Icon::Silhouette(Thing::Module(module)))
+                .collect(),
+            Module::ALL[9..]
+                .iter()
+                .map(|&module| Icon::Silhouette(Thing::Module(module)))
+                .collect(),
+            ItemKind::ALL
+                .map(|kind| Icon::Silhouette(Thing::Item(kind)))
                 .to_vec(),
             ItemKind::ALL
                 .map(|kind| Icon::Thing(Thing::Item(kind)))

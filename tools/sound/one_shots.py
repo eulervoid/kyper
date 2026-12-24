@@ -3,8 +3,8 @@
 # dependencies = ["numpy"]
 # ///
 """Synthesizes the one-shots in assets/sounds/kyper: the warp's, the docking arms',
-the ion cannon's, the scanner bow's, the discoveries', the compressing rig's and
-the synthesizer's.
+the ion cannon's, the scanner bow's, the discoveries', the compressing rig's, the
+station's and the synthesizer's.
 
 Run with `uv run tools/sound/one_shots.py` from the repository's root; needs ffmpeg.
 """
@@ -232,6 +232,68 @@ def press_slam() -> np.ndarray:
     return echoes(0.35 * strain + 1.0 * thud + 0.9 * knock + clang + 0.35 * vent, 0.6, 0.12, 0.2)
 
 
+# The station prints what it makes for 0.7 s (`PRINT_SECS` in `station_tab.rs`), then it is done.
+PRINTED = 0.7
+
+
+def printing() -> np.ndarray:
+    """A print head running back and forth over its work, faster and higher as it gets on."""
+    time = seconds(PRINTED)
+    share = time / PRINTED
+    passes = 0.5 + 0.5 * sweep(9 + 7 * share)
+    motor = sum(sweep((140 + 160 * share) * harmonic) / harmonic for harmonic in (1, 2, 3, 5))
+    weld = noise(PRINTED, 2500, 9000) * (random.random(len(time)) > 0.6) * passes
+    return (motor * 0.25 + weld * 0.6) * np.clip(time / 0.03, 0, 1) * np.clip((PRINTED - time) / 0.04, 0, 1)
+
+
+def clank(length: float) -> np.ndarray:
+    """Clamps letting go of something heavy."""
+    time = seconds(length)
+    ring = sum(sweep(np.full_like(time, pitch)) for pitch in (187, 431, 689)) * np.exp(-time / 0.07)
+    return ring * 0.3 + sweep(50 + 80 * np.exp(-time / 0.03)) * np.exp(-time / 0.1) + noise(length, 900, 6000) * np.exp(-time / 0.02)
+
+
+def station_made() -> np.ndarray:
+    """Printed, let go, and a note that says it is done."""
+    parts = [(0.0, 0.5, printing()), (PRINTED, 0.9, clank(0.4)), (PRINTED + 0.03, 0.6, bell(A5, 0.9, 0.3))]
+    return echoes(mix(1.8, parts), 0.4, 0.12, 0.15)
+
+
+def fabricator_raised() -> np.ndarray:
+    """Heavy modules driven into place, locked, and powered up to a chord."""
+    time = seconds(2.4)
+    power = sweep(D4 / 4 * (0.5 + 0.5 * np.clip((time - PRINTED) / 0.8, 0, 1)))
+    power *= np.clip((time - PRINTED) / 0.5, 0, 1) * np.exp(-np.maximum(time - 1.4, 0) / 0.4)
+    locks = [(start, level, clank(0.5)) for start, level in [(0.28, 0.5), (PRINTED, 1.0), (PRINTED + 0.14, 0.7)]]
+    parts = [(0.0, 0.5, arms_move()), (0.0, 0.6, power), (PRINTED + 0.1, 0.6, pad([D4, A4, D5], 1.6, 0.35))]
+    return echoes(mix(2.4, parts + locks), 0.8, 0.25, 0.25)
+
+
+def decoded(discovery: np.ndarray) -> np.ndarray:
+    """Data read out in quick tones, then the sound of what it turned out to be."""
+    tone = seconds(0.035)
+    envelope = np.clip(tone / 0.003, 0, 1) * np.clip((0.035 - tone) / 0.01, 0, 1)
+    pitches = random.choice([D5, FIS5, A5, D6, FIS6, A6], int(PRINTED / 0.04))
+    read = [
+        (index * 0.04, 0.3, sweep(np.full_like(tone, pitch)) * envelope)
+        for index, pitch in enumerate(pitches)
+    ]
+    discovery = discovery / np.abs(discovery).max()
+    return mix(PRINTED + len(discovery) / RATE, read + [(PRINTED, 1.0, discovery)])
+
+
+def decoded_rare() -> np.ndarray:
+    return decoded(discovery_rare())
+
+
+def decoded_exotic() -> np.ndarray:
+    return decoded(discovery_exotic())
+
+
+def decoded_legendary() -> np.ndarray:
+    return decoded(discovery_legendary())
+
+
 def crystal_fused() -> np.ndarray:
     """A synthesizer's core finishing a crystal: a rising charge that snaps shut, and a glassy ring."""
     time = seconds(1.6)
@@ -273,6 +335,11 @@ for make in (
     scan_finished,
     cargo_scanned,
     press_slam,
+    station_made,
+    fabricator_raised,
+    decoded_rare,
+    decoded_exotic,
+    decoded_legendary,
     crystal_fused,
 ):
     save(make.__name__, make())

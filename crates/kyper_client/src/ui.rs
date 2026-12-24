@@ -98,6 +98,12 @@ impl FromWorld for UiFont {
 }
 
 impl UiFont {
+    /// For tests, which draw nothing.
+    #[cfg(test)]
+    pub fn unloaded() -> Self {
+        Self(Handle::default())
+    }
+
     pub fn is_loading(&self, asset_server: &AssetServer) -> bool {
         asset_server.load_state(&self.0).is_loading()
     }

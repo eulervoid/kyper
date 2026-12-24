@@ -5,9 +5,8 @@
 //! Each controller listens only to its player's [`InputDevice`]: a gamepad player
 //! ignores the keyboard and mouse, a keyboard & mouse player ignores the gamepads.
 //!
-//! What each action is bound to comes from the player's [`ShipBindings`]. The bindings are also
-//! the controls page of the in-match menu: every action carries the [`ControlName`] the page
-//! lists it by, and [`ShipControls`] names its bindings.
+//! What each action is bound to comes from the player's [`ShipBindings`], which the controls screen
+//! lists and changes (`controls_screen`).
 
 use std::collections::BTreeSet;
 
@@ -32,16 +31,13 @@ use lightyear::prelude::input::native::ActionState;
 use crate::bindings::{
     BoundInput, DeviceBindings, SavedControls, ShipAction, ShipBindings, TakeButton,
 };
-use crate::button_labels::{
-    ButtonCap, ButtonCaps, ButtonLayout, DPadCap, FaceCap, MouseCap, PadButton, StickSide,
-};
+use crate::button_labels::PadButton;
 use crate::camera::ViewArea;
 use crate::device_takeover::DeviceTakeover;
 use crate::inventory_overlay::{
     Beamed, CursorOver, InventoryOverlay, Listing, OverlayCommand, OverlayControls, OverlayNodes,
 };
 use crate::item_menu::{ItemMenu, MenuControls, ReadyItem};
-use crate::prompt::PromptText;
 use crate::roster::{InputDevice, LocalPlayers, Roster};
 
 #[derive(Component, Default, Clone)]
@@ -158,44 +154,6 @@ struct InventoryBack;
 /// How long (s) an inventory action or an item's use stays pressed in the ship's input: a
 /// tap fires for a single frame, which may fall between two sim ticks.
 const SHORT_PRESS_SECS: f32 = 0.05;
-
-/// The groups the controls list in (`preferences`).
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub enum ControlGroup {
-    #[default]
-    Fly,
-    Fight,
-    Collect,
-    Inventory,
-    Leave,
-}
-
-/// Where the controls list an action, and what they call it. Every ship action has one, so
-/// they list exactly what is bound.
-#[derive(Component, Default, Clone, Copy)]
-pub struct ControlName(pub ControlGroup, pub &'static str);
-
-/// The steering schemes an action does something in, if not in all: with the others the
-/// controls don't list it.
-#[derive(Component, Default, Clone, Copy)]
-struct OnlyInSchemes(&'static [SteeringScheme]);
-
-const STRAFE_BUTTON_SCHEMES: &[SteeringScheme] = &[SteeringScheme::Relative];
-const HOLD_HEADING_SCHEMES: &[SteeringScheme] = &[SteeringScheme::Relative, SteeringScheme::Point];
-
-/// An action as the controls list it: what a player presses for it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Control {
-    pub group: ControlGroup,
-    pub name: &'static str,
-    /// Alternatives split by `/`.
-    pub input: PromptText,
-}
-
-/// Marks the aim action: keyboard & mouse players aim with the cursor, which is no
-/// binding, so the controls page names the mouse for them.
-#[derive(Component, Default, Clone, Copy)]
-pub struct CursorAim;
 
 /// Whether a controller's input reaches its ship. The in-match menu blocks it while open.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
@@ -785,7 +743,6 @@ fn ship_actions(bindings: ShipBindings) -> impl Scene {
     bsn! {
             Actions<PlayerController> [
                 Action::<Thrust>::new()
-                ControlName(ControlGroup::Fly, "THRUST / TURN")
                 DeadZone
                 Bindings [
                     {direction_bindings(thrust)}
@@ -794,97 +751,75 @@ fn ship_actions(bindings: ShipBindings) -> impl Scene {
                 ]
                 --
                 Action::<AimStick>::new()
-                ControlName(ControlGroup::Fight, "AIM")
-                CursorAim
                 Bindings [ {preset::axial::right_stick()} ]
                 --
                 Action::<StrafeLeft>::new()
-                ControlName(ControlGroup::Fly, "STRAFE LEFT")
-                OnlyInSchemes(STRAFE_BUTTON_SCHEMES)
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [ Binding({bound(ShipAction::StrafeLeft)}) ]
                 --
                 Action::<StrafeRight>::new()
-                ControlName(ControlGroup::Fly, "STRAFE RIGHT")
-                OnlyInSchemes(STRAFE_BUTTON_SCHEMES)
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [ Binding({bound(ShipAction::StrafeRight)}) ]
                 --
                 Action::<HoldHeading>::new()
-                ControlName(ControlGroup::Fly, "HOLD HEADING TO STRAFE")
-                OnlyInSchemes(HOLD_HEADING_SCHEMES)
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [ Binding({bound(ShipAction::HoldHeading)}) ]
                 --
                 Action::<Fire>::new()
-                ControlName(ControlGroup::Fight, "FIRE")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [ Binding({bound(ShipAction::Fire)}) ]
                 --
                 Action::<Beam>::new()
-                ControlName(ControlGroup::Collect, "TRACTOR BEAM / SALVAGE")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [ Binding({bound(ShipAction::Beam)}) ]
                 --
                 Action::<ReelIn>::new()
-                ControlName(ControlGroup::Collect, "REEL IN")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [ Binding({bound(ShipAction::ReelIn)}) ]
                 --
                 Action::<ReelOut>::new()
-                ControlName(ControlGroup::Collect, "REEL OUT")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [ Binding({bound(ShipAction::ReelOut)}) ]
                 --
                 Action::<Brake>::new()
-                ControlName(ControlGroup::Fly, "BRAKE")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [ Binding({bound(ShipAction::Brake)}) ]
                 --
                 Action::<Attach>::new()
-                ControlName(ControlGroup::Collect, "DOCK / DRILL / LET GO")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [ Binding({bound(ShipAction::Attach)}) ]
                 --
                 Action::<Beacon>::new()
-                ControlName(ControlGroup::Leave, "CALL EVAC (HOLD)")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [ Binding({bound(ShipAction::Beacon)}) ]
                 --
                 Action::<ItemButton>::new()
-                ControlName(ControlGroup::Fight, "USE ITEM (TAP) / ITEM MENU (HOLD)")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [ Binding({bound(ShipAction::ItemButton)}) ]
                 --
                 Action::<SwapWeapon>::new()
-                ControlName(ControlGroup::Fight, "SWAP WEAPON")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [ Binding({bound(ShipAction::SwapWeapon)}) ]
                 --
                 Action::<Take>::new()
-                ControlName(ControlGroup::Collect, "TAKE")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [ Binding({bound(ShipAction::Take)}) ]
                 --
                 Action::<ToggleLights>::new()
-                ControlName(ControlGroup::Fly, "LIGHTS")
                 ~Press::new(BUTTON_ACTUATION)
                 Bindings [ Binding({bound(ShipAction::ToggleLights)}) ]
                 --
                 Action::<ToggleInventory>::new()
-                ControlName(ControlGroup::Inventory, "OPEN / CLOSE")
                 ~Press::new(BUTTON_ACTUATION)
                 Bindings [ Binding({bound(ShipAction::ToggleInventory)}) ]
                 --
                 Action::<InventoryMove>::new()
-                ControlName(ControlGroup::Inventory, "MOVE")
                 ~Press::new(BUTTON_ACTUATION)
                 Bindings [
                     {direction_bindings(inventory_move)}
                 ]
                 --
                 Action::<InventoryConfirm>::new()
-                ControlName(ControlGroup::Inventory, "TAKE / USE / EQUIP / SWAP")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(KeyCode::Enter)
@@ -893,12 +828,10 @@ fn ship_actions(bindings: ShipBindings) -> impl Scene {
                 ]
                 --
                 Action::<InventoryThrow>::new()
-                ControlName(ControlGroup::Inventory, "THROW OUT")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [ Binding({bound(ShipAction::InventoryThrow)}) ]
                 --
                 Action::<InventoryBack>::new()
-                ControlName(ControlGroup::Inventory, "BACK / CLOSE")
                 ~Press::new(BUTTON_ACTUATION)
                 Bindings [ Binding({cancel}) ]
             ]
@@ -991,18 +924,6 @@ fn follow_device(
         *spent = SpentOnMenu::default();
         *presses = MousePresses::default();
     }
-}
-
-/// The ship's actions on `device` for [`ShipControls`] to name while there is no ship (the
-/// base station's settings): they never fire.
-pub fn spawn_listed_controls<'a>(
-    commands: &'a mut Commands,
-    device: InputDevice,
-    bindings: ShipBindings,
-) -> EntityCommands<'a> {
-    let mut controller = spawn_ship_actions(commands, device, bindings);
-    controller.insert(ContextActivity::<PlayerController>::INACTIVE);
-    controller
 }
 
 pub fn spawn_local_controller(
@@ -1831,107 +1752,6 @@ fn apply_ship_input(
     }
 }
 
-/// The controls of the local players' ships, named for their devices.
-#[derive(SystemParam)]
-pub struct ShipControls<'w, 's> {
-    controllers: Query<'w, 's, (&'static InputDevice, &'static Actions<PlayerController>)>,
-    actions: Query<
-        'w,
-        's,
-        (
-            &'static ControlName,
-            Option<&'static Bindings>,
-            Has<CursorAim>,
-            Option<&'static OnlyInSchemes>,
-        ),
-    >,
-    steering: Res<'w, SteeringByDevice>,
-    bindings: Query<'w, 's, &'static Binding>,
-    caps: ButtonCaps<'w, 's>,
-}
-
-impl ShipControls<'_, '_> {
-    /// Each action of the ship of the player on `device` that does something with their
-    /// steering scheme, in binding order, with what they press for it.
-    pub fn rows(&self, device: InputDevice) -> Vec<Control> {
-        let Some((_, actions)) = self
-            .controllers
-            .iter()
-            .find(|(controller, _)| **controller == device)
-        else {
-            return Vec::new();
-        };
-        let layout = match device {
-            InputDevice::KeyboardMouse => None,
-            InputDevice::Gamepad(gamepad) => Some(self.caps.bindings.layouts.of_gamepad(gamepad)),
-        };
-        let scheme = self.steering.scheme(device);
-        self.actions
-            .iter_many(actions)
-            .filter_map(Result::ok)
-            .filter(|(.., schemes)| {
-                schemes.is_none_or(|OnlyInSchemes(schemes)| schemes.contains(&scheme))
-            })
-            .map(|(name, bindings, cursor_aim, _)| {
-                let mut inputs = Vec::new();
-                if cursor_aim && layout.is_none() {
-                    inputs.push(ButtonCap::Mouse(MouseCap::Move));
-                }
-                for binding in self
-                    .bindings
-                    .iter_many(bindings.into_iter().flatten())
-                    .filter_map(Result::ok)
-                {
-                    if let Some(cap) = binding_cap(*binding, layout)
-                        && !inputs.contains(&cap)
-                    {
-                        inputs.push(cap);
-                    }
-                }
-                let ControlName(group, name) = *name;
-                Control {
-                    group,
-                    name,
-                    input: join_inputs(inputs),
-                }
-            })
-            // Not on this device (strafing on a gamepad, for now).
-            .filter(|control| !control.input.is_empty())
-            .collect()
-    }
-}
-
-/// What a binding looks like for a keyboard & mouse player (`layout` is `None`) or a
-/// gamepad player; `None` if it isn't on their device.
-fn binding_cap(binding: Binding, layout: Option<ButtonLayout>) -> Option<ButtonCap> {
-    let cap = match (binding, layout) {
-        (Binding::Keyboard { key, .. }, None) => ButtonCap::Key(key),
-        (Binding::MouseButton { button, .. }, None) => ButtonCap::Mouse(MouseCap::Button(button)),
-        (Binding::MouseMotion { .. }, None) => ButtonCap::Mouse(MouseCap::Move),
-        (Binding::MouseWheel { .. }, None) => ButtonCap::Mouse(MouseCap::Wheel),
-        (Binding::GamepadButton(button), Some(layout)) => layout.cap(button),
-        (Binding::GamepadAxis(axis), Some(layout)) => match axis {
-            GamepadAxis::LeftStickX | GamepadAxis::LeftStickY => ButtonCap::Stick(StickSide::Left),
-            GamepadAxis::RightStickX | GamepadAxis::RightStickY => {
-                ButtonCap::Stick(StickSide::Right)
-            }
-            GamepadAxis::LeftZ => layout.cap(GamepadButton::LeftTrigger2),
-            GamepadAxis::RightZ => layout.cap(GamepadButton::RightTrigger2),
-            GamepadAxis::Other(_) => ButtonCap::Face(FaceCap::Letter('?')),
-        },
-        (
-            Binding::Keyboard { .. }
-            | Binding::MouseButton { .. }
-            | Binding::MouseMotion { .. }
-            | Binding::MouseWheel { .. },
-            Some(_),
-        )
-        | (Binding::GamepadButton(_) | Binding::GamepadAxis(_), None)
-        | (Binding::AnyKey | Binding::Custom(_) | Binding::None, _) => return None,
-    };
-    Some(cap)
-}
-
 pub fn mouse_label(button: MouseButton) -> String {
     match button {
         MouseButton::Left => "LEFT CLICK".into(),
@@ -1980,36 +1800,6 @@ pub fn key_label(key: KeyCode) -> String {
     printed.into()
 }
 
-/// Alternatives split by `/`, except the keys of the four directions, which read as one.
-fn join_inputs(mut inputs: Vec<ButtonCap>) -> PromptText {
-    for (directions, whole) in [
-        (
-            [KeyCode::KeyW, KeyCode::KeyA, KeyCode::KeyS, KeyCode::KeyD].map(ButtonCap::Key),
-            ButtonCap::Keys("WASD"),
-        ),
-        (
-            [
-                KeyCode::ArrowUp,
-                KeyCode::ArrowLeft,
-                KeyCode::ArrowDown,
-                KeyCode::ArrowRight,
-            ]
-            .map(ButtonCap::Key),
-            ButtonCap::Keys("ARROWS"),
-        ),
-        (
-            [DPadCap::Up, DPadCap::Left, DPadCap::Down, DPadCap::Right].map(ButtonCap::DPad),
-            ButtonCap::DPad(DPadCap::Whole),
-        ),
-    ] {
-        if directions.iter().all(|cap| inputs.contains(cap)) {
-            inputs.retain(|cap| !directions.contains(cap));
-            inputs.insert(0, whole);
-        }
-    }
-    PromptText::joined(inputs, " / ")
-}
-
 /// Where the ray through the cursor (in the window) hits the game plane (z = 0).
 fn cursor_on_plane(
     cameras: &Query<(&Camera, &GlobalTransform, &ViewArea)>,
@@ -2043,7 +1833,7 @@ mod tests {
 
     use super::*;
     use crate::bindings::BindingSet;
-    use crate::button_labels::LayoutChoice;
+    use crate::button_labels::{ButtonLayout, LayoutChoice};
     use crate::device_takeover;
     use crate::inventory_overlay::{NearbyRow, RowKey};
 
@@ -2811,99 +2601,6 @@ mod tests {
         assert!(turn < -0.99 && thrust == Vec2::X, "{thrust} {turn}");
     }
 
-    /// The controls page lists every action, named for both kinds of device.
-    #[test]
-    fn every_action_has_a_named_control() {
-        for device in [
-            InputDevice::KeyboardMouse,
-            InputDevice::Gamepad(Entity::PLACEHOLDER),
-        ] {
-            let (mut app, _) = app_with_player(|_| device);
-            // The scheme every action does something in.
-            app.insert_resource(SteeringByDevice {
-                keyboard_mouse: SteeringScheme::Relative,
-                gamepad: SteeringScheme::Relative,
-            });
-            let actions = app
-                .world_mut()
-                .query::<&Actions<PlayerController>>()
-                .single(app.world())
-                .unwrap()
-                .len();
-            let rows = app
-                .world_mut()
-                .run_system_once(move |controls: ShipControls| controls.rows(device))
-                .unwrap();
-            // Strafing has no gamepad buttons yet (PLAN §11.6); the overlay's back is East's
-            // (on the keyboard, the right arrow or I).
-            let unbound = match device {
-                InputDevice::KeyboardMouse => 1,
-                InputDevice::Gamepad(_) => 2,
-            };
-            assert_eq!(
-                rows.len() + unbound,
-                actions,
-                "an action without a `ControlName` or input is missing from the page"
-            );
-        }
-    }
-
-    fn input_of(controls: &[Control], name: &str) -> Option<String> {
-        controls
-            .iter()
-            .find(|control| control.name == name)
-            .map(|control| control.input.to_string())
-    }
-
-    #[test]
-    fn controls_are_named_for_the_device() {
-        let (mut app, _) = app_with_player(|_| InputDevice::KeyboardMouse);
-        let rows = app
-            .world_mut()
-            .run_system_once(|controls: ShipControls| controls.rows(InputDevice::KeyboardMouse))
-            .unwrap();
-        assert!(input_of(&rows, "THRUST / TURN") == Some("[WASD]".into()));
-        assert!(input_of(&rows, "AIM") == Some("[MOUSE]".into()));
-        assert!(input_of(&rows, "TAKE") == Some("[E]".into()));
-        let (mut app, _) = app_with_player(|_| InputDevice::Gamepad(Entity::PLACEHOLDER));
-        let pad = InputDevice::Gamepad(Entity::PLACEHOLDER);
-        let rows = app
-            .world_mut()
-            .run_system_once(move |controls: ShipControls| controls.rows(pad))
-            .unwrap();
-        assert!(input_of(&rows, "BRAKE") == Some("[LEFT STICK CLICK]".into()));
-        assert!(input_of(&rows, "THRUST / TURN") == Some("[LEFT STICK]".into()));
-    }
-
-    #[test]
-    fn hold_heading_is_listed_only_where_it_does_something() {
-        for (device, button) in [
-            (InputDevice::KeyboardMouse, "[SHIFT]"),
-            (InputDevice::Gamepad(Entity::PLACEHOLDER), "[B]"),
-        ] {
-            let (mut app, _) = app_with_player(|_| device);
-            for (scheme, listed) in [
-                (SteeringScheme::Relative, Some(button)),
-                (SteeringScheme::Point, Some(button)),
-                (SteeringScheme::Absolute, None),
-            ] {
-                app.insert_resource(SteeringByDevice {
-                    keyboard_mouse: scheme,
-                    gamepad: scheme,
-                });
-                let rows = app
-                    .world_mut()
-                    .run_system_once(move |controls: ShipControls| controls.rows(device))
-                    .unwrap();
-                assert_eq!(
-                    input_of(&rows, "HOLD HEADING TO STRAFE"),
-                    listed.map(String::from),
-                    "{scheme:?}"
-                );
-            }
-        }
-    }
-
     fn set_key(app: &mut App, key_code: KeyCode, state: ButtonState) {
         app.world_mut().write_message(KeyboardInput {
             key_code,
@@ -3235,12 +2932,6 @@ mod tests {
         assert_eq!(relative(&app, ship).0, Vec2::ZERO);
         set_key(&mut app, KeyCode::KeyT, ButtonState::Pressed);
         assert!(relative(&app, ship).0.y > 0.5);
-        let rows = app
-            .world_mut()
-            .run_system_once(|controls: ShipControls| controls.rows(InputDevice::KeyboardMouse))
-            .unwrap();
-        let thrust = input_of(&rows, "THRUST / TURN");
-        assert_eq!(thrust.as_deref(), Some("[T] / [A] / [S] / [D]"));
     }
 
     const XBOX: BindingSet = BindingSet::Gamepad(ButtonLayout::Xbox);

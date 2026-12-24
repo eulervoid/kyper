@@ -9,7 +9,8 @@
 //! - **Trade** ([`trade_tab`]): the stash to sell from, and everything there is to buy.
 //! - **Station** ([`station_tab`]): fabricators to build, things to make, data cores to decode.
 //! - **Match** ([`match_tab`]): who plays, hosting and joining, the match's rules.
-//! - **Settings** (`preferences`): steering, graphics and the controls.
+//! - **Settings** (`preferences`): steering and graphics, and the way to the controls
+//!   (`controls_screen`).
 //!
 //! One local player plays with the device they used last (`device_takeover`); a second one is
 //! added on the match tab. With two, the panel shows one player's things at a time ([`ShownPlayer`]). Each has their own
@@ -45,7 +46,6 @@ use bevy::{
     },
     math::CompassOctant,
     prelude::*,
-    text::LineHeight,
     ui::{InteractionDisabled, UiGlobalTransform},
     ui_widgets::{Activate, Button, TextInput},
 };
@@ -54,21 +54,23 @@ use kyper_profile::{Station, gear_price, is_for_sale, price, repair_cost, sell_p
 use kyper_sim::prelude::*;
 use lightyear::prelude::{LocalId, MessageSender};
 
-use crate::bindings::{DeviceBindings, ShipAction, ShipBindings};
+use crate::bindings::ShipAction;
 use crate::button_labels::ButtonCaps;
 use crate::child_server::ChildServer;
+use crate::controls_screen::{self, ControlsButton, ControlsHost, ControlsScreen};
 use crate::graphics::{GraphicsMode, RenderScale};
 use crate::headline::{HeadlineKind, HeadlineSize, headline};
 use crate::icons::{Icon, IconNode, accent_color};
-use crate::input::{SteeringByDevice, spawn_listed_controls};
+use crate::input::SteeringByDevice;
 use crate::key_hints::{KeyHint, hint_line};
 use crate::net::{own_seat, server_match_status};
-use crate::preferences::{ControlList, Preference, spawn_preference_rows};
+use crate::preferences::{Preference, spawn_preference_rows};
 use crate::prompt::{PromptText, prompt};
 use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster};
 use crate::ui::{self, DefaultFocus, GAP, TEXT_SIZE, UiFont, colors};
 use crate::units;
 use crate::{GameState, net};
+pub(crate) use exterior::station_room;
 use loadout_draft::{DraftProblem, LoadoutDrafts};
 use loadout_tab::Picked;
 use match_tab::{Connection, MatchRule};
@@ -116,9 +118,7 @@ pub fn plugin(app: &mut App) {
     .add_systems(
         Update,
         (
-            (open_page, list_controls_of_device)
-                .chain()
-                .in_set(PageSet::Open),
+            open_page.in_set(PageSet::Open),
             focus_first_item.in_set(PageSet::Focus),
             (
                 show_header_buttons,
@@ -237,7 +237,7 @@ pub(crate) enum Tab {
     Station,
     /// Who plays, and by which rules.
     Match,
-    /// Steering, graphics and the controls.
+    /// Steering and graphics, and the way to the controls.
     Settings,
 }
 
@@ -284,10 +284,6 @@ struct PageContent {
 /// The page is new and takes the focus, once its rows are there.
 #[derive(Component)]
 struct AwaitsFocus;
-
-/// The ship's actions the settings list, while they show.
-#[derive(Component)]
-struct ListedControls;
 
 /// Switches to its tab when clicked.
 #[derive(Component, Debug, Clone, Copy)]
@@ -361,6 +357,7 @@ struct LaunchButton;
 const PANEL_WIDTH: f32 = 1047.0;
 /// So that the last row that shows of a longer list is cut in half, which says that there is more.
 const PANEL_HEIGHT: f32 = 613.0;
+pub(crate) const PANEL_SIZE: Vec2 = Vec2::new(PANEL_WIDTH, PANEL_HEIGHT);
 /// Room for the details' longest texts, six lines.
 const DETAILS_HEIGHT: f32 = 93.0;
 /// Kept free while there are no hints, and never pushed by the details above.
@@ -379,6 +376,20 @@ const COUNT_WIDTH: f32 = 24.0;
 const PRICE_WIDTH: f32 = 58.0;
 const ARROW_WIDTH: f32 = 17.0;
 
+/// The panel and the station beside it ([`station_room`]), together in the middle of a wide
+/// screen.
+pub(crate) fn screen_layout() -> Node {
+    Node {
+        width: percent(100),
+        height: percent(100),
+        padding: UiRect::horizontal(px(GAP * 1.5)),
+        column_gap: px(GAP * 1.5),
+        justify_content: JustifyContent::Center,
+        align_items: AlignItems::Center,
+        ..default()
+    }
+}
+
 fn spawn_base_station(
     mut commands: Commands,
     mut drafts: ResMut<LoadoutDrafts>,
@@ -389,17 +400,9 @@ fn spawn_base_station(
     commands
         .spawn((
             Name::new("Base station"),
+            ControlsHost,
             DespawnOnExit(GameState::BaseStation),
-            // The panel and the station beside it, together in the middle of a wide screen.
-            Node {
-                width: percent(100),
-                height: percent(100),
-                padding: UiRect::horizontal(px(GAP * 1.5)),
-                column_gap: px(GAP * 1.5),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                ..default()
-            },
+            screen_layout(),
         ))
         .with_children(|screen| {
             let mut panel = screen.spawn(ui::panel(PANEL_WIDTH));
@@ -463,9 +466,6 @@ fn spawn_base_station(
         });
 }
 
-/// How tall the header's buttons are, and the line of its title ([`HeadlineSize::Header`]).
-const HEADER_BUTTON_HEIGHT: f32 = 24.0;
-
 fn spawn_header(panel: &mut ChildSpawnerCommands, font: &UiFont) {
     panel
         .spawn(Node {
@@ -481,8 +481,7 @@ fn spawn_header(panel: &mut ChildSpawnerCommands, font: &UiFont) {
                     HeadlineSize::Header,
                     colors::TEXT,
                 ),
-                // So the row is no taller than the buttons.
-                LineHeight::Px(HEADER_BUTTON_HEIGHT),
+                ui::header_line_height(),
                 Node {
                     margin: UiRect::right(px(GAP)),
                     ..default()
@@ -517,13 +516,7 @@ fn spawn_header(panel: &mut ChildSpawnerCommands, font: &UiFont) {
 fn header_button(font: &UiFont, caption: &str) -> impl Bundle {
     (
         Button,
-        Node {
-            height: px(HEADER_BUTTON_HEIGHT),
-            padding: UiRect::horizontal(px(GAP)),
-            border: UiRect::all(px(1)),
-            align_items: AlignItems::Center,
-            ..default()
-        },
+        ui::header_button_node(),
         BorderColor::all(colors::LINE),
         BackgroundColor(Color::NONE),
         children![font.text(caption, TEXT_SIZE, colors::SECONDARY_TEXT)],
@@ -624,9 +617,7 @@ fn open_page(
     session: Res<net::Session>,
     child: Option<Res<ChildServer>>,
     font: Res<UiFont>,
-    bindings: DeviceBindings,
     page: Single<(Entity, &mut Page)>,
-    listed_controls: Query<Entity, With<ListedControls>>,
     parents: Query<&ChildOf>,
     mut drafts: ResMut<LoadoutDrafts>,
     mut focus: ResMut<InputFocus>,
@@ -670,14 +661,6 @@ fn open_page(
     commands.insert_resource(Picked::Nothing);
     // The page's own ways through it, by hand where the layout doesn't tell.
     navigation.clear();
-    for controls in &listed_controls {
-        commands.entity(controls).despawn();
-    }
-    let device = shown_device(&roster, content.player);
-    if content.tab == Tab::Settings {
-        spawn_listed_controls(&mut commands, device, bindings.of_device(device))
-            .insert((ListedControls, DespawnOnExit(GameState::BaseStation)));
-    }
     commands
         .entity(entity)
         .with_children(|page| match content.tab {
@@ -695,9 +678,15 @@ fn open_page(
                     settings.spawn(font.label("Settings"));
                     settings
                         .spawn(list())
-                        .with_children(|rows| spawn_preference_rows(rows, &font, device));
+                        .with_children(|rows| spawn_preference_rows(rows, &font));
+                    settings
+                        .spawn((
+                            ControlsButton,
+                            ui::menu_button(&font, "Controls"),
+                            CONTROLS_DESCRIPTION,
+                        ))
+                        .observe(open_controls);
                 });
-                page.spawn(ControlList::bundle(device));
             }
         });
     page.shown = Some(content);
@@ -709,38 +698,18 @@ fn shown_device(roster: &Roster, player: usize) -> InputDevice {
     device.unwrap_or(roster.first_device())
 }
 
-/// Another device took over, or its bindings or its gamepad's layout changed: the settings are about it, and
-/// list its controls.
-fn list_controls_of_device(
-    mut commands: Commands,
+const CONTROLS_DESCRIPTION: Description = Description {
+    name: "CONTROLS",
+    text: "WHAT EVERY BUTTON AND KEY DOES, AND CHANGING IT. ALSO THE TYPE OF YOUR CONTROLLER.",
+};
+
+fn open_controls(
+    _: On<Activate>,
     roster: Res<Roster>,
-    bindings: DeviceBindings,
     player: Res<ShownPlayer>,
-    mut lists: Query<(Entity, &mut ControlList)>,
-    mut preferences: Query<&mut Preference>,
-    listed_controls: Query<(Entity, &ShipBindings), With<ListedControls>>,
+    mut controls: ResMut<ControlsScreen>,
 ) {
-    let device = shown_device(&roster, player.0);
-    let bindings = bindings.of_device(device);
-    for (entity, mut list) in &mut lists {
-        let up_to_date = listed_controls
-            .iter()
-            .all(|(_, listed)| *listed == bindings);
-        if list.0 == device && up_to_date {
-            continue;
-        }
-        for mut preference in &mut preferences {
-            preference.show_device(device);
-        }
-        list.0 = device;
-        // Emptied, it fills anew.
-        commands.entity(entity).despawn_related::<Children>();
-        for (controls, _) in &listed_controls {
-            commands.entity(controls).despawn();
-        }
-        spawn_listed_controls(&mut commands, device, bindings)
-            .insert((ListedControls, DespawnOnExit(GameState::BaseStation)));
-    }
+    controls.open(shown_device(&roster, player.0));
 }
 
 fn focus_first_item(
@@ -920,8 +889,14 @@ fn price_cell(font: &UiFont, text: &str) -> impl Bundle {
 }
 
 /// Tabs switch round with the shoulder buttons, on the base station.
-fn switch_tab(switch: On<ui::SwitchTab>, state: Res<State<GameState>>, mut tab: ResMut<Tab>) {
-    if *state.get() != GameState::BaseStation {
+fn switch_tab(
+    switch: On<ui::SwitchTab>,
+    state: Res<State<GameState>>,
+    controls: Res<ControlsScreen>,
+    mut tab: ResMut<Tab>,
+) {
+    // The controls screen has tabs of its own.
+    if *state.get() != GameState::BaseStation || controls_screen::is_open(Some(controls)) {
         return;
     }
     let index = Tab::ALL
@@ -948,9 +923,11 @@ fn switch_player(
     state: Res<State<GameState>>,
     session: Res<net::Session>,
     roster: Res<Roster>,
+    controls: Res<ControlsScreen>,
     mut player: ResMut<ShownPlayer>,
 ) {
     if *state.get() == GameState::BaseStation
+        && !controls_screen::is_open(Some(controls))
         && *session == net::Session::Local
         && roster.local_count() > 1
     {

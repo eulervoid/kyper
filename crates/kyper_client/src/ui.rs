@@ -23,7 +23,7 @@ use bevy::{
     math::CompassOctant,
     picking::hover::Hovered,
     prelude::*,
-    text::FontSmoothing,
+    text::{FontSmoothing, LineHeight},
     ui::{
         InteractionDisabled, Pressed,
         auto_directional_navigation::{AutoDirectionalNavigation, AutoDirectionalNavigator},
@@ -38,6 +38,7 @@ pub mod colors;
 
 use crate::GameState;
 use crate::button_labels::{ButtonLayout, ButtonLayouts, PadButton};
+use crate::controls_screen;
 use crate::device_takeover::DeviceTakeover;
 use crate::hud;
 use crate::input::{gamepad_filter, keep_own_device_bindings};
@@ -68,7 +69,9 @@ pub fn plugin(app: &mut App) {
                     .after(DeviceTakeover)
                     .before(EnhancedInputSystems::Prepare)
                     .before(keep_own_device_bindings),
-                navigate_menus.after(EnhancedInputSystems::Apply),
+                navigate_menus
+                    .run_if(not(controls_screen::captures_input))
+                    .after(EnhancedInputSystems::Apply),
             ),
         )
         .add_systems(
@@ -382,6 +385,26 @@ pub fn menu_button(font: &UiFont, caption: &str) -> impl Bundle {
         BorderColor::all(colors::TEXT),
         children![font.text(caption.to_uppercase(), TEXT_SIZE, colors::TEXT)],
     )
+}
+
+/// How tall the buttons in a panel's header are, and the line of its title
+/// ([`HeadlineSize::Header`](crate::headline::HeadlineSize)).
+const HEADER_BUTTON_HEIGHT: f32 = 24.0;
+
+/// For the header's title, so that its row is no taller than the buttons.
+pub fn header_line_height() -> LineHeight {
+    LineHeight::Px(HEADER_BUTTON_HEIGHT)
+}
+
+/// The box of a button in a panel's header, for the mouse: the other devices have shortcuts.
+pub fn header_button_node() -> Node {
+    Node {
+        height: px(HEADER_BUTTON_HEIGHT),
+        padding: UiRect::horizontal(px(GAP)),
+        border: UiRect::all(px(1)),
+        align_items: AlignItems::Center,
+        ..default()
+    }
 }
 
 /// A small button within a [`MenuItem`] row, for the mouse: the focus lands on the row, which

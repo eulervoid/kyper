@@ -14,7 +14,9 @@ use bevy_enhanced_input::prelude::Binding;
 use kyper_profile::{SaveFileError, controls_path, load_or_default, save};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::button_labels::{ButtonLayout, ButtonLayouts, LayoutChoice, PadButton};
+use crate::button_labels::{
+    ButtonCap, ButtonLayout, ButtonLayouts, LayoutChoice, MouseCap, PadButton,
+};
 use crate::match_menu::{MENU_BUTTON, MENU_KEY};
 use crate::roster::InputDevice;
 
@@ -171,7 +173,8 @@ impl ShipAction {
         }
     }
 
-    fn is_overlays(self) -> bool {
+    /// Whether it does something only while the inventory overlay is open.
+    pub fn is_overlays(self) -> bool {
         self.situation() == Situation::OverlayOpen
     }
 
@@ -201,6 +204,17 @@ pub enum BoundInput {
     Key(KeyCode),
     Mouse(MouseButton),
     Pad(GamepadButton),
+}
+
+impl BoundInput {
+    /// How prompts draw it; a button as on a controller of this `layout`.
+    pub fn cap(self, layout: ButtonLayout) -> ButtonCap {
+        match self {
+            BoundInput::Key(key) => ButtonCap::Key(key),
+            BoundInput::Mouse(button) => ButtonCap::Mouse(MouseCap::Button(button)),
+            BoundInput::Pad(button) => layout.cap(button),
+        }
+    }
 }
 
 impl From<BoundInput> for Binding {
@@ -321,6 +335,11 @@ impl ShipBindings {
             || (action == ShipAction::ToggleInventory && self.set == BindingSet::KeyboardMouse)
     }
 
+    /// What has them.
+    pub fn set(&self) -> BindingSet {
+        self.set
+    }
+
     /// The layout the actions are bound for. The keyboard has none and ignores the gamepad's
     /// bindings, so there it doesn't matter.
     pub fn layout(&self) -> ButtonLayout {
@@ -332,6 +351,23 @@ impl ShipBindings {
 
     pub fn input(&self, action: ShipAction) -> Option<BoundInput> {
         self.inputs[action as usize]
+    }
+
+    /// Whether the action has another input than by default.
+    pub fn is_changed(&self, action: ShipAction) -> bool {
+        self.input(action) != Self::defaults(self.set).input(action)
+    }
+
+    pub fn has_changes(&self) -> bool {
+        *self != Self::defaults(self.set)
+    }
+
+    /// The keys that do something.
+    pub fn keys(&self) -> impl Iterator<Item = KeyCode> {
+        self.inputs.iter().filter_map(|input| match input {
+            Some(BoundInput::Key(key)) => Some(*key),
+            Some(BoundInput::Mouse(_) | BoundInput::Pad(_)) | None => None,
+        })
     }
 
     /// The action's binding, which does nothing if it has no input on this device.
@@ -550,6 +586,24 @@ impl SavedControls {
         Ok(changed)
     }
 
+    /// Gives the action its default input back, as [`Self::assign`] does: an action that has it
+    /// by now gets the one this had. Returns the actions that changed along.
+    pub fn reset(
+        &mut self,
+        set: BindingSet,
+        action: ShipAction,
+    ) -> Result<Vec<ShipAction>, AssignError> {
+        let default = ShipBindings::defaults(set).input(action);
+        self.assign(set, action, default.ok_or(AssignError::NotOnDevice)?)
+    }
+
+    pub fn reset_all(&mut self, set: BindingSet) {
+        match set {
+            BindingSet::KeyboardMouse => self.keyboard_mouse = ShipBindings::defaults(set),
+            BindingSet::Gamepad(layout) => _ = self.gamepads.remove(&layout),
+        }
+    }
+
     /// What the player of the controller chose as its type.
     pub fn set_controller_type(&mut self, model: ControllerModel, choice: LayoutChoice) {
         match choice {
@@ -739,6 +793,10 @@ impl DeviceBindings<'_, '_> {
         })
     }
 
+    pub fn of_set(&self, set: BindingSet) -> ShipBindings {
+        self.controls.bindings(set)
+    }
+
     pub fn of_layout(&self, layout: ButtonLayout) -> ShipBindings {
         self.controls.bindings(BindingSet::Gamepad(layout))
     }
@@ -841,6 +899,23 @@ mod tests {
         assert_eq!(bindings.input(Brake), Some(Mouse(MouseButton::Left)));
         assert_eq!(bindings.assign(Fire, Key(KeyCode::KeyG)), Ok(vec![]));
         assert_eq!(bindings.input(Brake), Some(Mouse(MouseButton::Left)));
+    }
+
+    #[test]
+    fn a_reset_action_swaps_back_and_all_go_back_at_once() {
+        for set in SETS {
+            let mut controls = SavedControls::default();
+            let defaults = controls.bindings(set);
+            let input = defaults.input(Brake).unwrap();
+            assert_eq!(controls.assign(set, Fire, input), Ok(vec![Brake]));
+            assert!(controls.bindings(set).is_changed(Fire));
+            assert_eq!(controls.reset(set, Brake), Ok(vec![Fire]));
+            assert!(!controls.bindings(set).has_changes(), "{set:?}");
+
+            controls.assign(set, Fire, input).unwrap();
+            controls.reset_all(set);
+            assert_eq!(controls.bindings(set), defaults);
+        }
     }
 
     /// Calling the evac and throwing out share West, as only one of them works at a time.

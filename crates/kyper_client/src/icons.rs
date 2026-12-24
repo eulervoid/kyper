@@ -31,8 +31,10 @@ use crate::ship_model::CORE_GLOW_COLOR;
 use crate::ui::colors;
 
 mod caps;
+mod devices;
 
 pub use caps::CAP_BASELINE;
+pub use devices::{DRAWING_SIZE, DrawnDevice, DrawnPart, LEADER_LABEL_WIDTH, LeaderSide};
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<IconImages>()
@@ -279,7 +281,7 @@ fn drafting_marks(sketch: &mut Sketch, size: Vec2) {
         ((center.x, 0.0), (center.x, size.y)),
         ((0.0, center.y), (size.x, center.y)),
     ] {
-        centre_line(sketch, from, to);
+        centre_line(sketch, from, to, 1.0);
     }
     sketch.ink = 0.5;
     let foot = size.y - 0.2;
@@ -295,11 +297,10 @@ fn drafting_marks(sketch: &mut Sketch, size: Vec2) {
     }
 }
 
-/// A line of long dashes and dots, as an axis of symmetry is drawn.
-fn centre_line(sketch: &mut Sketch, from: Point, to: Point) {
-    const DASH: f32 = 1.6;
-    const DOT: f32 = 0.3;
-    const SPACE: f32 = 0.5;
+/// A line of long dashes and dots, as an axis of symmetry is drawn, `coarseness` times as large
+/// as on an icon.
+fn centre_line(sketch: &mut Sketch, from: Point, to: Point, coarseness: f32) {
+    let [dash, dot, space] = [1.6, 0.3, 0.5].map(|length| length * coarseness);
     let (from, to) = (Vec2::from(from), Vec2::from(to));
     let length = from.distance(to);
     let at = |distance: f32| {
@@ -308,10 +309,10 @@ fn centre_line(sketch: &mut Sketch, from: Point, to: Point) {
     };
     let mut distance = 0.0;
     while distance < length {
-        sketch.line(at(distance), at(distance + DASH));
-        distance += DASH + SPACE;
-        sketch.line(at(distance), at(distance + DOT));
-        distance += DOT + SPACE;
+        sketch.line(at(distance), at(distance + dash));
+        distance += dash + space;
+        sketch.line(at(distance), at(distance + dot));
+        distance += dot + space;
     }
 }
 
@@ -1495,7 +1496,6 @@ mod tests {
             ButtonCap::DPad(DPadCap::Down),
             ButtonCap::DPad(DPadCap::Left),
             ButtonCap::DPad(DPadCap::Right),
-            ButtonCap::DPad(DPadCap::Whole),
             ButtonCap::Stick(StickSide::Left),
             ButtonCap::Stick(StickSide::Right),
             ButtonCap::StickClick(StickSide::Left),
@@ -1504,7 +1504,6 @@ mod tests {
         ];
         let mouse = [
             MouseCap::Move,
-            MouseCap::Wheel,
             MouseCap::Button(MouseButton::Left),
             MouseCap::Button(MouseButton::Middle),
             MouseCap::Button(MouseButton::Right),

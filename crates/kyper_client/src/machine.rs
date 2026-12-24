@@ -1,6 +1,6 @@
 //! Machines (`kyper_sim::machine`) in the HUD: the prompt to pack up the one on the beam, a ring
 //! round it that fills up meanwhile, and notices for the players whose machines are in trouble.
-//! Why a press packs nothing up is said with the other refusals of the attach button (`mining`).
+//! Why a press packs nothing up is said with the other refusals of the interact button (`mining`).
 
 use bevy::prelude::*;
 use kyper_sim::prelude::*;
@@ -102,7 +102,7 @@ fn update_prompts(
             let percent = progress(done_tick, *tick, machine, name, &config) * 100.0;
             return Some(format!("{doing} THE {what} / {percent:02.0}%").into());
         }
-        // The button lets go of the rock first.
+        // Not with a rock in its arms.
         if *clamp != Clamp::Open {
             return None;
         }
@@ -113,7 +113,7 @@ fn update_prompts(
         let doing = if is_theft { "STEAL" } else { "PACK UP" };
         Some(prompt![
             "HOLD ",
-            caps.action(device, ShipAction::Attach),
+            caps.action(device, ShipAction::Interact),
             format!(" TO {doing} THE {what}")
         ])
     };

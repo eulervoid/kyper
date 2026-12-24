@@ -9,7 +9,7 @@
 //! If the rock holds crystals and the hold has room for them, the drill starts by itself.
 //!
 //! Clamped on, the ship's engines push the rock, drilling or not (`fly_ships`), and the
-//! turret, the beam, the shield and the items work. It stays on until another press, which
+//! turret, the beam, the shield and the items work. It stays on until a press lets go, which
 //! pulls the bit back and opens the arms; one during the approach aborts that at once. A
 //! beam that pulls the ship hard enough, or the rock breaking up, tears it off; its own
 //! engines don't.
@@ -351,8 +351,8 @@ pub(crate) fn plugin(app: &mut App) {
         );
 }
 
-/// A press of the attach button: starts an approach to the rock the beam holds, aborts one at
-/// once, and lets go of the rock a ship is clamped to, the bit first.
+/// A press of the attach button starts an approach to the rock the beam holds. One that lets go
+/// aborts an approach at once, and frees a ship clamped to its rock, the bit first.
 pub(crate) fn press_clamps(
     tick: Res<SimTick>,
     config: Res<ClampConfig>,
@@ -371,15 +371,14 @@ pub(crate) fn press_clamps(
     >,
 ) {
     for (mut clamp, input, previous, beam, stats, output) in &mut ships {
-        if !input.attach || previous.0.attach {
-            continue;
-        }
+        let attaches = input.attach && !previous.0.attach;
+        let lets_go = input.let_go && !previous.0.let_go;
         let release = |weld| Clamp::Releasing {
             weld,
             until_tick: tick.0 + config.release_ticks as u64,
         };
         let next = match *clamp {
-            Clamp::Open => {
+            Clamp::Open if attaches => {
                 let Ok(spot) = clamp_spot(&config, &rocks, beam, stats, output) else {
                     continue;
                 };
@@ -390,13 +389,13 @@ pub(crate) fn press_clamps(
                     until_tick: tick.0 + config.approach_ticks as u64,
                 }
             }
-            Clamp::Approaching { .. } => Clamp::Open,
-            Clamp::Gripping { weld, .. } => release(weld),
+            Clamp::Approaching { .. } if lets_go => Clamp::Open,
+            Clamp::Gripping { weld, .. } if lets_go => release(weld),
             Clamp::Clamped {
                 weld,
                 strain_ticks,
                 drill,
-            } => {
+            } if lets_go => {
                 let retracted_at = match drill {
                     Drill::Idle => None,
                     Drill::Drilling { .. } => Some(tick.0 + drill_config.retract_ticks as u64),
@@ -414,7 +413,11 @@ pub(crate) fn press_clamps(
                     },
                 }
             }
-            Clamp::Releasing { .. } => continue,
+            Clamp::Open
+            | Clamp::Approaching { .. }
+            | Clamp::Gripping { .. }
+            | Clamp::Clamped { .. }
+            | Clamp::Releasing { .. } => continue,
         };
         clamp.set_if_neq(next);
     }

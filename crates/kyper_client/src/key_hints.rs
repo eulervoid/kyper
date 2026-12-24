@@ -7,7 +7,7 @@
 use bevy::prelude::*;
 
 use crate::button_labels::{ButtonCaps, PadButton};
-use crate::match_menu::{BACK_BUTTON, MENU_KEY};
+use crate::match_menu::MENU_KEY;
 use crate::prompt::{PromptText, prompt};
 use crate::roster::InputDevice;
 use crate::ui::{self, Stepper};
@@ -15,11 +15,11 @@ use crate::ui::{self, Stepper};
 /// A button, and what pressing it does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyHint {
-    /// Enter, or the gamepad's confirm button.
+    /// Enter, or E on a screen without tabs, or the gamepad's confirm button.
     Confirm(&'static str),
     /// X, or the gamepad's quick move button ([`ui::QuickMove`]).
     QuickMove(&'static str),
-    /// Escape, or the gamepad's cancel button.
+    /// Escape, or Q on a screen without tabs, or the gamepad's cancel button.
     Back(&'static str),
     /// Q and E, or the shoulder buttons ([`ui::SwitchTab`]).
     Tabs,
@@ -27,17 +27,23 @@ pub enum KeyHint {
     SwitchPlayer,
 }
 
-/// The hints as the line that shows them, with the buttons of the player on `device`.
+/// The hints as the line that shows them, with the buttons of the player on `device`. Where Q and
+/// E switch tabs, they are among the hints; elsewhere they confirm and go back.
 pub fn hint_line(
     hints: impl IntoIterator<Item = KeyHint>,
     device: InputDevice,
     caps: &ButtonCaps,
 ) -> PromptText {
+    let hints: Vec<KeyHint> = hints.into_iter().collect();
+    let (confirm_key, back_key) = match hints.contains(&KeyHint::Tabs) {
+        true => (KeyCode::Enter, MENU_KEY),
+        false => (ui::INTERACT_KEY, ui::BACK_KEY),
+    };
     let hints = hints.into_iter().map(|hint| {
         let (key, button, action) = match hint {
-            KeyHint::Confirm(action) => (KeyCode::Enter, PadButton::Confirm, action),
+            KeyHint::Confirm(action) => (confirm_key, PadButton::Confirm, action),
             KeyHint::QuickMove(action) => (ui::QUICK_MOVE_KEY, PadButton::QuickMove, action),
-            KeyHint::Back(action) => (MENU_KEY, BACK_BUTTON, action),
+            KeyHint::Back(action) => (back_key, ui::BACK_BUTTON, action),
             KeyHint::SwitchPlayer => {
                 let action = "OTHER PLAYER";
                 (ui::SWITCH_PLAYER_KEY, ui::SWITCH_PLAYER_BUTTON, action)
@@ -86,7 +92,7 @@ mod tests {
         };
         const HINTS: &[KeyHint] = &[KeyHint::Confirm("SELL"), KeyHint::QuickMove("SELL ALL")];
         let keyboard = InputDevice::KeyboardMouse;
-        assert_eq!(line(keyboard, HINTS), "[ENTER] SELL   [X] SELL ALL");
+        assert_eq!(line(keyboard, HINTS), "[E] SELL   [X] SELL ALL");
         assert_eq!(
             line(InputDevice::Gamepad(pad), HINTS),
             "[A] SELL   [X] SELL ALL"
@@ -96,9 +102,16 @@ mod tests {
         assert_eq!(on_keyboard, "[Q] [E] TABS   [P] OTHER PLAYER");
         let on_pad = line(InputDevice::Gamepad(pad), shortcuts);
         assert_eq!(on_pad, "[L] [R] TABS   [Y] OTHER PLAYER");
+        assert_eq!(line(keyboard, &[KeyHint::Back("CONTINUE")]), "[Q] CONTINUE");
+        // Q and E are taken.
+        let tabbed = &[
+            KeyHint::Tabs,
+            KeyHint::Confirm("CHANGE"),
+            KeyHint::Back("BACK"),
+        ];
         assert_eq!(
-            line(keyboard, &[KeyHint::Back("CONTINUE")]),
-            "[ESC] CONTINUE"
+            line(keyboard, tabbed),
+            "[Q] [E] TABS   [ENTER] CHANGE   [ESC] BACK"
         );
         let back = line(InputDevice::Gamepad(pad), &[KeyHint::Back("CONTINUE")]);
         assert_eq!(back, "[B] CONTINUE");

@@ -6,7 +6,7 @@
 //! - While the menu is open, the right stick (or the cursor) highlights a slice; the
 //!   highlight stays when the stick is let go. Confirm or a right stick click (left click on
 //!   the keyboard) uses the highlighted item at once; releasing the button makes it the
-//!   ready item. The turret holds its aim meanwhile; the ship flies on.
+//!   ready item, and the back button closes the menu and leaves the ready item as it was. The turret holds its aim meanwhile; the ship flies on.
 //! - Each kind has a fixed slice ([`ItemKind::ALL`] order, clockwise from the top), so the
 //!   thumb learns where an item is; slices of kinds the hold lacks stay empty.
 //!
@@ -45,6 +45,8 @@ pub enum ItemMenu {
         /// Whether a use button was down last frame, so holding one uses one item.
         use_held: bool,
     },
+    /// Closed with the back button, the item button still down.
+    Dismissed,
 }
 
 /// What the player does with the menu this frame.
@@ -55,13 +57,15 @@ pub struct MenuControls {
     pub pointer: Option<Vec2>,
     /// Confirm, a right stick click or a left click: use the highlighted item.
     pub use_button: bool,
+    /// A press of the back button: close the menu.
+    pub back: bool,
 }
 
 impl ItemMenu {
     pub fn is_open(&self) -> bool {
         match self {
             ItemMenu::Open { .. } => true,
-            ItemMenu::Closed | ItemMenu::Pressed { .. } => false,
+            ItemMenu::Closed | ItemMenu::Pressed { .. } | ItemMenu::Dismissed => false,
         }
     }
 
@@ -75,6 +79,15 @@ impl ItemMenu {
         ready: &mut ReadyItem,
     ) -> Option<ItemKind> {
         match (*self, controls.item_button) {
+            (ItemMenu::Open { .. }, true) if controls.back => {
+                *self = ItemMenu::Dismissed;
+                None
+            }
+            (ItemMenu::Dismissed, true) => None,
+            (ItemMenu::Dismissed, false) => {
+                *self = ItemMenu::Closed;
+                None
+            }
             (ItemMenu::Closed, false) => None,
             (ItemMenu::Closed, true) => {
                 *self = ItemMenu::Pressed {
@@ -304,7 +317,7 @@ fn update_menus(
             .find(|(ship, ..)| ship.0 == view.ship)
             .and_then(|(_, device, menu)| match *menu {
                 ItemMenu::Open { highlighted, .. } => Some((*device, highlighted)),
-                ItemMenu::Closed | ItemMenu::Pressed { .. } => None,
+                ItemMenu::Closed | ItemMenu::Pressed { .. } | ItemMenu::Dismissed => None,
             });
         let screen = ships.get(view.ship).ok().and_then(|(hold, transform)| {
             let viewport = view_camera.logical_viewport_rect()?;
@@ -346,13 +359,15 @@ fn update_menus(
             if let Ok(hint_children) = hints.get(child) {
                 let use_action = match device {
                     InputDevice::KeyboardMouse => ShipAction::Fire,
-                    InputDevice::Gamepad(_) => ShipAction::Attach,
+                    InputDevice::Gamepad(_) => ShipAction::Interact,
                 };
                 let content = prompt![
                     caps.action(device, use_action),
                     " USE   RELEASE ",
                     caps.action(device, ShipAction::ItemButton),
-                    ": READY"
+                    ": READY   ",
+                    caps.action(device, ShipAction::Back),
+                    " CLOSE"
                 ];
                 for &text_entity in hint_children {
                     if let Ok(mut prompt) = prompts.get_mut(text_entity) {
@@ -429,6 +444,7 @@ mod tests {
             item_button: true,
             pointer: Some(slice_direction(ItemKind::RepairKit) + Vec2::X * 0.1),
             use_button: false,
+            back: false,
         };
         assert_eq!(menu.step(towards, 0.3, &hold, &mut ready), None);
         press(&mut menu, 0.35, &hold, &mut ready);
@@ -448,6 +464,7 @@ mod tests {
             item_button: true,
             pointer: None,
             use_button: true,
+            back: false,
         };
         assert_eq!(
             menu.step(using, 0.0, &hold, &mut ready),

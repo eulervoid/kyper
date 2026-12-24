@@ -7,7 +7,7 @@
 //! velocity (`jitter`), the main thread's work per frame, and the rollbacks. A local match
 //! (`KYPER_QUICKSTART`) gives the values a networked one (`KYPER_JOIN`) should reach.
 //! `KYPER_LATENCY=<ms>` delays what the server sends by that much. With `KYPER_AIM` on a rock and
-//! `KYPER_HOLD=beam@0-1.9,attach@1-1.3`, the ship clamps onto it and pushes it around instead.
+//! `KYPER_HOLD=beam@0-1.9,interact@1-1.1`, the ship clamps onto it and pushes it around instead.
 
 use std::collections::HashMap;
 use std::time::Duration;

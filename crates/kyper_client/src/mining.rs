@@ -1,5 +1,5 @@
 //! Mining on the client (`docs/PLAN.md` §6.2, §6.4): the drill a ship pushes into a rock,
-//! mining rigs, and why a press of the attach button or a rig did nothing.
+//! mining rigs, and why a press of the interact button or a rig did nothing.
 //!
 //! A ship flying in to drill swings its clamp arms (`Model::ClampUpperArm`,
 //! `Model::ClampForearm`) out from under its hull and holds them wide open; clamped on, they
@@ -115,8 +115,8 @@ const WRONG_CRYSTALS: &str =
 /// Why a synthesizer can't be packed up.
 const NOT_EMPTY: &str = "TAKE THE CRYSTALS OUT OF THE SYNTHESIZER TO PACK IT UP";
 
-/// A press of the attach button that starts nothing says why in the HUD, by the sim's own
-/// rules ([`dock_spot`], [`machine_to_pack`], [`clamp_spot`]). A press that lets go says nothing.
+/// A press of the interact button that starts nothing says why in the HUD, by the sim's own
+/// rules ([`dock_spot`], [`machine_to_pack`], [`clamp_spot`]).
 fn explain_refused_attaching(
     mut presses: MessageReader<AttachPressed>,
     mut notices: MessageWriter<HudNotice>,

@@ -34,10 +34,12 @@ pub struct ShipInput {
     /// Reel the tractor beam: `+1` in, `-1` out.
     pub reel: f32,
     pub brake: bool,
-    /// A press attaches the ship to what its beam holds, or lets go: it clamps onto a rock and
-    /// drills it (`crate::clamp`), or docks with its transport (`crate::docking`). Held, it packs up a
+    /// A press attaches the ship to what its beam holds: it clamps onto a rock and drills it
+    /// (`crate::clamp`), or docks with its transport (`crate::docking`). Held, it packs up a
     /// machine (`crate::machine`).
     pub attach: bool,
+    /// A press lets go of the rock or transport the ship is attached to, or on its way to.
+    pub let_go: bool,
     /// Ship lights on. Lights let you see into shadows but make you visible.
     pub lights: bool,
     /// Hold to call the evac transport.
@@ -279,6 +281,7 @@ const BRAKE: u8 = 1 << 2;
 const ATTACH: u8 = 1 << 3;
 const LIGHTS: u8 = 1 << 4;
 const BEACON: u8 = 1 << 5;
+const LET_GO: u8 = 1 << 6;
 
 impl WireShipInput {
     /// Rounds an input that is already in range (sanitized but for the rounding).
@@ -309,6 +312,7 @@ impl WireShipInput {
                 | button(input.beam, BEAM)
                 | button(input.brake, BRAKE)
                 | button(input.attach, ATTACH)
+                | button(input.let_go, LET_GO)
                 | button(input.lights, LIGHTS)
                 | button(input.beacon, BEACON),
             use_item: input.use_item,
@@ -375,6 +379,7 @@ impl From<WireShipInput> for ShipInput {
             reel: analog(wire.reel),
             brake: held(BRAKE),
             attach: held(ATTACH),
+            let_go: held(LET_GO),
             lights: held(LIGHTS),
             beacon: held(BEACON),
             use_item: wire.use_item,
@@ -439,6 +444,7 @@ mod tests {
                 reel: (f * 0.21).sin() * 1.2,
                 brake: i % 5 == 0,
                 attach: i % 11 == 0,
+                let_go: i % 13 == 0,
                 lights: i % 13 == 0,
                 beacon: i % 17 == 0,
                 use_item: None,

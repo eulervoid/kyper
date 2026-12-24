@@ -26,6 +26,7 @@ use crate::button_labels::{ButtonLayouts, PadButton};
 use crate::controls_screen;
 use crate::debug;
 use crate::roster::{InputDevice, LocalPlayers, Roster};
+use crate::ui;
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<Roster>()
@@ -63,8 +64,8 @@ const MENU_KEYS: [KeyCode; 14] = [
     KeyCode::KeyA,
     KeyCode::KeyS,
     KeyCode::KeyD,
-    KeyCode::KeyQ,
-    KeyCode::KeyE,
+    ui::BACK_KEY,
+    ui::INTERACT_KEY,
     KeyCode::KeyX,
     KeyCode::KeyP,
     KeyCode::KeyF,

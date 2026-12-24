@@ -5,7 +5,7 @@
 //!
 //! Either local player opens it with their own device; it covers every view, and whoever
 //! opened it navigates it. Start or Escape on any local device closes it again, as does
-//! the cancel button. While it is open the ships get neutral input, and once it closes
+//! the cancel button or Q. While it is open the ships get neutral input, and once it closes
 //! their buttons stay off until released ([`ShipInputGate`]).
 //!
 //! A local match pauses under the menu: virtual time stops, and with it the fixed-step
@@ -19,7 +19,7 @@ use bevy::{
 };
 use kyper_sim::prelude::*;
 
-use crate::button_labels::{ButtonCaps, ButtonLayout, ButtonLayouts, PadButton};
+use crate::button_labels::{ButtonCaps, ButtonLayout, ButtonLayouts};
 use crate::controls_screen::{self, ControlsButton, ControlsHost, ControlsScreen};
 use crate::device_takeover::DeviceTakeover;
 use crate::headline::{HeadlineKind, HeadlineSize, headline};
@@ -34,8 +34,6 @@ use crate::{GameState, net};
 /// Opens and closes the menu.
 pub const MENU_KEY: KeyCode = KeyCode::Escape;
 pub const MENU_BUTTON: GamepadButton = GamepadButton::Start;
-/// Closes the menu too; the keyboard has no such key.
-pub const BACK_BUTTON: PadButton = PadButton::Cancel;
 const MENU_WIDTH: f32 = 640.0;
 const ACTIONS_WIDTH: f32 = 250.0;
 
@@ -106,7 +104,7 @@ impl MenuMode {
 enum MenuPress {
     /// Start / Escape: opens the menu, or closes it.
     Menu,
-    /// The cancel button: closes it.
+    /// The cancel button / Q: closes it.
     Back,
 }
 
@@ -154,7 +152,7 @@ fn follow_takeover(
     }
 }
 
-/// Start / Escape and the cancel button from the local players' devices. That is the one their
+/// Start / Escape and the cancel button / Q from the local players' devices. That is the one their
 /// ships' actions are bound for: the press that changes a gamepad's type still counts as what it
 /// was, so it doesn't also close the menu.
 pub(crate) fn toggle_menu(
@@ -166,14 +164,15 @@ pub(crate) fn toggle_menu(
     mut next_menu: ResMut<NextState<MatchMenu>>,
 ) {
     let press = |device: InputDevice, layout: ButtonLayout| match device {
-        InputDevice::KeyboardMouse => keys.just_pressed(MENU_KEY).then_some(MenuPress::Menu),
+        InputDevice::KeyboardMouse if keys.just_pressed(MENU_KEY) => Some(MenuPress::Menu),
+        InputDevice::KeyboardMouse => keys.just_pressed(ui::BACK_KEY).then_some(MenuPress::Back),
         InputDevice::Gamepad(gamepad) => {
             let gamepad = gamepads.get(gamepad).ok()?;
             if gamepad.just_pressed(MENU_BUTTON) {
                 Some(MenuPress::Menu)
             } else {
                 gamepad
-                    .just_pressed(layout.position(BACK_BUTTON))
+                    .just_pressed(layout.position(ui::BACK_BUTTON))
                     .then_some(MenuPress::Back)
             }
         }
@@ -442,7 +441,7 @@ mod tests {
     use bevy::state::app::StatesPlugin;
 
     use super::*;
-    use crate::button_labels::LayoutChoice;
+    use crate::button_labels::{LayoutChoice, PadButton};
 
     const PAD: InputDevice = InputDevice::Gamepad(Entity::PLACEHOLDER);
 
@@ -533,6 +532,26 @@ mod tests {
             let cancel = layout.position(PadButton::Cancel);
             assert!(closes_with(&mut app, gamepad, cancel), "{layout:?}");
         }
+    }
+
+    /// Q closes the menu, but doesn't open it; Escape does both.
+    #[test]
+    fn the_back_key_only_closes_the_menu() {
+        let (mut app, _) = app_with_open_menu(ButtonLayout::Xbox, ButtonLayout::Xbox);
+        let device = InputDevice::KeyboardMouse;
+        app.world_mut()
+            .spawn((PlayerController, device, ButtonLayout::Xbox));
+        let mut open_after = |key| {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.reset_all();
+            keys.press(key);
+            app.world_mut().run_schedule(Update);
+            app.world_mut().run_schedule(StateTransition);
+            *app.world().resource::<State<MatchMenu>>().get() != MatchMenu::Closed
+        };
+        assert!(!open_after(ui::BACK_KEY));
+        assert!(!open_after(ui::BACK_KEY));
+        assert!(open_after(MENU_KEY));
     }
 
     /// The press that steps the type from SWITCH to XBOX is East, which cancels from then on.

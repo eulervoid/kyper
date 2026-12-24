@@ -569,7 +569,7 @@ pub(crate) fn pack_machines(
     // Two ships may be done with the same machine in the same tick: the first gets it.
     let mut gone = EntityHashSet::default();
     for (name, input, beam, clamp, mut hold, mut packing, mut exposure, inactive) in &mut ships {
-        // The attach button is about the rock while the ship is on one.
+        // Not with a rock in its arms.
         let asks = input.attach && !inactive && *clamp == Clamp::Open;
         let to_pack = asks
             .then(|| {

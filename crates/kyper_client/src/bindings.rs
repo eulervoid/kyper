@@ -4,7 +4,8 @@
 //! The ship's actions are bound from here (`input`) and prompts name their inputs from here
 //! (`button_labels`), so a changed one is right everywhere. Fixed, and not in the table: the
 //! sticks, aiming with the mouse and clicking on the inventory overlay, Start and Escape, and
-//! confirm and cancel in the menus and in the overlay.
+//! confirm and cancel in the menus and in the overlay. On the keyboard the overlay also listens
+//! to the keys of [`ShipAction::Interact`] and [`ShipAction::Back`].
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -19,6 +20,7 @@ use crate::button_labels::{
 };
 use crate::match_menu::{MENU_BUTTON, MENU_KEY};
 use crate::roster::InputDevice;
+use crate::ui;
 
 pub fn plugin(app: &mut App) {
     app.insert_resource(SavedControls::load())
@@ -52,10 +54,16 @@ pub enum ShipAction {
     HoldHeading,
     Fire,
     Beam,
+    /// Reeling has buttons of its own on gamepads only: on the keyboard, [`Self::Interact`] reels
+    /// in and [`Self::Back`] out.
     ReelIn,
     ReelOut,
     Brake,
-    Attach,
+    /// Starts what there is to do with what the beam holds: takes it, clamps onto it, docks with
+    /// it, packs it up. Never ends anything.
+    Interact,
+    /// Lets go of the rock or transport that the ship is attached to, or on its way to.
+    Back,
     Beacon,
     ItemButton,
     SwapWeapon,
@@ -82,7 +90,7 @@ enum Situation {
 
 impl ShipAction {
     /// In the order they are declared in, so an action's place is its number.
-    pub const ALL: [ShipAction; 23] = [
+    pub const ALL: [ShipAction; 24] = [
         ShipAction::ThrustUp,
         ShipAction::ThrustLeft,
         ShipAction::ThrustDown,
@@ -95,7 +103,8 @@ impl ShipAction {
         ShipAction::ReelIn,
         ShipAction::ReelOut,
         ShipAction::Brake,
-        ShipAction::Attach,
+        ShipAction::Interact,
+        ShipAction::Back,
         ShipAction::Beacon,
         ShipAction::ItemButton,
         ShipAction::SwapWeapon,
@@ -108,36 +117,37 @@ impl ShipAction {
         ShipAction::InventoryThrow,
     ];
 
-    /// The input on keyboard and mouse, and the button on a gamepad, if it has one there.
-    fn defaults(self) -> (BoundInput, Option<PadButton>) {
-        use BoundInput::{Key, Mouse};
+    /// The input on keyboard and mouse, and the button on a gamepad, where it has one.
+    fn defaults(self) -> (Option<BoundInput>, Option<PadButton>) {
+        let key = |key| Some(BoundInput::Key(key));
+        let mouse = |button| Some(BoundInput::Mouse(button));
         let at = |button| Some(PadButton::At(button));
         match self {
-            ShipAction::ThrustUp => (Key(KeyCode::KeyW), None),
-            ShipAction::ThrustLeft => (Key(KeyCode::KeyA), None),
-            ShipAction::ThrustDown => (Key(KeyCode::KeyS), None),
-            ShipAction::ThrustRight => (Key(KeyCode::KeyD), None),
-            ShipAction::StrafeLeft => (Key(KeyCode::KeyZ), None),
-            ShipAction::StrafeRight => (Key(KeyCode::KeyC), None),
-            // Goes with cancel as attaching goes with confirm, so the two never share a button.
-            ShipAction::HoldHeading => (Key(KeyCode::ShiftLeft), Some(PadButton::Cancel)),
-            ShipAction::Fire => (Mouse(MouseButton::Left), at(GamepadButton::RightTrigger2)),
-            ShipAction::Beam => (Mouse(MouseButton::Right), at(GamepadButton::LeftTrigger2)),
-            ShipAction::ReelIn => (Key(KeyCode::KeyQ), at(GamepadButton::DPadUp)),
-            ShipAction::ReelOut => (Key(KeyCode::KeyF), at(GamepadButton::DPadDown)),
-            ShipAction::Brake => (Key(KeyCode::Space), at(GamepadButton::LeftThumb)),
-            // On the keyboard E is for all that a ship does with what is in front of it.
-            ShipAction::Attach => (Key(KeyCode::KeyE), Some(PadButton::Confirm)),
-            ShipAction::Beacon => (Key(KeyCode::KeyX), at(GamepadButton::West)),
-            ShipAction::ItemButton => (Key(KeyCode::KeyR), at(GamepadButton::RightTrigger)),
-            ShipAction::SwapWeapon => (Key(KeyCode::Tab), at(GamepadButton::North)),
-            ShipAction::ToggleLights => (Key(KeyCode::KeyL), at(GamepadButton::RightThumb)),
-            ShipAction::ToggleInventory => (Key(KeyCode::KeyI), at(GamepadButton::Select)),
-            ShipAction::InventoryUp => (Key(KeyCode::ArrowUp), at(GamepadButton::DPadUp)),
-            ShipAction::InventoryLeft => (Key(KeyCode::ArrowLeft), at(GamepadButton::DPadLeft)),
-            ShipAction::InventoryDown => (Key(KeyCode::ArrowDown), at(GamepadButton::DPadDown)),
-            ShipAction::InventoryRight => (Key(KeyCode::ArrowRight), at(GamepadButton::DPadRight)),
-            ShipAction::InventoryThrow => (Key(KeyCode::Backspace), at(GamepadButton::West)),
+            ShipAction::ThrustUp => (key(KeyCode::KeyW), None),
+            ShipAction::ThrustLeft => (key(KeyCode::KeyA), None),
+            ShipAction::ThrustDown => (key(KeyCode::KeyS), None),
+            ShipAction::ThrustRight => (key(KeyCode::KeyD), None),
+            ShipAction::StrafeLeft => (key(KeyCode::KeyZ), None),
+            ShipAction::StrafeRight => (key(KeyCode::KeyC), None),
+            // Shares cancel with going back ([`ShipBindings::gives_way`]).
+            ShipAction::HoldHeading => (key(KeyCode::ShiftLeft), Some(PadButton::Cancel)),
+            ShipAction::Fire => (mouse(MouseButton::Left), at(GamepadButton::RightTrigger2)),
+            ShipAction::Beam => (mouse(MouseButton::Right), at(GamepadButton::LeftTrigger2)),
+            ShipAction::ReelIn => (None, at(GamepadButton::DPadUp)),
+            ShipAction::ReelOut => (None, at(GamepadButton::DPadDown)),
+            ShipAction::Brake => (key(KeyCode::Space), at(GamepadButton::LeftThumb)),
+            ShipAction::Interact => (key(ui::INTERACT_KEY), Some(PadButton::Confirm)),
+            ShipAction::Back => (key(ui::BACK_KEY), Some(PadButton::Cancel)),
+            ShipAction::Beacon => (key(KeyCode::KeyX), at(GamepadButton::West)),
+            ShipAction::ItemButton => (key(KeyCode::KeyR), at(GamepadButton::RightTrigger)),
+            ShipAction::SwapWeapon => (key(KeyCode::Tab), at(GamepadButton::North)),
+            ShipAction::ToggleLights => (key(KeyCode::KeyL), at(GamepadButton::RightThumb)),
+            ShipAction::ToggleInventory => (key(KeyCode::KeyI), at(GamepadButton::Select)),
+            ShipAction::InventoryUp => (key(KeyCode::ArrowUp), at(GamepadButton::DPadUp)),
+            ShipAction::InventoryLeft => (key(KeyCode::ArrowLeft), at(GamepadButton::DPadLeft)),
+            ShipAction::InventoryDown => (key(KeyCode::ArrowDown), at(GamepadButton::DPadDown)),
+            ShipAction::InventoryRight => (key(KeyCode::ArrowRight), at(GamepadButton::DPadRight)),
+            ShipAction::InventoryThrow => (key(KeyCode::Backspace), at(GamepadButton::West)),
         }
     }
 
@@ -145,7 +155,8 @@ impl ShipAction {
         match self {
             ShipAction::ReelIn
             | ShipAction::ReelOut
-            | ShipAction::Attach
+            | ShipAction::Interact
+            | ShipAction::Back
             | ShipAction::Beacon
             | ShipAction::SwapWeapon => Situation::OverlayClosed,
             ShipAction::ThrustUp
@@ -224,6 +235,14 @@ pub enum BindingSet {
     Gamepad(ButtonLayout),
 }
 
+/// Which buttons of a device reel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reeling {
+    /// Interacting reels in, going back reels out.
+    WithInteractAndBack,
+    OnItsOwnButtons,
+}
+
 /// Why an action can't have an input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AssignError {
@@ -239,7 +258,8 @@ pub enum AssignError {
 ///
 /// No input does two things at once: two actions of the ship never have the same one, nor two of
 /// the overlay. An action of the ship may have one that the overlay
-/// has too: the overlay takes it while it is open ([`Self::overlay_takes`]).
+/// has too: the overlay takes it while it is open ([`Self::overlay_takes`]). And on a gamepad
+/// holding the heading may share its button with going back ([`Self::gives_way`]).
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShipBindings {
     set: BindingSet,
@@ -252,7 +272,7 @@ impl ShipBindings {
         let inputs = ShipAction::ALL.map(|action| {
             let (key, button) = action.defaults();
             match set {
-                BindingSet::KeyboardMouse => Some(key),
+                BindingSet::KeyboardMouse => key,
                 BindingSet::Gamepad(layout) => {
                     button.map(|button| BoundInput::Pad(layout.position(button)))
                 }
@@ -303,17 +323,56 @@ impl ShipBindings {
             && self.input(one).is_some()
             && self.input(one) == self.input(other)
             && match (one.is_overlays(), other.is_overlays()) {
-                (true, true) | (false, false) => true,
-                (false, true) => self.never_pauses(one),
-                (true, false) => self.never_pauses(other),
+                (true, true) => true,
+                (false, false) => !self.gives_way(one, other),
+                (false, true) => self.works_in_overlay(one),
+                (true, false) => self.works_in_overlay(other),
             }
     }
 
-    /// Whether the overlay can't take the action's input: steering goes on, and on the keyboard
-    /// nothing else closes the overlay.
-    fn never_pauses(&self, action: ShipAction) -> bool {
+    /// Whether one of the two holds the heading and lets the other, going back, have the button
+    /// while there is something to end. On the keyboard going back also reels out, so there is
+    /// no telling which is meant.
+    fn gives_way(&self, one: ShipAction, other: ShipAction) -> bool {
+        let pair = [one, other];
+        matches!(self.set, BindingSet::Gamepad(_))
+            && pair.contains(&ShipAction::HoldHeading)
+            && pair.contains(&ShipAction::Back)
+    }
+
+    /// Whether the action's input does the same, or its counterpart, while the overlay is open, so
+    /// that nothing of the overlay can have it: steering goes on, and on the keyboard the
+    /// overlay is worked with the interact and back keys and closed with its own.
+    fn works_in_overlay(&self, action: ShipAction) -> bool {
         action.is_steering()
-            || (action == ShipAction::ToggleInventory && self.set == BindingSet::KeyboardMouse)
+            || (self.set == BindingSet::KeyboardMouse
+                && matches!(
+                    action,
+                    ShipAction::ToggleInventory | ShipAction::Interact | ShipAction::Back
+                ))
+    }
+
+    pub fn reeling(&self) -> Reeling {
+        match self.set {
+            BindingSet::KeyboardMouse => Reeling::WithInteractAndBack,
+            BindingSet::Gamepad(_) => Reeling::OnItsOwnButtons,
+        }
+    }
+
+    /// The action that reels in what the beam holds.
+    pub fn reel_in_action(&self) -> ShipAction {
+        match self.reeling() {
+            Reeling::WithInteractAndBack => ShipAction::Interact,
+            Reeling::OnItsOwnButtons => ShipAction::ReelIn,
+        }
+    }
+
+    /// The keys that confirm and go back in the overlay beside those that are fixed.
+    pub fn overlay_key(&self, action: ShipAction) -> Binding {
+        match self.set {
+            BindingSet::KeyboardMouse => self.binding(action),
+            BindingSet::Gamepad(_) => Binding::None,
+        }
     }
 
     /// What has them.
@@ -393,7 +452,9 @@ impl ShipBindings {
             return Err(AssignError::NotOnDevice);
         }
         let opens_menu = [BoundInput::Key(MENU_KEY), BoundInput::Pad(MENU_BUTTON)].contains(&input);
-        let clashes_in_overlay = action.is_overlays() || self.never_pauses(action);
+        // Interacting confirms there too, so it may be on what confirms.
+        let clashes_in_overlay = action.is_overlays()
+            || (self.works_in_overlay(action) && action != ShipAction::Interact);
         if opens_menu || (clashes_in_overlay && self.is_overlays_own(input)) {
             return Err(AssignError::Reserved);
         }
@@ -442,10 +503,12 @@ impl ShipBindings {
     /// Whether the two can't have one input, given what they do now. An action of the ship that
     /// already pauses while the overlay is open loses nothing by it.
     fn displaces(&self, mover: ShipAction, resident: ShipAction) -> bool {
+        let needs_it = |action| self.works_in_overlay(action) || !self.overlay_takes(action);
         match (mover.is_overlays(), resident.is_overlays()) {
-            (true, true) | (false, false) => true,
-            (false, true) => !self.overlay_takes(mover),
-            (true, false) => !self.overlay_takes(resident),
+            (true, true) => true,
+            (false, false) => !self.gives_way(mover, resident),
+            (false, true) => needs_it(mover),
+            (true, false) => needs_it(resident),
         }
     }
 }
@@ -910,11 +973,41 @@ mod tests {
     fn the_overlay_takes_confirm_and_cancel() {
         let bindings = assigned(XBOX, Fire, Pad(GamepadButton::South));
         assert_eq!(
-            bindings.input(Attach),
+            bindings.input(Interact),
             Some(Pad(GamepadButton::RightTrigger2))
         );
         assert!(bindings.overlay_takes(Fire));
         assert!(!bindings.overlay_takes(Beam));
+    }
+
+    /// On a gamepad cancel holds the heading and goes back; whatever takes it moves both. The
+    /// keyboard, where going back also reels out, keeps them apart.
+    #[test]
+    fn hold_heading_shares_its_button_with_going_back_on_gamepads() {
+        let cancel = Pad(GamepadButton::East);
+        let bindings = assigned(XBOX, Back, Pad(GamepadButton::Mode));
+        assert_eq!(bindings.input(HoldHeading), Some(cancel));
+        let bindings = assigned(XBOX, Brake, cancel);
+        for action in [HoldHeading, Back] {
+            assert_eq!(bindings.input(action), Some(Pad(GamepadButton::LeftThumb)));
+        }
+        let bindings = assigned(KEYBOARD, HoldHeading, Key(KeyCode::KeyQ));
+        assert_eq!(bindings.input(Back), Some(Key(KeyCode::ShiftLeft)));
+    }
+
+    /// The interact and back keys work the overlay too, so nothing else there can have them.
+    #[test]
+    fn the_overlay_shares_the_interact_and_back_keys() {
+        for action in [Interact, Back] {
+            let bindings = assigned(KEYBOARD, action, Key(KeyCode::ArrowUp));
+            let default = ShipBindings::defaults(KEYBOARD).input(action);
+            assert_eq!(bindings.input(InventoryUp), default);
+            assert!(bindings.overlay_takes(action));
+        }
+        // On a gamepad confirm and cancel are fixed there, so moving these frees nothing.
+        let bindings = assigned(XBOX, Interact, Pad(GamepadButton::DPadLeft));
+        let left = Some(Pad(GamepadButton::DPadLeft));
+        assert_eq!(bindings.input(InventoryLeft), left);
     }
 
     #[test]
@@ -1032,7 +1125,7 @@ mod tests {
                     "Dance": "Key(KeyG)",
                     "Fire": "Key(NoSuchKey)",
                     "Beam": "Pad(South)",
-                    "ReelIn": "Key(KeyX)",
+                    "SwapWeapon": "Key(KeyX)",
                     "ThrustUp": "Key(Escape)",
                     "ToggleInventory": "Key(ArrowUp)",
                 },
@@ -1045,20 +1138,25 @@ mod tests {
         assert_eq!(changes, [(Brake, Key(KeyCode::KeyB))]);
     }
 
-    /// Taking had a button of its own once. A file that changed it still loads, with the rest of
-    /// its changes, and what it was on is free.
+    /// Actions that were renamed, or are gone on the keyboard. A file that changed them still
+    /// loads, with the rest of its changes, and what they were on is free.
     #[test]
-    fn a_saved_binding_of_the_former_take_action_is_skipped() {
+    fn saved_bindings_of_former_actions_are_skipped() {
         let file: ControlsFile = ron::from_str(
             r#"(
-                keyboard_mouse: { "Take": "Key(KeyQ)", "ReelIn": "Key(KeyT)" },
+                keyboard_mouse: { 
+                    "Take": "Key(KeyQ)",
+                    "Attach": "Key(KeyG)",
+                    "ReelIn": "Key(KeyT)",
+                    "Brake": "Key(KeyF)",
+                },
                 gamepads: { "Xbox": { "Take": "Pad(North)", "SwapWeapon": "Pad(LeftTrigger)" } },
             )"#,
         )
         .unwrap();
         let controls = SavedControls::from_file(file, Storage::Nowhere);
         let changes = |set| controls.bindings(set).changes().collect::<Vec<_>>();
-        assert_eq!(changes(KEYBOARD), [(ReelIn, Key(KeyCode::KeyT))]);
+        assert_eq!(changes(KEYBOARD), [(Brake, Key(KeyCode::KeyF))]);
         let swap_weapon = (SwapWeapon, Pad(GamepadButton::LeftTrigger));
         assert_eq!(changes(XBOX), [swap_weapon]);
     }

@@ -6,7 +6,7 @@
 //! its winch reels the ship in along the beam, whichever way the ship points and whether its
 //! engines work or not, until it is lined up behind the berth, nose to the stern
 //! ([`DockingStage::ReelingIn`]). There the transport's arms close on it
-//! ([`DockingStage::Gripping`]). Up to then another press lets go, and so does anything that
+//! ([`DockingStage::Gripping`]). Up to then the ship can let go, and so does anything that
 //! breaks the beam: the transport waits on, or leaves if its time ran out meanwhile.
 //!
 //! Once the arms have gripped, there is no way back: the ship is aboard
@@ -223,7 +223,6 @@ pub(crate) fn plugin(app: &mut App) {
             press_docking
                 .in_set(SimSet::Control)
                 .after(crate::ship::rebuild_ships)
-                // A press that lets go of a rock doesn't dock too.
                 .before(crate::clamp::press_clamps),
         )
         .add_systems(
@@ -235,8 +234,8 @@ pub(crate) fn plugin(app: &mut App) {
         );
 }
 
-/// A press of the attach button: starts docking with the transport the beam holds by its rear
-/// end, or lets go again as long as the arms haven't gripped.
+/// A press of the attach button starts docking with the transport the beam holds by its rear
+/// end. One that lets go breaks it off, as long as the arms haven't gripped.
 fn press_docking(
     tick: Res<SimTick>,
     config: Res<TransportConfig>,
@@ -254,17 +253,21 @@ fn press_docking(
     mut transports: Query<(&mut Transport, &Position, &Rotation), Without<Ship>>,
 ) {
     for (ship, input, previous, mut beam, clamp, position) in &mut ships {
-        if !input.attach || previous.0.attach || *clamp != Clamp::Open {
-            continue;
-        }
+        let attaches = input.attach && !previous.0.attach;
+        let lets_go = input.let_go && !previous.0.let_go;
         if let Some(target) = beam.docks_with() {
-            if let Ok((mut transport, transport_position, rotation)) = transports.get_mut(target)
+            if lets_go
+                && let Ok((mut transport, transport_position, rotation)) =
+                    transports.get_mut(target)
                 && let TransportState::Docking { departs_tick, .. } = transport.state
             {
                 transport.state = TransportState::Waiting { departs_tick };
                 let winch = transport_position.0 + *rotation * config.winch();
                 beam.let_out(winch.distance(position.0));
             }
+            continue;
+        }
+        if !attaches || *clamp != Clamp::Open {
             continue;
         }
         let transport_of = |entity| transports.get(entity).ok().map(|(transport, ..)| transport);

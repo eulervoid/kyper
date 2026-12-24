@@ -157,16 +157,24 @@ fn update_prompt(
     let content = |ship: Entity| {
         let (entity, input, beam, hold, mounts) = ships.get(ship).ok()?;
         let store = stores.get(beam.target()?)?;
+        let device = controllers
+            .iter()
+            .find(|(_, controlled)| controlled.0 == entity)
+            .map_or(InputDevice::KeyboardMouse, |(device, _)| *device);
         let (what, otherwise) = match store.kind {
             BeamedStoreKind::Canister { capacity } => (
                 format!("CANISTER {:02}/{capacity:02}", store.crystals.units()),
                 if mounts.has_free_mount() {
-                    " / REEL IN TO MOUNT"
+                    let bindings = caps.bindings.of_device(device);
+                    let reel_in = caps.action(device, bindings.reel_in_action());
+                    prompt![" / HOLD ", reel_in, " TO REEL IN AND MOUNT"]
                 } else {
-                    " / TOW IT TO A TRANSPORT"
+                    " / TOW IT TO A TRANSPORT".into()
                 },
             ),
-            BeamedStoreKind::Synthesizer { .. } => ("SYNTHESIZER".to_string(), ""),
+            BeamedStoreKind::Synthesizer { .. } => {
+                ("SYNTHESIZER".to_string(), PromptText::default())
+            }
         };
         let can_fill = store.takes_any_of(&hold.crystals());
         let can_empty = !store.crystals.is_empty() && hold.room_for_crystals(&hold_config) > 0;
@@ -174,10 +182,6 @@ fn update_prompt(
         if matches!(store.kind, BeamedStoreKind::Synthesizer { .. }) && !can_fill && !can_empty {
             return None;
         }
-        let device = controllers
-            .iter()
-            .find(|(_, controlled)| controlled.0 == entity)
-            .map_or(InputDevice::KeyboardMouse, |(device, _)| *device);
         let inventory = caps.action(device, ShipAction::ToggleInventory);
         let transfer = canister_action(input)
             .filter(|(carried, ..)| *carried == CarriedCanister::Towed(store.entity))

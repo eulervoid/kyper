@@ -2206,6 +2206,20 @@ fn press_drill(app: &mut App, ship: Entity) {
     });
 }
 
+/// A fresh press that lets go, released the tick after.
+fn press_let_go(app: &mut App, ship: Entity) {
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        aim: Vec2::Y,
+        let_go: true,
+        ..default()
+    });
+    app.update();
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        aim: Vec2::Y,
+        ..default()
+    });
+}
+
 /// Runs until the approach clamps the ship on (a few seconds at most).
 fn approach_until_clamped(app: &mut App, ship: Entity) {
     run_until(app, 64 * 8, |app| clamp(app, ship).is_welded());
@@ -2298,7 +2312,11 @@ fn assert_stays_until_a_press_lets_go(app: &mut App, ship: Entity) {
         "{:?}",
         clamp(app, ship)
     );
+    // Drilling is what the press started, and another one doesn't end it.
     press_drill(app, ship);
+    assert!(is_clamped_without_drilling(app, ship));
+    app.update();
+    press_let_go(app, ship);
     assert!(matches!(clamp(app, ship), Clamp::Releasing { .. }));
     let release_ticks = app.world().resource::<ClampConfig>().release_ticks;
     run_ticks(app, release_ticks + 1);
@@ -2324,9 +2342,9 @@ fn a_full_hold_stops_the_drill_and_the_ship_stays_on() {
     );
 }
 
-/// A press while the ship approaches aborts it at once: the pilot flies again.
+/// Letting go while the ship approaches aborts it at once: the pilot flies again.
 #[test]
-fn a_press_aborts_the_approach_at_once() {
+fn letting_go_aborts_the_approach_at_once() {
     let (mut app, ship, _) = drilling_setup(DepositKind::Common);
     app.world_mut()
         .entity_mut(ship)
@@ -2338,6 +2356,8 @@ fn a_press_aborts_the_approach_at_once() {
     }
     assert!(matches!(clamp(&app, ship), Clamp::Approaching { .. }));
     press_drill(&mut app, ship);
+    assert!(matches!(clamp(&app, ship), Clamp::Approaching { .. }));
+    press_let_go(&mut app, ship);
     assert_eq!(clamp(&app, ship), Clamp::Open);
     // Its own thrust flies it again.
     app.world_mut().entity_mut(ship).insert(ShipInput {
@@ -2357,9 +2377,9 @@ fn a_press_aborts_the_approach_at_once() {
     );
 }
 
-/// A press while drilling pulls the bit back, then opens the arms, then the ship is free.
+/// Letting go while drilling pulls the bit back, then opens the arms, then the ship is free.
 #[test]
-fn a_press_while_drilling_releases_the_ship_after_a_moment() {
+fn letting_go_while_drilling_releases_the_ship_after_a_moment() {
     let (mut app, ship, _) = drilling_setup(DepositKind::Common);
     let retract_ticks = app.world().resource::<DrillConfig>().retract_ticks;
     let release_ticks = app.world().resource::<ClampConfig>().release_ticks;
@@ -2368,14 +2388,14 @@ fn a_press_while_drilling_releases_the_ship_after_a_moment() {
     let grip_ticks = grip_ticks(&app);
     run_ticks(&mut app, grip_ticks + 8);
     assert!(matches!(clamp(&app, ship).drill(), Drill::Drilling { .. }));
-    press_drill(&mut app, ship);
+    press_let_go(&mut app, ship);
     assert!(matches!(
         clamp(&app, ship).drill(),
         Drill::Retracting { .. }
     ));
     // Another press doesn't cut it short.
     app.update();
-    press_drill(&mut app, ship);
+    press_let_go(&mut app, ship);
     run_ticks(&mut app, retract_ticks + release_ticks - 4);
     assert!(clamp(&app, ship).is_welded(), "still letting go");
     run_ticks(&mut app, 4);
@@ -4832,6 +4852,19 @@ fn press_attach(app: &mut App, ship: Entity) {
     app.update();
 }
 
+/// A press that lets go with the beam button held.
+fn press_let_go_of_transport(app: &mut App, ship: Entity) {
+    let held = |let_go| ShipInput {
+        beam: true,
+        let_go,
+        ..default()
+    };
+    app.world_mut().entity_mut(ship).insert(held(true));
+    app.update();
+    app.world_mut().entity_mut(ship).insert(held(false));
+    app.update();
+}
+
 /// Starts docking with the beam on the middle of the stern, then lets go of all buttons.
 fn start_docking(app: &mut App, ship: Entity, transport: Entity) {
     app.update();
@@ -5011,7 +5044,7 @@ fn a_ship_beside_its_transport_does_not_dock_by_itself() {
 }
 
 #[test]
-fn another_press_lets_go_until_the_arms_have_gripped() {
+fn a_caller_can_let_go_until_the_arms_have_gripped() {
     for gripping in [false, true] {
         let mut app = small_arena_app();
         let ship = spawn_test_ship(&mut app, Vec2::new(0.0, -15.0));
@@ -5020,7 +5053,13 @@ fn another_press_lets_go_until_the_arms_have_gripped() {
         if gripping {
             run_until_gripping(&mut app, transport);
         }
+        // Attaching once more changes nothing.
         press_attach(&mut app, ship);
+        assert!(matches!(
+            transport_state(&app, transport),
+            TransportState::Docking { .. }
+        ));
+        press_let_go_of_transport(&mut app, ship);
         assert!(matches!(
             transport_state(&app, transport),
             TransportState::Waiting { .. }
@@ -5061,7 +5100,7 @@ fn a_transport_out_of_time_still_takes_in_who_is_docking() {
             TransportState::Docking { .. }
         ));
         if lets_go {
-            press_attach(&mut app, ship);
+            press_let_go_of_transport(&mut app, ship);
             assert!(matches!(
                 transport_state(&app, transport),
                 TransportState::LeavingEmpty { .. }

@@ -517,7 +517,7 @@ enum ThrowButton {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OverlayControls {
     pub toggle: bool,
-    /// The cancel button: back out of making room, or close.
+    /// The back button: back out of making room, or close.
     pub back: bool,
     pub up: bool,
     pub down: bool,
@@ -1289,9 +1289,8 @@ fn row_look(row: &Row, listing: &Listing, open: &OpenOverlay, livery: Color) -> 
 pub struct HintButtons {
     pub confirm: ButtonCap,
     pub throw: ButtonCap,
-    /// Stops making room; `None` if only moving the focus away does.
-    pub back: Option<ButtonCap>,
-    pub close: ButtonCap,
+    /// Stops making room, or closes.
+    pub back: ButtonCap,
     /// Lets go of what the locked beam holds, and closes; `None` if the overlay takes the beam's
     /// button.
     pub let_go: Option<LetGo>,
@@ -1322,20 +1321,16 @@ impl HintButtons {
             InputDevice::KeyboardMouse => Self {
                 confirm: ButtonCap::Mouse(MouseCap::Button(MouseButton::Left)),
                 throw: ButtonCap::Mouse(MouseCap::Button(MouseButton::Right)),
-                back: None,
-                close: caps.action(device, ShipAction::ToggleInventory),
+                back: caps.action(device, ShipAction::Back),
+
                 let_go,
             },
-            InputDevice::Gamepad(gamepad) => {
-                let cancel = caps.pad(gamepad, PadButton::Cancel);
-                Self {
-                    confirm: caps.pad(gamepad, PadButton::Confirm),
-                    throw: caps.action(device, ShipAction::InventoryThrow),
-                    back: Some(cancel),
-                    close: cancel,
-                    let_go,
-                }
-            }
+            InputDevice::Gamepad(gamepad) => Self {
+                confirm: caps.pad(gamepad, PadButton::Confirm),
+                throw: caps.action(device, ShipAction::InventoryThrow),
+                back: caps.pad(gamepad, PadButton::Cancel),
+                let_go,
+            },
         }
     }
 }
@@ -1379,12 +1374,10 @@ fn hints(
             (RowKey::Nearby(_), _) => {}
         }
     }
-    hints.push(
-        match buttons.back.filter(|_| open.making_room_for.is_some()) {
-            Some(back) => prompt![back, " BACK"],
-            None => prompt![buttons.close, " CLOSE"],
-        },
-    );
+    hints.push(match open.making_room_for {
+        Some(_) => prompt![buttons.back, " BACK"],
+        None => prompt![buttons.back, " CLOSE"],
+    });
     if beam_lock.is_locked()
         && let Some(let_go) = &buttons.let_go
     {
@@ -2226,24 +2219,17 @@ mod tests {
         };
         assert_eq!(open.making_room_for, Some(NearbyRow::Pickup(pickup)));
         let letter = |letter| ButtonCap::Face(FaceCap::Letter(letter));
-        // Only the gamepad has a button that goes back; a keyboard moves the focus.
-        for (back, expected) in [
-            (
-                Some(letter('B')),
-                "[A] SWAP   [X] THROW OUT 10 (HOLD: ALL)   [B] BACK",
-            ),
-            (None, "[A] SWAP   [X] THROW OUT 10 (HOLD: ALL)   [I] CLOSE"),
-        ] {
-            let buttons = HintButtons {
-                confirm: letter('A'),
-                throw: letter('X'),
-                back,
-                close: ButtonCap::Key(KeyCode::KeyI),
-                let_go: Some(LetGo::Anywhere(ButtonCap::Trigger("LT"))),
-            };
-            let hints = hints(&listing, &open, BeamLock::Free, &buttons);
-            assert_eq!(hints.to_string(), expected);
-        }
+        let buttons = HintButtons {
+            confirm: letter('A'),
+            throw: letter('X'),
+            back: letter('B'),
+            let_go: Some(LetGo::Anywhere(ButtonCap::Trigger("LT"))),
+        };
+        let hints = hints(&listing, &open, BeamLock::Free, &buttons);
+        assert_eq!(
+            hints.to_string(),
+            "[A] SWAP   [X] THROW OUT 10 (HOLD: ALL)   [B] BACK"
+        );
         assert_eq!(
             open.focus,
             Some(RowKey::Hold(HoldRow::Thing(Thing::Crystal(

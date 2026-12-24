@@ -40,6 +40,7 @@ use super::{
     ShownPlayer, Tab, catalog, cell, icon, list, row_name, spawn_thing,
 };
 use crate::GameState;
+use crate::controls_screen::{self, ControlsScreen};
 use crate::icons::accent_color;
 use crate::key_hints::KeyHint;
 use crate::scroll_list::{DOWN_TO_RULE, ListedRows, lead, spawn_scroll_list};
@@ -75,7 +76,8 @@ pub(super) fn plugin(app: &mut App) {
         )
         .add_observer(fit_on_double_click)
         .add_observer(act_on_confirm)
-        .add_observer(act_on_quick_move);
+        .add_observer(act_on_quick_move)
+        .add_observer(unpick);
 }
 
 /// One half of fitting a thing to the ship, waiting for the other.
@@ -229,6 +231,11 @@ pub(super) struct LoadoutView<'w, 's> {
 }
 
 impl LoadoutView<'_, '_> {
+    /// Whether a thing or a slot is picked, which going back undoes.
+    pub(super) fn has_pick(&self) -> bool {
+        *self.picked != Picked::Nothing
+    }
+
     pub(super) fn draft(&self) -> Option<LoadoutDraft> {
         self.drafts.get(self.player.0, &self.profiles)
     }
@@ -1304,6 +1311,19 @@ fn act_on_quick_move(
         && let Some(slot) = editor.take_off(node.slot)
     {
         editor.plan.0 = Some(FocusTarget::Slot(slot));
+    }
+}
+
+/// The back button puts down what is picked.
+fn unpick(
+    _: On<ui::GoBack>,
+    controls: Option<Res<ControlsScreen>>,
+    picked: Option<ResMut<Picked>>,
+) {
+    if !controls_screen::is_open(controls)
+        && let Some(mut picked) = picked
+    {
+        picked.set_if_neq(Picked::Nothing);
     }
 }
 

@@ -227,8 +227,10 @@ struct Cockpit<'a> {
     mounts: &'a CanisterMounts,
     beam: &'a TractorBeam,
     clamp: &'a Clamp,
-    /// Whether it held Attach last tick: clamping and docking act on a fresh press.
+    /// Whether it held these buttons last tick: clamping, docking and letting go act on a fresh
+    /// press.
     attach_held: bool,
+    let_go_held: bool,
     /// The machines it set up.
     machines: &'a [OwnMachine],
     sense: LootSense<'a>,
@@ -373,6 +375,7 @@ pub(super) fn fly_to_goals(
             beam,
             clamp,
             attach_held: input.attach,
+            let_go_held: input.let_go,
             machines: &pilot.machines,
             sense: LootSense {
                 hold,
@@ -499,7 +502,7 @@ pub(super) fn fly_to_goals(
             Clamp::Open | Clamp::Releasing { .. } => false,
         };
         if lets_go {
-            next.attach = !input.attach;
+            next.let_go = !input.let_go;
         }
 
         // Weaving in a fight, it may well stay around one spot. To mine, only being clamped on
@@ -1557,11 +1560,11 @@ fn mine(
             drill: Drill::Drilling { .. },
             ..
         } => {
-            // Another press lets go, to go on where the rock shields it.
+            // It lets go, to go on where the rock shields it.
             let is_covered = sentries
                 .iter()
                 .any(|sentry| sentry.reaches(&world.sentry_config, *world.tick, here, 0.0));
-            next.attach = is_covered && !cockpit.attach_held;
+            next.let_go = is_covered && !cockpit.let_go_held;
             FlightCourse::STOP
         }
         // Done: it lets go whatever its goal ([`fly_to_goals`]).

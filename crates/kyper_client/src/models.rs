@@ -17,8 +17,6 @@
 //!
 //! A model that fails to load is logged and left undrawn.
 
-use std::path::Path;
-
 use bevy::{
     asset::RenderAssetUsages,
     mesh::{Indices, PrimitiveTopology},
@@ -26,6 +24,7 @@ use bevy::{
 };
 use kyper_sim::prelude::*;
 
+use crate::assets::AssetFiles;
 use crate::canister::MountedCanisterModel;
 use crate::lighting::{
     ModelTexture, SceneBuffers, SceneMaterial, SightFog, model_scene_material, scene_material,
@@ -807,9 +806,11 @@ pub(crate) struct ModuleModelMeshes {
 }
 
 /// Loads the module model `file_name` from `assets/models`; `None` (logged) if it fails.
-pub(crate) fn load_module_model(file_name: &str) -> Option<ModuleModelMeshes> {
-    let path = crate::asset_root().join("models").join(file_name);
-    match ModelMeshes::load(&path, Vec3::ONE) {
+pub(crate) fn load_module_model(
+    asset_files: &AssetFiles,
+    file_name: &str,
+) -> Option<ModuleModelMeshes> {
+    match ModelMeshes::load(asset_files, file_name, Vec3::ONE) {
         Ok(meshes) => Some(ModuleModelMeshes {
             body: meshes.body,
             team_paint: meshes.team_paint,
@@ -821,7 +822,7 @@ pub(crate) fn load_module_model(file_name: &str) -> Option<ModuleModelMeshes> {
             cargo_fill: meshes.cargo_fills.into_iter().next().map(|fill| fill.mesh),
         }),
         Err(error) => {
-            error!("loading {}, drawing a placeholder: {error}", path.display());
+            error!("loading {file_name}, drawing a placeholder: {error}");
             None
         }
     }
@@ -903,16 +904,13 @@ impl FromWorld for Models {
     fn from_world(world: &mut World) -> Self {
         let scene_buffers = world.resource::<SceneBuffers>().clone();
         let model_texture = world.resource::<ModelTexture>().clone();
-        let dir = crate::asset_root().join("models");
+        let asset_files = world.resource::<AssetFiles>().clone();
         Self(Model::ALL.map(|model| {
-            let path = dir.join(model.file_name());
-            let meshes = match ModelMeshes::load(&path, Vec3::ONE) {
+            let file_name = model.file_name();
+            let meshes = match ModelMeshes::load(&asset_files, file_name, Vec3::ONE) {
                 Ok(meshes) => meshes,
                 Err(error) => {
-                    error!(
-                        "loading {}, leaving {model:?} undrawn: {error}",
-                        path.display()
-                    );
+                    error!("loading {file_name}, leaving {model:?} undrawn: {error}");
                     return None;
                 }
             };
@@ -1201,10 +1199,12 @@ impl MeshBuilder {
 }
 
 impl ModelMeshes {
-    /// Loads every triangle primitive of the default scene, with node transforms applied,
-    /// rotated from glTF's Y up to our Z up (like asteroid models), then scaled by `scale`.
-    fn load(path: &Path, scale: Vec3) -> Result<Self, gltf::Error> {
-        let (document, buffers, _images) = gltf::import(path)?;
+    /// Loads every triangle primitive of the default scene of `file_name` (in
+    /// `assets/models`), with node transforms applied, rotated from glTF's Y up to our Z up
+    /// (like asteroid models), then scaled by `scale`.
+    fn load(asset_files: &AssetFiles, file_name: &str, scale: Vec3) -> Result<Self, gltf::Error> {
+        let file = asset_files.read(&format!("models/{file_name}"))?;
+        let (document, buffers, _images) = gltf::import_slice(file)?;
         let mut body = MeshBuilder::default();
         let mut team_paint: Option<MeshBuilder> = None;
         let mut lamps: Vec<(Lamp, LinearRgba, MeshBuilder)> = Vec::new();
@@ -1351,10 +1351,7 @@ mod tests {
     use super::*;
 
     fn load(model: Model) -> ModelMeshes {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("assets/models")
-            .join(model.file_name());
-        ModelMeshes::load(&path, Vec3::ONE).unwrap()
+        ModelMeshes::load(&AssetFiles::Embedded, model.file_name(), Vec3::ONE).unwrap()
     }
 
     fn mesh_bounds(mesh: &Mesh) -> (Vec3, Vec3) {
@@ -1674,10 +1671,9 @@ mod tests {
     /// a node of its name, on the outside, facing away from the axis.
     #[test]
     fn the_station_has_its_mounts() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("assets/models")
-            .join(Model::StationOutpost.file_name());
-        let (document, _, _) = gltf::import(path).unwrap();
+        let path = format!("models/{}", Model::StationOutpost.file_name());
+        let file = AssetFiles::Embedded.read(&path).unwrap();
+        let (document, _, _) = gltf::import_slice(file).unwrap();
         let station = document.nodes().find(|node| {
             let name = node.name().unwrap_or_default();
             name == "station_outpost"
@@ -1705,12 +1701,13 @@ mod tests {
 
     #[test]
     fn missing_and_broken_models_are_errors() {
-        let dir = std::env::temp_dir().join("kyper_models_test");
-        std::fs::create_dir_all(&dir).unwrap();
-        let broken = dir.join("broken.glb");
-        std::fs::write(&broken, b"not a model").unwrap();
-        assert!(ModelMeshes::load(&broken, Vec3::ONE).is_err());
-        assert!(ModelMeshes::load(&dir.join("missing.glb"), Vec3::ONE).is_err());
+        let root = std::env::temp_dir().join("kyper_models_test");
+        std::fs::create_dir_all(root.join("models")).unwrap();
+        std::fs::write(root.join("models/broken.glb"), b"not a model").unwrap();
+        let asset_files = AssetFiles::Folder(root);
+        for file_name in ["broken.glb", "missing.glb"] {
+            assert!(ModelMeshes::load(&asset_files, file_name, Vec3::ONE).is_err());
+        }
     }
 
     #[test]

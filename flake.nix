@@ -87,15 +87,10 @@
           commonArgs
           // {
             inherit cargoArtifacts;
-            # The client looks for `assets` under BEVY_ASSET_ROOT (`kyper_client::asset_root`).
-            postInstall = ''
-              mkdir -p $out/share/kyper
-              cp -r crates/kyper_client/assets $out/share/kyper/assets
+            postInstall = lib.optionalString stdenv.hostPlatform.isLinux ''
               wrapProgram $out/bin/kyper \
-                --set BEVY_ASSET_ROOT $out/share/kyper \
-                ${lib.optionalString stdenv.hostPlatform.isLinux "--prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath linuxRuntimeLibs}"}
+                --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath linuxRuntimeLibs}
             '';
-            nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ pkgs.makeWrapper ];
             meta.mainProgram = "kyper";
           }
         );

@@ -12,6 +12,7 @@ use kyper_sim::fitting::{Bow, Core, Engine, Jets, Module};
 use kyper_sim::prelude::*;
 use kyper_sim::ship_stats::{BreakablePart, EngineWing, JetMount, nozzle_swing};
 
+use crate::assets::AssetFiles;
 use crate::lighting::{
     Finish, ModelTexture, PreviewMaterial, SceneBuffers, SceneMaterial, SightFog,
     model_scene_material, preview_material,
@@ -59,13 +60,13 @@ struct ModuleModel {
 }
 
 impl ModuleModel {
-    fn load(file_name: &str, meshes: &mut Assets<Mesh>) -> Option<Self> {
+    fn load(asset_files: &AssetFiles, file_name: &str, meshes: &mut Assets<Mesh>) -> Option<Self> {
         let ModuleModelMeshes {
             body,
             team_paint,
             glow,
             cargo_fill,
-        } = load_module_model(file_name)?;
+        } = load_module_model(asset_files, file_name)?;
         Some(Self {
             body: meshes.add(body),
             team_paint: team_paint.map(|mesh| meshes.add(mesh)),
@@ -103,10 +104,12 @@ impl<M: Material> ShipModelAssets<M> {
         world: &mut World,
         mut material: impl FnMut(&mut Assets<M>, Color, LinearRgba) -> Handle<M>,
     ) -> Self {
+        let asset_files = world.resource::<AssetFiles>().clone();
         let mut meshes = world.resource_mut::<Assets<Mesh>>();
-        let models = Module::ALL.map(|module| ModuleModel::load(file_name(module), &mut meshes));
-        let engine_wings =
-            ENGINE_WING_FILES.map(|file_name| ModuleModel::load(file_name, &mut meshes));
+        let models = Module::ALL
+            .map(|module| ModuleModel::load(&asset_files, file_name(module), &mut meshes));
+        let engine_wings = ENGINE_WING_FILES
+            .map(|file_name| ModuleModel::load(&asset_files, file_name, &mut meshes));
         let mut materials = world.resource_mut::<Assets<M>>();
         let mut glowing = |color: Color| {
             let glow = color.to_linear() * GLOW_BRIGHTNESS;
@@ -601,7 +604,8 @@ mod tests {
     fn module_models_fit_their_modules() {
         let modules = ModuleConfig::default();
         for module in Module::ALL {
-            let model = load_module_model(file_name(module)).expect("the model loads");
+            let model = load_module_model(&AssetFiles::Embedded, file_name(module))
+                .expect("the model loads");
             let (min, max) = mesh_bounds(&model.body);
             assert!(min.z > -0.16 && max.z < 0.36, "{module:?}: {min} {max}");
             let glows = matches!(
@@ -640,7 +644,8 @@ mod tests {
     #[test]
     fn engine_wing_models_match_the_sims_outline() {
         for (file_name, side) in ENGINE_WING_FILES.into_iter().zip([-1.0, 1.0]) {
-            let model = load_module_model(file_name).expect("the model loads");
+            let model =
+                load_module_model(&AssetFiles::Embedded, file_name).expect("the model loads");
             assert!(model.team_paint.is_some(), "{file_name} wears the livery");
             let (min, max) = mesh_bounds(&model.body);
             assert!(min.z > -0.01 && max.z < 0.2, "{file_name}: {min} {max}");

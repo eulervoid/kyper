@@ -27,6 +27,7 @@ pub fn price(thing: Thing) -> u64 {
         Thing::Item(ItemKind::MiningRig) => 300,
         Thing::Item(ItemKind::CompressingRig) => 500,
         Thing::Item(ItemKind::CanisterDepot) => 250,
+        Thing::Item(ItemKind::Synthesizer) => 750,
         Thing::Item(ItemKind::WarpBeacon) => 1200,
         Thing::Weapon(WeaponKind::MiningLaser) => 150,
         Thing::Weapon(WeaponKind::Cannon) => 100,

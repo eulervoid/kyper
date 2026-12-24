@@ -87,6 +87,24 @@ pub fn winches(rate: u32) -> Vec<f32> {
     normalized(samples)
 }
 
+/// Synthesizer: a reactor's hum, two low fifths (55 and 82 Hz) that swell twice a second, a hard
+/// buzz of coils (220 Hz) on top, and its rotor's beat (4 a second). 1 s loop.
+pub fn synthesis(rate: u32) -> Vec<f32> {
+    let frames = rate as usize;
+    let samples = (0..frames)
+        .map(|frame| {
+            let time = frame as f32 / rate as f32;
+            let tone = |frequency: f32| (TAU * frequency * time).sin();
+            let swell = 0.75 + 0.25 * (TAU * 2.0 * time).cos();
+            let hum = tone(55.0) + 0.7 * tone(82.0) + 0.4 * tone(110.0);
+            let coils = (3.0 * tone(220.0)).tanh();
+            let beat = 0.6 + 0.4 * (TAU * 4.0 * time).cos();
+            swell * hum + 0.22 * beat * coils
+        })
+        .collect();
+    normalized(samples)
+}
+
 /// Hunting seeker: a high whine pulsing four times a second. 0.5 s loop.
 pub fn seeker_whine(rate: u32) -> Vec<f32> {
     let frames = rate as usize / 2;
@@ -124,6 +142,7 @@ mod tests {
             seeker_whine(RATE),
             drill(RATE),
             winches(RATE),
+            synthesis(RATE),
         ] {
             assert!(samples.iter().all(|sample| sample.is_finite()));
             let peak = samples
@@ -140,6 +159,7 @@ mod tests {
             mining_laser(RATE),
             seeker_whine(RATE),
             drill(RATE),
+            synthesis(RATE),
         ] {
             let jump = (samples[0] - samples[samples.len() - 1]).abs();
             let largest_step = samples

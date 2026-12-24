@@ -569,7 +569,7 @@ fn release_sentries(
             .is_some_and(|forces| forces.force().length() > config.break_force);
         mount.strain_ticks = if strained { mount.strain_ticks + 1 } else { 0 };
         let held = asteroids
-            .get(mount.weld.asteroid)
+            .get(mount.weld.base)
             .is_ok_and(|rock| mount.weld.is_held_by(rock, config.half_size.y));
         if mount.strain_ticks >= config.break_ticks || !held {
             *sentry = Sentry::Dead;

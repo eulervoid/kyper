@@ -2702,7 +2702,7 @@ fn a_rig_drills_and_pushes_out_full_canisters() {
     );
     assert!(matches!(
         app.world().get::<Machine>(rig).unwrap().state,
-        MachineState::Working { weld, .. } if weld.asteroid == rock
+        MachineState::OnRock { weld, .. } if weld.base == rock
     ));
     let rig_at = pos(&app, rig);
     run_until(&mut app, 64 * 2, |app| !canisters(app).is_empty());
@@ -2842,7 +2842,7 @@ fn a_shot_does_not_knock_a_rig_loose() {
     }
     let welded = |app: &App| {
         matches!(app.world().get::<Machine>(rig).unwrap().state,
-            MachineState::Working { weld, .. } if weld.asteroid == rock)
+            MachineState::OnRock { weld, .. } if weld.base == rock)
     };
     assert!(welded(&app));
     // One tick of fire is one shot.
@@ -3055,7 +3055,12 @@ fn a_rig_needs_room_to_be_packed_up() {
         world.get::<TractorBeam>(ship).unwrap(),
         world.get::<Hold>(ship).unwrap(),
         world.resource::<HoldConfig>(),
-        |entity| world.get::<Machine>(entity),
+        |entity| {
+            Some((
+                world.get::<Machine>(entity)?,
+                world.get::<Synthesizer>(entity),
+            ))
+        },
     )
     .err();
     assert_eq!(
@@ -3098,7 +3103,7 @@ fn a_chip_under_a_rig_knocks_it_loose() {
     use kyper_sim::geometry::nearest_surface;
     let (mut app, ship, rock) = drilling_setup(DepositKind::Common);
     let rig = set_test_rig(&mut app, ship);
-    let MachineState::Working { weld, .. } = app.world().get::<Machine>(rig).unwrap().state else {
+    let MachineState::OnRock { weld, .. } = app.world().get::<Machine>(rig).unwrap().state else {
         panic!("the rig should be welded");
     };
     // Cuts 0.3 m deep under the surface nearest to `point` (rock space).
@@ -3120,7 +3125,7 @@ fn a_chip_under_a_rig_knocks_it_loose() {
     assert!(
         matches!(
             app.world().get::<Machine>(rig).unwrap().state,
-            MachineState::Working { .. }
+            MachineState::OnRock { .. }
         ),
         "a chip on the far side keeps the weld"
     );
@@ -3213,14 +3218,14 @@ fn moor_canisters(app: &mut App, depot: Entity, count: u8, units: u32) -> Vec<En
     let (rock_pose, depot_pose) = (pose(app, rock), pose(app, depot));
     let moored = (0..count)
         .map(|berth| {
-            let at = depot_pose * config.berth_pose(berth);
+            let at = depot_pose * config.moorings.berth_pose(berth);
             let canister = spawn_loose_canister(app, at.translation, units);
             app.world_mut().entity_mut(canister).insert((
                 Canister {
                     crystals: common(units),
                     custody: Custody::Moored {
                         owner: Name::new("Owner"),
-                        depot,
+                        machine: depot,
                         berth,
                         weld: kyper_sim::weld::Weld::new(rock, rock_pose, at),
                     },
@@ -3292,8 +3297,8 @@ fn collectors_moor_the_canisters_of_their_owner() {
         .unwrap();
     for drone in collectors(&mut app) {
         assert_eq!(task(&app, drone), TugTask::Waiting);
-        let perched = (0..config.collectors)
-            .map(|perch| pos(&app, depot) + facing * config.perch(perch))
+        let perched = (0..config.moorings.collectors)
+            .map(|perch| pos(&app, depot) + facing * config.moorings.perch(perch))
             .any(|perch| pos(&app, drone).distance(perch) < 1.0);
         assert!(perched, "{} is on its perch", pos(&app, drone));
     }
@@ -3519,6 +3524,389 @@ fn a_depot_needs_room() {
     app.world_mut().despawn(beside);
     app.update();
     assert!(set_test_depot(&mut app, ship).is_some());
+}
+
+/// A synthesizer of "Owner" that floats in free space at the origin, its tip up. The ship "Owner"
+/// is far off to its left.
+fn synthesizer_setup() -> (App, Entity, Entity) {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::new(0.0, -9.0));
+    app.world_mut().entity_mut(ship).insert(Name::new("Owner"));
+    app.update();
+    let synthesizer = set_test_synthesizer(&mut app, ship).expect("one should be set");
+    teleport(&mut app, ship, Vec2::new(-60.0, -30.0));
+    set_velocity(&mut app, ship, Vec2::ZERO);
+    (app, ship, synthesizer)
+}
+
+fn set_test_synthesizer(app: &mut App, ship: Entity) -> Option<Entity> {
+    give_items(app, ship, ItemKind::Synthesizer, 1);
+    for use_item in [None, Some(ItemKind::Synthesizer), None] {
+        app.world_mut().entity_mut(ship).insert(ShipInput {
+            aim: Vec2::Y,
+            use_item,
+            ..default()
+        });
+        app.update();
+    }
+    let mut synthesizers = app
+        .world_mut()
+        .query_filtered::<Entity, With<Synthesizer>>();
+    synthesizers.iter(app.world()).next()
+}
+
+fn synthesizer(app: &App, entity: Entity) -> &Synthesizer {
+    app.world().get::<Synthesizer>(entity).unwrap()
+}
+
+fn stock(app: &mut App, entity: Entity, store: Crystals, empty_canisters: u32) {
+    let mut synthesizer = app.world_mut().get_mut::<Synthesizer>(entity).unwrap();
+    synthesizer.store = store;
+    synthesizer.empty_canisters = empty_canisters;
+}
+
+fn mix(common: u32, rare: u32) -> Crystals {
+    let mut crystals = Crystals::of(CrystalKind::Common, common);
+    crystals.add(Crystals::of(CrystalKind::Rare, rare));
+    crystals
+}
+
+fn synthesis_recipe(app: &App) -> SynthesisRecipe {
+    app.world().resource::<SynthesizerConfig>().recipes[0]
+}
+
+fn speed_up_synthesis(app: &mut App, ticks: u32) {
+    let mut config = app.world_mut().resource_mut::<SynthesizerConfig>();
+    config.recipes[0].ticks = ticks;
+}
+
+/// Every crystal there is, with the fused ones counted as what they were made of.
+fn crystals_as_ingredients(app: &mut App) -> Crystals {
+    let recipe = synthesis_recipe(app);
+    let mut all = Crystals::NONE;
+    let world = app.world_mut();
+    for canister in world.query::<&Canister>().iter(world) {
+        all.add(canister.crystals);
+    }
+    for hold in world.query::<&Hold>().iter(world) {
+        all.add(hold.crystals());
+    }
+    for synthesizer in world.query::<&Synthesizer>().iter(world) {
+        all.add(synthesizer.contents());
+    }
+    for pickup in world.query::<&Pickup>().iter(world) {
+        if let Pickup::Crystals { kind, units } = *pickup {
+            all.add(Crystals::of(kind, units));
+        }
+    }
+    let fused = all.units_of(CrystalKind::Fused);
+    all.take_of(CrystalKind::Fused, fused);
+    for (kind, units) in recipe.ingredients.kinds() {
+        all.add(Crystals::of(kind, units * fused));
+    }
+    all
+}
+
+/// The canisters moored at `machine` with fused crystal in them.
+fn moored_output(app: &mut App, machine: Entity) -> Vec<Crystals> {
+    canisters(app)
+        .into_iter()
+        .filter(|(_, canister)| {
+            matches!(canister.custody, Custody::Moored { machine: at, .. } if at == machine)
+                && canister.crystals.units_of(CrystalKind::Fused) > 0
+        })
+        .map(|(_, canister)| canister.crystals)
+        .collect()
+}
+
+/// It is set up on the rock the turret points at, or before the ship in free space, unless
+/// something is in the way.
+#[test]
+fn a_synthesizer_stands_on_a_rock_or_floats() {
+    let (app, _, floating) = synthesizer_setup();
+    let machine = app.world().get::<Machine>(floating).unwrap();
+    assert_eq!(machine.state, MachineState::Floating);
+    assert!(pos(&app, floating).length() < 0.5);
+
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::new(0.0, -7.0));
+    spawn_test_asteroid(&mut app, Vec2::new(0.0, 6.5), 4.0);
+    app.update();
+    let standing = set_test_synthesizer(&mut app, ship).expect("on the rock");
+    let machine = app.world().get::<Machine>(standing).unwrap();
+    assert!(matches!(machine.state, MachineState::OnRock { .. }));
+
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::new(0.0, -9.0));
+    spawn_test_ship(&mut app, Vec2::new(2.5, 0.0));
+    app.update();
+    assert_eq!(
+        set_test_synthesizer(&mut app, ship),
+        None,
+        "a ship is there"
+    );
+    assert_eq!(item_count(&app, ship, ItemKind::Synthesizer), 1);
+}
+
+/// Without its rock a synthesizer works on, and its canisters stay with it.
+#[test]
+fn a_synthesizer_floats_on_when_its_rock_is_gone() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::new(0.0, -7.0));
+    app.world_mut().entity_mut(ship).insert(Name::new("Owner"));
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 6.5), 4.0);
+    app.update();
+    let station = set_test_synthesizer(&mut app, ship).expect("on the rock");
+    teleport(&mut app, ship, Vec2::new(-60.0, 0.0));
+    stock(&mut app, station, mix(12, 4), 0);
+    app.update();
+    app.world_mut().despawn(rock);
+    for _ in 0..4 {
+        app.update();
+    }
+    let machine = app.world().get::<Machine>(station).unwrap();
+    assert_eq!(machine.state, MachineState::Floating);
+    assert!(synthesizer(&app, station).is_making());
+    let canister = spawn_pushed_out_canister(&mut app, "Owner", Vec2::new(15.0, -6.0), 12);
+    run_until(&mut app, 64 * 40, |app| {
+        synthesizer(app, station).empty_canisters == 1
+    });
+    assert!(
+        app.world().get_entity(canister).is_err(),
+        "brought and emptied"
+    );
+}
+
+/// It makes fused crystal of what its collectors bring and puts it out in the canisters they
+/// emptied. Nothing is lost on the way and nothing comes from nowhere.
+#[test]
+fn a_synthesizer_neither_loses_nor_invents_crystals() {
+    let (mut app, _, station) = synthesizer_setup();
+    speed_up_synthesis(&mut app, 32);
+    let units = app.world().resource::<CanisterConfig>().capacity;
+    for (index, kind) in [
+        CrystalKind::Common,
+        CrystalKind::Rare,
+        CrystalKind::Common,
+        CrystalKind::Common,
+        CrystalKind::Exotic,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let away = Rot2::radians(index as f32 * 1.2) * Vec2::new(0.0, 14.0);
+        let canister = spawn_pushed_out_canister(&mut app, "Owner", away, units);
+        let mut canister = app.world_mut().get_mut::<Canister>(canister).unwrap();
+        canister.crystals = Crystals::of(kind, units);
+    }
+    app.update();
+    let before = crystals_as_ingredients(&mut app);
+    let made = (units * 3 / 6).min(units / 2);
+    let output = |app: &mut App| -> u32 {
+        moored_output(app, station)
+            .iter()
+            .map(|crystals| crystals.units())
+            .sum()
+    };
+    for _ in 0..64 * 90 {
+        app.update();
+        assert_eq!(crystals_as_ingredients(&mut app), before);
+        if output(&mut app) == made {
+            break;
+        }
+    }
+    assert_eq!(output(&mut app), made);
+    let left_outside: Vec<Crystals> = canisters(&mut app)
+        .iter()
+        .map(|(_, canister)| canister.crystals)
+        .filter(|crystals| crystals.units_of(CrystalKind::Fused) == 0)
+        .collect();
+    assert_eq!(left_outside, [Crystals::of(CrystalKind::Exotic, units)]);
+}
+
+/// A unit takes as long as its recipe says, and starts right after the last one.
+#[test]
+fn a_synthesizer_makes_a_unit_at_a_time() {
+    let (mut app, _, station) = synthesizer_setup();
+    let recipe = synthesis_recipe(&app);
+    stock(&mut app, station, mix(13, 5), 1);
+    app.update();
+    assert!(synthesizer(&app, station).is_making());
+    assert_eq!(synthesizer(&app, station).store, mix(7, 3));
+    let started = tick(&app);
+    run_until(&mut app, recipe.ticks * 3, |app| {
+        !synthesizer(app, station).is_making()
+    });
+    let ticks = (tick(&app) - started) as u32;
+    assert!(ticks.abs_diff(recipe.ticks * 2) <= 2, "{ticks}");
+    assert_eq!(
+        synthesizer(&app, station).core,
+        SynthesisCore::Idle(IdleCore::LacksIngredients)
+    );
+    assert_eq!(synthesizer(&app, station).store, mix(1, 1));
+    assert_eq!(
+        moored_output(&mut app, station),
+        [Crystals::of(CrystalKind::Fused, 2)]
+    );
+}
+
+/// Finished crystal waits for a canister, and an empty one brought by hand will do. With every
+/// berth full it waits for one of those.
+#[test]
+fn a_synthesizer_waits_for_an_empty_canister_and_a_berth() {
+    let (mut app, _, station) = synthesizer_setup();
+    speed_up_synthesis(&mut app, 4);
+    let idle = |app: &App, why| synthesizer(app, station).core == SynthesisCore::Idle(why);
+    stock(&mut app, station, mix(6, 2), 0);
+    run_until(&mut app, 16, |app| idle(app, IdleCore::LacksCanister));
+    assert!(idle(&app, IdleCore::LacksCanister));
+    spawn_loose_canister(&mut app, Vec2::new(-5.0, 0.0), 0);
+    run_until(&mut app, 64 * 12, |app| {
+        idle(app, IdleCore::LacksIngredients)
+    });
+    assert_eq!(moored_output(&mut app, station).len(), 1);
+
+    let mut config = app.world_mut().resource_mut::<SynthesizerConfig>();
+    config.output_canister_units = 1;
+    stock(&mut app, station, mix(30, 10), 9);
+    run_until(&mut app, 64, |app| idle(app, IdleCore::BerthsFull));
+    assert!(idle(&app, IdleCore::BerthsFull));
+    let full = moored_output(&mut app, station);
+    assert_eq!(full, vec![Crystals::of(CrystalKind::Fused, 1); 4]);
+}
+
+/// Any canister with an ingredient that is let go beside the left flank is taken in, but not a
+/// rival's, and what it has no use for stays outside.
+#[test]
+fn a_synthesizer_takes_in_canisters_brought_by_hand() {
+    let (mut app, _, station) = synthesizer_setup();
+    let brought = spawn_loose_canister(&mut app, Vec2::new(-5.5, -1.0), 9);
+    run_until(&mut app, 64 * 12, |app| {
+        app.world().get_entity(brought).is_err()
+    });
+    assert!(app.world().get_entity(brought).is_err(), "emptied");
+    assert_eq!(synthesizer(&app, station).store, common(9));
+
+    let rivals = spawn_pushed_out_canister(&mut app, "Rival", Vec2::new(-5.5, -1.0), 9);
+    let useless = spawn_loose_canister(&mut app, Vec2::new(-5.5, 2.0), 0);
+    app.world_mut()
+        .get_mut::<Canister>(useless)
+        .unwrap()
+        .crystals = Crystals::of(CrystalKind::Exotic, 9);
+    for _ in 0..64 * 3 {
+        app.update();
+    }
+    for canister in [rivals, useless] {
+        assert_eq!(custody(&app, canister).berth(), None);
+    }
+}
+
+/// On a ship's beam it takes ingredients from the hold as far as there is room and gives back
+/// what is in its store. It starts nothing new meanwhile, or it could never be emptied.
+#[test]
+fn a_synthesizer_is_filled_and_emptied_by_hand() {
+    let (mut app, ship, station) = synthesizer_setup();
+    let capacity = app
+        .world()
+        .resource::<SynthesizerConfig>()
+        .capacity(CrystalKind::Rare);
+    stock(&mut app, station, mix(0, capacity - 3), 0);
+    load_crystals(&mut app, ship, 10);
+    app.world_mut()
+        .get_mut::<Hold>(ship)
+        .unwrap()
+        .add_crystals(Crystals::of(CrystalKind::Rare, 5), &HoldConfig::default());
+    teleport(&mut app, ship, Vec2::new(0.0, -9.0));
+    app.update();
+    let before = crystals_as_ingredients(&mut app);
+    hold_beam(&mut app, ship, Vec2::Y, true);
+    run_until(&mut app, 64, |app| beam_target(app, ship) == Some(station));
+    let canister = CarriedCanister::Towed(station);
+    let transfer = |app: &mut App, action: InventoryAction| {
+        app.world_mut().entity_mut(ship).insert(ShipInput {
+            aim: Vec2::Y,
+            beam: true,
+            inventory: Some(action),
+            ..default()
+        });
+        for _ in 0..64 * 20 {
+            app.update();
+        }
+    };
+    for kind in [CrystalKind::Common, CrystalKind::Rare] {
+        transfer(&mut app, InventoryAction::FillCanister { canister, kind });
+    }
+    assert_eq!(synthesizer(&app, station).store, mix(10, capacity));
+    assert_eq!(
+        synthesizer(&app, station).core,
+        SynthesisCore::Idle(IdleCore::OnBeam)
+    );
+    let kind = CrystalKind::Common;
+    transfer(&mut app, InventoryAction::EmptyCanister { canister, kind });
+    assert_eq!(synthesizer(&app, station).store, mix(0, capacity));
+    assert_eq!(crystals_as_ingredients(&mut app), before);
+}
+
+/// It is packed up only once there is nothing in it.
+#[test]
+fn a_synthesizer_is_packed_up_empty() {
+    let (mut app, ship, station) = synthesizer_setup();
+    stock(&mut app, station, mix(3, 0), 0);
+    teleport(&mut app, ship, Vec2::new(0.0, -9.0));
+    set_velocity(&mut app, ship, Vec2::ZERO);
+    let ticks = app.world().resource::<MachineConfig>().pack_ticks;
+    assert_eq!(pack_up(&mut app, ship, station, ticks + 5), None);
+    stock(&mut app, station, Crystals::NONE, 0);
+    app.world_mut()
+        .entity_mut(ship)
+        .insert(ShipInput::default());
+    app.update();
+    app.update();
+    assert!(pack_up(&mut app, ship, station, ticks + 5).is_some());
+    app.update();
+    assert_eq!(item_count(&app, ship, ItemKind::Synthesizer), 1);
+    assert_eq!(collectors(&mut app), []);
+}
+
+/// Shot apart it spills its store and what the core works on, and lets its canisters go.
+#[test]
+fn a_synthesizer_destroyed_spills_all_it_holds() {
+    let (mut app, _, station) = synthesizer_setup();
+    stock(&mut app, station, mix(9, 4), 1);
+    app.update();
+    assert!(synthesizer(&app, station).is_making());
+    let before = crystals_as_ingredients(&mut app);
+    hit(&mut app, station, 1e4);
+    for _ in 0..4 {
+        app.update();
+    }
+    assert!(app.world().get_entity(station).is_err());
+    assert_eq!(crystals_as_ingredients(&mut app), before);
+    assert_eq!(collectors(&mut app), []);
+}
+
+/// It is heard and lit only while its core works.
+#[test]
+fn a_synthesizer_is_loud_and_lit_while_it_works() {
+    let (mut app, ship, station) = synthesizer_setup();
+    let shows = |app: &App| {
+        let machine = app.world().get::<Machine>(station).unwrap();
+        kyper_sim::machine::makes_itself_known(machine, Some(synthesizer(app, station)))
+    };
+    let is_heard = |app: &App| {
+        let now = SimTick(tick(app));
+        app.world()
+            .resource::<Noises>()
+            .heard_last_tick(ship, Vec2::new(-30.0, 0.0), &Sight::default(), now)
+            .is_some_and(|noise| noise.source == station)
+    };
+    app.update();
+    assert!(!shows(&app) && !is_heard(&app));
+    stock(&mut app, station, mix(6, 2), 1);
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(shows(&app) && is_heard(&app));
 }
 
 /// Scavengers take what floats about, but not what a depot has moored.
@@ -9810,8 +10198,8 @@ impl RigLog {
         let rigs: Vec<_> = q
             .iter(app.world())
             .filter_map(|(rig, mining, position)| match mining.state {
-                MachineState::Working { weld, .. } => Some((rig, weld.asteroid, position.0)),
-                MachineState::Loose => None,
+                MachineState::OnRock { weld, .. } => Some((rig, weld.base, position.0)),
+                MachineState::Floating | MachineState::Loose => None,
             })
             .collect();
         let mut q = app
@@ -12761,7 +13149,7 @@ fn world_spawn_puts_sentries_on_rich_rocks() {
     let mounts: Vec<Entity> = sentries
         .iter(app.world())
         .map(|sentry| match sentry {
-            Sentry::Active { mount, .. } => mount.weld.asteroid,
+            Sentry::Active { mount, .. } => mount.weld.base,
             Sentry::Dead => panic!("sentries start working"),
         })
         .collect();
@@ -14135,7 +14523,7 @@ fn ai_sets_its_rig_on_a_rich_rock_and_fetches_the_canisters() {
     let mut rigs = app.world_mut().query::<&Machine>();
     assert!(matches!(
         rigs.single(app.world()).unwrap().state,
-        MachineState::Working { weld, .. } if weld.asteroid == for_rig
+        MachineState::OnRock { weld, .. } if weld.base == for_rig
     ));
     run_until(&mut app, 64 * 90, |app| {
         mounts(app, ai).mounted().next().is_some()
@@ -14148,7 +14536,7 @@ fn ai_sets_its_rig_on_a_rich_rock_and_fetches_the_canisters() {
     assert!(
         matches!(
             rigs.single(app.world()).unwrap().state,
-            MachineState::Working { .. }
+            MachineState::OnRock { .. }
         ),
         "its beam left the rig on the rock"
     );
@@ -18222,7 +18610,7 @@ fn rigs_and_sentries_hold_onto_every_family() {
         assert!(
             matches!(
                 app.world().get::<Machine>(rig).unwrap().state,
-                MachineState::Working { .. }
+                MachineState::OnRock { .. }
             ),
             "{family:?}: the rig came loose"
         );

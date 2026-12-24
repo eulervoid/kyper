@@ -1,7 +1,8 @@
-//! Machines (`docs/PLAN.md` §6.4, §12.5): what players set up on rocks and leave to work on
-//! its own. What they have in common is here: whose it is, the weld onto its rock, its work
+//! Machines (`docs/PLAN.md` §6.4, §12.5): what players set up, most of them on rocks, and
+//! leave to work on its own. What they have in common is here: whose it is, the weld onto its rock, its work
 //! lights and noise ([`crate::noise`]), packing it up, and telling its owner about trouble. What
-//! a machine does is its own module's ([`crate::rig`], [`crate::depot`]).
+//! a machine does is its own module's ([`crate::rig`], [`crate::depot`],
+//! [`crate::synthesizer`]).
 //!
 //! A ship packs a machine up into its hold ([`Packing`]) by holding it on its beam and the
 //! attach button down: that takes a while and exposes the ship. Anyone can, but it takes
@@ -32,6 +33,7 @@ use crate::noise::NoiseKind;
 use crate::rig::{RigConfig, RigKind};
 use crate::ship::{Ship, ShipInactive, Turret};
 use crate::slice::CrossSection;
+use crate::synthesizer::{Synthesizer, SynthesizerConfig};
 use crate::weld::{Weld, WeldJoint, WeldStrength, Welded, joint_load, weld_holds};
 use crate::{SimRole, SimSet, SimTick, is_authoritative};
 
@@ -47,6 +49,10 @@ pub struct MachineConfig {
     /// Its owner hears of the same trouble with a machine again only after it has been free of
     /// it this long (ticks).
     pub alarm_pause_ticks: u32,
+    /// How hard one that floats brakes to hold itself still, against its speed (1/s) and up to
+    /// this much (m/s²; rad/s² for its spin).
+    pub station_keeping_rate: f32,
+    pub station_keeping_acceleration: f32,
 }
 
 impl Default for MachineConfig {
@@ -56,6 +62,9 @@ impl Default for MachineConfig {
             pack_ticks: 6 * 64,
             steal_ticks: 12 * 64,
             alarm_pause_ticks: 10 * 64,
+            station_keeping_rate: 1.0,
+            // A ship can still tow it, slowly.
+            station_keeping_acceleration: 0.3,
         }
     }
 }
@@ -78,6 +87,7 @@ pub struct MachineBody {
 pub struct MachineBodies<'w> {
     rigs: Res<'w, RigConfig>,
     depot: Res<'w, DepotConfig>,
+    synthesizer: Res<'w, SynthesizerConfig>,
 }
 
 impl MachineBodies<'_> {
@@ -85,6 +95,7 @@ impl MachineBodies<'_> {
         match kind {
             MachineKind::Rig(kind) => &self.rigs.of(kind).body,
             MachineKind::CanisterDepot => &self.depot.body,
+            MachineKind::Synthesizer => &self.synthesizer.body,
         }
     }
 }
@@ -93,6 +104,7 @@ impl MachineBodies<'_> {
 pub enum MachineKind {
     Rig(RigKind),
     CanisterDepot,
+    Synthesizer,
 }
 
 impl MachineKind {
@@ -101,6 +113,7 @@ impl MachineKind {
         match self {
             MachineKind::Rig(kind) => kind.item(),
             MachineKind::CanisterDepot => ItemKind::CanisterDepot,
+            MachineKind::Synthesizer => ItemKind::Synthesizer,
         }
     }
 
@@ -109,11 +122,21 @@ impl MachineKind {
         match self {
             MachineKind::Rig(_) => NoiseKind::Drill,
             MachineKind::CanisterDepot => NoiseKind::Winches,
+            MachineKind::Synthesizer => NoiseKind::Synthesis,
+        }
+    }
+
+    /// Whether it works only on a rock. What doesn't works on where it floats when it is torn
+    /// off one.
+    fn needs_rock(self) -> bool {
+        match self {
+            MachineKind::Rig(_) | MachineKind::CanisterDepot => true,
+            MachineKind::Synthesizer => false,
         }
     }
 }
 
-/// Something a ship set up on a rock.
+/// Something a ship set up, on a rock or in free space.
 #[derive(Component, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 #[component(map_entities)]
@@ -128,22 +151,25 @@ pub struct Machine {
 
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum MachineState {
-    /// Welded onto its rock and at work. `strain_ticks` counts the ticks in a row the weld
+    /// Welded onto its rock and working. `strain_ticks` counts the ticks in a row the weld
     /// has been pulled harder than it holds.
-    Working { weld: Weld, strain_ticks: u32 },
+    OnRock { weld: Weld, strain_ticks: u32 },
+    /// Working in free space, where it holds itself still (`hold_station`).
+    /// Only for kinds that need no rock.
+    Floating,
     /// Torn off its rock, or the rock broke up: it works no more.
     Loose,
 }
 
 impl Machine {
-    /// The rock it works on.
+    /// The rock it works on, if it stands on one.
     pub fn rock(&self) -> Option<Entity> {
-        self.weld().map(|weld| weld.asteroid)
+        self.weld().map(|weld| weld.base)
     }
 
     pub fn is_working(&self) -> bool {
         match self.state {
-            MachineState::Working { .. } => true,
+            MachineState::OnRock { .. } | MachineState::Floating => true,
             MachineState::Loose => false,
         }
     }
@@ -152,8 +178,8 @@ impl Machine {
 impl Welded for Machine {
     fn weld(&self) -> Option<&Weld> {
         match &self.state {
-            MachineState::Working { weld, .. } => Some(weld),
-            MachineState::Loose => None,
+            MachineState::OnRock { weld, .. } => Some(weld),
+            MachineState::Floating | MachineState::Loose => None,
         }
     }
 }
@@ -161,8 +187,8 @@ impl Welded for Machine {
 impl MapEntities for Machine {
     fn map_entities<M: EntityMapper>(&mut self, mapper: &mut M) {
         match &mut self.state {
-            MachineState::Working { weld, .. } => weld.map_entities(mapper),
-            MachineState::Loose => {}
+            MachineState::OnRock { weld, .. } => weld.map_entities(mapper),
+            MachineState::Floating | MachineState::Loose => {}
         }
     }
 }
@@ -183,6 +209,27 @@ impl MachineSpot {
             self.surface + self.normal * (body.half_size.y + 0.05),
             Rot2::radians(Vec2::Y.angle_to(self.normal)),
         )
+    }
+}
+
+/// Where a machine is set up.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MachineSite {
+    /// `rock_pose` is where the rock is.
+    OnRock {
+        spot: MachineSpot,
+        rock_pose: Isometry2d,
+    },
+    /// Its pose in free space. Only for kinds that need no rock.
+    InSpace(Isometry2d),
+}
+
+impl MachineSite {
+    pub fn pose(&self, body: &MachineBody) -> Isometry2d {
+        match self {
+            MachineSite::OnRock { spot, .. } => spot.standing_pose(body),
+            MachineSite::InSpace(pose) => *pose,
+        }
     }
 }
 
@@ -216,25 +263,23 @@ pub fn machine_physics(body: &MachineBody) -> impl Bundle + use<> {
     )
 }
 
-/// A `kind` of machine of the ship named `owner`, at work on `spot`, welded onto its rock,
-/// which stands at `rock_pose`.
+/// A `kind` of machine of the ship named `owner`, at work at `site`.
 pub(crate) fn machine_bundle(
     kind: MachineKind,
     owner: Name,
     body: &MachineBody,
-    spot: MachineSpot,
-    rock_pose: Isometry2d,
+    site: MachineSite,
 ) -> impl Bundle + use<> {
-    let pose = spot.standing_pose(body);
-    (
-        Machine {
-            kind,
-            owner,
-            state: MachineState::Working {
-                weld: Weld::new(spot.rock, rock_pose, pose),
-                strain_ticks: 0,
-            },
+    let pose = site.pose(body);
+    let state = match site {
+        MachineSite::OnRock { spot, rock_pose } => MachineState::OnRock {
+            weld: Weld::new(spot.rock, rock_pose, pose),
+            strain_ticks: 0,
         },
+        MachineSite::InSpace(_) => MachineState::Floating,
+    };
+    (
+        Machine { kind, owner, state },
         machine_physics(body),
         Health::new(body.max_health),
         Position(pose.translation),
@@ -242,6 +287,12 @@ pub(crate) fn machine_bundle(
         Transform::from_translation(pose.translation.extend(0.0))
             .with_rotation(Quat::from_rotation_z(pose.rotation.as_radians())),
     )
+}
+
+/// Whether a machine is loud and lit: as long as it works, but a synthesizer only while its core
+/// does.
+pub fn makes_itself_known(machine: &Machine, synthesizer: Option<&Synthesizer>) -> bool {
+    machine.is_working() && synthesizer.is_none_or(Synthesizer::is_making)
 }
 
 /// Whether a ship packs up the machine on its beam.
@@ -281,6 +332,8 @@ pub enum PackRefusal {
     NoMachineOnBeam,
     /// The hold hasn't enough room for this kind of machine.
     NoRoom(MachineKind),
+    /// There are still crystals in the synthesizer: what it holds has to be taken out first.
+    SynthesizerNotEmpty,
 }
 
 /// The machine a ship packs up while it holds the attach button, or why it can't. A client
@@ -289,13 +342,15 @@ pub fn machine_to_pack<'a>(
     beam: &TractorBeam,
     hold: &Hold,
     hold_config: &HoldConfig,
-    machine_of: impl FnOnce(Entity) -> Option<&'a Machine>,
+    machine_of: impl FnOnce(Entity) -> Option<(&'a Machine, Option<&'a Synthesizer>)>,
 ) -> Result<(Entity, &'a Machine), PackRefusal> {
-    let (entity, machine) = beam
+    let (entity, (machine, synthesizer)) = beam
         .target()
         .and_then(|target| Some((target, machine_of(target)?)))
         .ok_or(PackRefusal::NoMachineOnBeam)?;
-    if hold.fits(Thing::Item(machine.kind.item()), hold_config) {
+    if synthesizer.is_some_and(|synthesizer| !synthesizer.contents().is_empty()) {
+        Err(PackRefusal::SynthesizerNotEmpty)
+    } else if hold.fits(Thing::Item(machine.kind.item()), hold_config) {
         Ok((entity, machine))
     } else {
         Err(PackRefusal::NoRoom(machine.kind))
@@ -360,7 +415,7 @@ pub(crate) fn plugin(app: &mut App) {
                     // Blasts do their damage in the next tick.
                     .before(crate::explosion::apply_blasts)
                     .run_if(is_authoritative),
-                (release_machines, light_machines)
+                (release_machines, light_machines, hold_station)
                     .chain()
                     .in_set(SimSet::Gameplay)
                     .before(crate::pickup::pull_crystals)
@@ -370,7 +425,7 @@ pub(crate) fn plugin(app: &mut App) {
 }
 
 /// A machine pulled too hard for too long, or whose rock is gone or chipped away under it,
-/// comes loose.
+/// comes loose, or floats on at work if it needs no rock.
 pub(crate) fn release_machines(
     bodies: MachineBodies,
     joints: Query<&JointForces>,
@@ -378,7 +433,7 @@ pub(crate) fn release_machines(
     mut machines: Query<(&mut Machine, Option<&WeldJoint>)>,
 ) {
     for (mut machine, joint) in &mut machines {
-        let MachineState::Working {
+        let MachineState::OnRock {
             weld,
             mut strain_ticks,
         } = machine.state
@@ -395,9 +450,11 @@ pub(crate) fn release_machines(
             &rocks,
         );
         let state = if holds {
-            MachineState::Working { weld, strain_ticks }
-        } else {
+            MachineState::OnRock { weld, strain_ticks }
+        } else if machine.kind.needs_rock() {
             MachineState::Loose
+        } else {
+            MachineState::Floating
         };
         // Marked changed, and so sent, only when it is.
         if machine.state != state {
@@ -406,14 +463,30 @@ pub(crate) fn release_machines(
     }
 }
 
-/// Machines at work carry their work lights as a [`LightSource`]; loose ones are dark.
+/// Machines that float brake until they are still. Predicted.
+pub(crate) fn hold_station(config: Res<MachineConfig>, mut machines: Query<(&Machine, Forces)>) {
+    for (machine, mut forces) in &mut machines {
+        match machine.state {
+            MachineState::Floating => {}
+            MachineState::OnRock { .. } | MachineState::Loose => continue,
+        }
+        let limit = config.station_keeping_acceleration;
+        let braking = -forces.linear_velocity() * config.station_keeping_rate;
+        let spin_braking = -forces.angular_velocity() * config.station_keeping_rate;
+        forces.apply_linear_acceleration(braking.clamp_length_max(limit));
+        forces.apply_angular_acceleration(spin_braking.clamp(-limit, limit));
+    }
+}
+
+/// Machines at work carry their work lights as a [`LightSource`]; loose ones are dark, and so is a
+/// synthesizer that makes nothing.
 fn light_machines(
     mut commands: Commands,
     bodies: MachineBodies,
-    machines: Query<(Entity, &Machine, Has<LightSource>)>,
+    machines: Query<(Entity, &Machine, Option<&Synthesizer>, Has<LightSource>)>,
 ) {
-    for (entity, machine, lit) in &machines {
-        match (machine.is_working(), lit) {
+    for (entity, machine, synthesizer, lit) in &machines {
+        match (makes_itself_known(machine, synthesizer), lit) {
             (true, false) => {
                 commands.entity(entity).insert(LightSource {
                     pool_radius: bodies.of(machine.kind).light_radius,
@@ -440,7 +513,7 @@ pub(crate) fn pack_machines(
     config: Res<MachineConfig>,
     hold_config: Res<HoldConfig>,
     light: Res<LightConfig>,
-    mut machines: Query<(&Machine, &mut RecentAlarms)>,
+    mut machines: Query<(&Machine, Option<&Synthesizer>, &mut RecentAlarms)>,
     mut ships: Query<
         (
             &Name,
@@ -465,7 +538,8 @@ pub(crate) fn pack_machines(
         let to_pack = asks
             .then(|| {
                 machine_to_pack(beam, &hold, &hold_config, |entity| {
-                    machines.get(entity).ok().map(|(machine, _)| machine)
+                    let (machine, synthesizer, _) = machines.get(entity).ok()?;
+                    Some((machine, synthesizer))
                 })
             })
             .and_then(Result::ok)
@@ -511,7 +585,7 @@ pub(crate) fn pack_machines(
             }
         } else if is_theft {
             let being_stolen = alarm(MachineTrouble::BeingStolen);
-            if let Ok((_, mut recent)) = machines.get_mut(entity)
+            if let Ok((.., mut recent)) = machines.get_mut(entity)
                 && is_news(&mut recent.being_stolen_until, *tick, &config)
             {
                 alarms.write(being_stolen);

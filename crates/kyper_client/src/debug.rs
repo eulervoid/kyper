@@ -66,7 +66,7 @@
 //! `KYPER_ITEMS=probe,probe,rocket` fills a quickstart's local holds with those items
 //! (`shield_charge`, `repair_kit`, `probe`, `drone_probe`, `prospector`, `rocket`, `mine`, `emp_rocket`,
 //! `emp_mine`, `flare`, `smoke`, `decoy`, `mining_rig`, `compressing_rig`, `canister_depot`,
-//! `warp_beacon`), the first of them ready to use
+//! `synthesizer`, `warp_beacon`), the first of them ready to use
 //! (`KYPER_HOLD=item@1-1.05`), and `KYPER_WEAPON=cannon` fits that
 //! weapon (`mining_laser`, `cannon`, `charge_cannon`, `grenade_launcher`, `ion_cannon`).
 //!
@@ -91,7 +91,9 @@
 //! (`KYPER_RIG=compressing` a compressing rig, on the nearest with common ones; local
 //! matches only; screenshot runs can't aim one). `KYPER_DEPOT=<canisters>` likewise sets a
 //! canister depot of that ship on the nearest rock, with that many of its canisters floating off
-//! its tip for the collectors to fetch. `KYPER_CAMERA_HEIGHT=<m>` sets the
+//! its tip for the collectors to fetch. `KYPER_SYNTHESIZER=<dx>,<dy>,<canisters>` sets a synthesizer
+//! of that ship that far (m) from it in free space, with that many canisters around it for the
+//! collectors to fetch, two of common crystals to one of rare. `KYPER_CAMERA_HEIGHT=<m>` sets the
 //! follow camera's height (70 m with one view), to look at things closer up.
 //! `KYPER_GRAPPLERS=<count>` keeps that many grapplers within 30 m of the first local ship,
 //! new ones appearing 14 m off where `KYPER_AIM` points, so held fire shoots one after the
@@ -110,7 +112,7 @@
 //! stage that `KYPER_GUARD_ALERT` holds, whose ships may carry data cores.
 //! `KYPER_BREAKUPS=grappler,scavenger` keeps breaking up one of each of those in front of the
 //! first local ship, a row for each: the next one along every 0.15 s, so one screenshot shows a
-//! burst at every age (`nest`, `canister`, `mining_rig`, `canister_depot`,
+//! burst at every age (`nest`, `canister`, `mining_rig`, `canister_depot`, `synthesizer`,
 //! `collector`, `probe`, `decoy`, `guard_probe`,
 //! `guard_scout`; local matches only).
 //! `KYPER_SHIP_ENDS=<dx>,<dy>,<secs>` puts a ship of every end that far (m) from the first local
@@ -168,6 +170,8 @@
 //! contains `<name>` (e.g. `BlackHole`, to run the game without hearing it).
 //! `KYPER_SCREENSHOT` runs play on `BlackHole` unless it names another device.
 
+use std::f32::consts::TAU;
+
 use avian2d::prelude::*;
 use bevy::{
     camera::{ImageRenderTarget, RenderTarget},
@@ -194,6 +198,7 @@ use kyper_sim::depot::spawn_depot;
 use kyper_sim::grappler::grappler_bundle;
 use kyper_sim::rig::spawn_rig;
 use kyper_sim::salvage::{DerelictLoot, Loot, Stowage};
+use kyper_sim::synthesizer::spawn_synthesizer;
 use kyper_sim::transport::transport_bundle;
 use kyper_sim::{pickup::pickup_physics, prelude::*};
 
@@ -361,6 +366,7 @@ pub fn plugin(app: &mut App) {
             ready_first_item.run_if(|| std::env::var_os("KYPER_ITEMS").is_some()),
             set_rig_once.run_if(|| std::env::var_os("KYPER_RIG").is_some()),
             set_depot_once.run_if(|| std::env::var_os("KYPER_DEPOT").is_some()),
+            set_synthesizer_once.run_if(|| std::env::var_os("KYPER_SYNTHESIZER").is_some()),
             drop_guard_probe_once.run_if(|| std::env::var_os("KYPER_GUARD_PROBE_AT").is_some()),
             line_up_breakups.run_if(|| std::env::var_os("KYPER_BREAKUPS").is_some()),
             show_ship_ends.run_if(|| std::env::var_os("KYPER_SHIP_ENDS").is_some()),
@@ -1017,6 +1023,7 @@ fn item_named(name: &str) -> Option<ItemKind> {
         "decoy" => Some(ItemKind::Decoy),
         "mining_rig" => Some(ItemKind::MiningRig),
         "canister_depot" => Some(ItemKind::CanisterDepot),
+        "synthesizer" => Some(ItemKind::Synthesizer),
         "compressing_rig" => Some(ItemKind::CompressingRig),
         "warp_beacon" => Some(ItemKind::WarpBeacon),
         _ => None,
@@ -1664,6 +1671,7 @@ fn line_up_breakups(
             "mining_rig" => (Breakable::Rig(RigKind::Mining), 0.8),
             "collector" => (Breakable::Collector, 0.5),
             "canister_depot" => (Breakable::CanisterDepot, 1.3),
+            "synthesizer" => (Breakable::Synthesizer, 3.0),
             "probe" => (Breakable::Probe, 0.25),
             "decoy" => (Breakable::Decoy, 0.3),
             "guard_probe" => (Breakable::GuardProbe, 0.55),
@@ -1791,6 +1799,55 @@ fn set_depot_once(
         ));
     }
     info!("KYPER_DEPOT: depot set at {}", spot.surface);
+}
+
+/// `KYPER_SYNTHESIZER`, see the module docs.
+fn set_synthesizer_once(
+    mut commands: Commands,
+    mut set: Local<bool>,
+    config: Res<SynthesizerConfig>,
+    tug_config: Res<TugConfig>,
+    canister_config: Res<CanisterConfig>,
+    local_ships: Res<LocalShips>,
+    ships: Query<(&Position, &Name), With<Ship>>,
+) {
+    let Some((ship, name)) = local_ships.0.first().and_then(|&ship| ships.get(ship).ok()) else {
+        return;
+    };
+    if std::mem::replace(&mut *set, true) {
+        return;
+    }
+    let value = std::env::var("KYPER_SYNTHESIZER").unwrap_or_default();
+    let numbers: Vec<f32> = value
+        .split(',')
+        .filter_map(|number| number.trim().parse().ok())
+        .collect();
+    let [right, up, count] = numbers[..] else {
+        warn!("KYPER_SYNTHESIZER takes <dx>,<dy>,<canisters>");
+        return;
+    };
+    let at = ship.0 + Vec2::new(right, up);
+    let site = MachineSite::InSpace(Isometry2d::from_translation(at));
+    spawn_synthesizer(&mut commands, &config, &tug_config, name.clone(), site);
+    for index in 0..count as u32 {
+        let kind = if index % 3 == 2 {
+            CrystalKind::Rare
+        } else {
+            CrystalKind::Common
+        };
+        let away = Rot2::radians(index as f32 * TAU / count) * Vec2::Y;
+        commands.spawn(canister_bundle(
+            &canister_config,
+            Canister {
+                crystals: Crystals::of(kind, canister_config.capacity),
+                custody: Custody::PushedOut {
+                    owner: name.clone(),
+                },
+            },
+            at + away * 14.0,
+            Rot2::IDENTITY,
+        ));
+    }
 }
 
 /// Applies `KYPER_SEED` and `KYPER_NO_AI` (see the module docs).

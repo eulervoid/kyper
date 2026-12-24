@@ -738,6 +738,24 @@ fn item(sketch: &mut Sketch, kind: ItemKind) {
             sketch.ink = 0.6;
             sketch.line((1.0, 13.0), (13.0, 13.0));
         }
+        // What goes in on the left and comes out on the right of its core, a fused crystal's hexagon.
+        ItemKind::Synthesizer => {
+            sketch.polygon(&[
+                (7.0, 2.5),
+                (10.9, 4.75),
+                (10.9, 9.25),
+                (7.0, 11.5),
+                (3.1, 9.25),
+                (3.1, 4.75),
+            ]);
+            sketch.fill_circle((7.0, 7.0), 1.8);
+            for y in [4.0, 7.0, 10.0] {
+                sketch.line((0.5, y), (2.0, y));
+            }
+            sketch.line((12.0, 7.0), (13.5, 7.0));
+            sketch.ink = 0.6;
+            sketch.line((3.0, 13.3), (11.0, 13.3));
+        }
         // Two half rings that don't meet round a core, as its model.
         ItemKind::WarpBeacon => {
             let center = (7.0, 7.0);

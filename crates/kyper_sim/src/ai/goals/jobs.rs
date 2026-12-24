@@ -513,7 +513,7 @@ fn rock_at_work(clamp: &Clamp) -> Option<Entity> {
             weld,
             drill: Drill::Drilling { .. },
             ..
-        } => Some(weld.asteroid),
+        } => Some(weld.base),
         Clamp::Open
         | Clamp::Approaching { .. }
         | Clamp::Clamped {

@@ -413,6 +413,8 @@ impl Plugin for ProtocolPlugin {
         // store only the server changes.
         app.component::<Machine>().replicate().predict();
         app.component::<Rig>().replicate().predict();
+        // Run by the server; a ship's moving crystals in and out of its store is predicted.
+        app.component::<Synthesizer>().replicate().predict();
         // Predicted, but the server alone puts what is packed up into the hold.
         app.component::<Packing>().replicate().predict();
         app.component::<Canister>()

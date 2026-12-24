@@ -145,6 +145,7 @@ struct Noise {
     clamp: Option<&'static Clamp>,
     item_use: Option<&'static ItemUse>,
     machine: Option<&'static Machine>,
+    synthesizer: Option<&'static Synthesizer>,
     scout: Option<&'static GuardScout>,
     explosion: Has<Explosion>,
     breakup: Has<Breakup>,
@@ -186,7 +187,7 @@ impl NoiseItem<'_, '_> {
             .then_some(NoiseKind::Drill.hearing_range());
         let machine = self
             .machine
-            .filter(|machine| machine.is_working())
+            .filter(|machine| makes_itself_known(machine, self.synthesizer))
             .map(|machine| machine.kind.noise().hearing_range());
         let signal = self
             .scout

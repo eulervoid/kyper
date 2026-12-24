@@ -30,7 +30,8 @@ use crate::hold::Hold;
 use crate::input::{PreviousShipInput, ShipInput};
 use crate::item::{ItemKind, pressed_item};
 use crate::machine::{
-    Machine, MachineBody, MachineConfig, MachineKind, MachineSpot, PackedUp, machine_bundle,
+    Machine, MachineBody, MachineConfig, MachineKind, MachineSite, MachineSpot, PackedUp,
+    machine_bundle,
 };
 use crate::pickup::PickupConfig;
 use crate::rng::SimRng;
@@ -360,7 +361,12 @@ pub fn spawn_rig(
             Name::new(name),
             Rig::default(),
             Breakable::Rig(kind),
-            machine_bundle(MachineKind::Rig(kind), owner, body, spot, rock_pose),
+            machine_bundle(
+                MachineKind::Rig(kind),
+                owner,
+                body,
+                MachineSite::OnRock { spot, rock_pose },
+            ),
         ))
         .id()
 }
@@ -373,7 +379,9 @@ fn press_commons(config: Res<RigConfig>, mut rigs: Query<(&mut Rig, &Machine)>) 
             MachineKind::Rig(RigKind::Compressing) => {
                 rig.store.units_of(CrystalKind::Common) / config.commons_per_condensed.max(1)
             }
-            MachineKind::Rig(RigKind::Mining) | MachineKind::CanisterDepot => 0,
+            MachineKind::Rig(RigKind::Mining)
+            | MachineKind::CanisterDepot
+            | MachineKind::Synthesizer => 0,
         };
         if units > 0 {
             let commons = units * config.commons_per_condensed;
@@ -460,7 +468,7 @@ fn pushed_out_canister(
 }
 
 /// A rig shot apart spills what it drilled.
-fn spill_destroyed_rigs(
+pub(crate) fn spill_destroyed_rigs(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
     pickup_config: Res<PickupConfig>,

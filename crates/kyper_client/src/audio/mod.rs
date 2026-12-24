@@ -59,6 +59,7 @@ use crate::{
     shield::ShieldImpact,
     ship_breakdown::BreakdownBurst,
     shot::ShotFired,
+    synthesizer::CrystalFused,
     warp::{OPENING_SECS, RiftOpens, RiftPassed, WarpTraveller},
 };
 use thruster::ThrusterNode;
@@ -121,7 +122,7 @@ pub fn plugin(app: &mut App) {
                     play_gathering_space,
                     play_torn_space,
                     play_docking_steps,
-                    play_rig_presses,
+                    (play_rig_presses, play_fused_crystals),
                 ),
                 mute_while_paused,
             ),
@@ -187,13 +188,14 @@ enum LoopSound {
 }
 
 impl LoopSound {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Engine,
         Self::Sampled(SampledLoop::TractorBeam),
         Self::Sampled(SampledLoop::MiningLaser),
         Self::Sampled(SampledLoop::SeekerWhine),
         Self::Sampled(SampledLoop::Drill),
         Self::Sampled(SampledLoop::Winches),
+        Self::Sampled(SampledLoop::Synthesis),
     ];
 
     fn mix(self) -> Mix {
@@ -224,6 +226,10 @@ impl LoopSound {
                 volume: 0.35,
                 hearing_range: NoiseKind::Winches.hearing_range(),
             },
+            Self::Sampled(SampledLoop::Synthesis) => Mix {
+                volume: 0.6,
+                hearing_range: NoiseKind::Synthesis.hearing_range(),
+            },
         }
     }
 }
@@ -241,15 +247,18 @@ enum SampledLoop {
     Drill,
     /// A canister depot at work.
     Winches,
+    /// A synthesizer making crystal.
+    Synthesis,
 }
 
 impl SampledLoop {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::TractorBeam,
         Self::MiningLaser,
         Self::SeekerWhine,
         Self::Drill,
         Self::Winches,
+        Self::Synthesis,
     ];
 
     /// The sample, mono.
@@ -260,6 +269,7 @@ impl SampledLoop {
             Self::SeekerWhine => synth::seeker_whine(rate),
             Self::Drill => synth::drill(rate),
             Self::Winches => synth::winches(rate),
+            Self::Synthesis => synth::synthesis(rate),
         }
     }
 }
@@ -315,10 +325,12 @@ enum SoundFile {
     DockingClamps,
     /// A compressing rig's jaws slamming shut on a unit of crystal.
     RigPress,
+    /// A synthesizer's core finishing a unit of crystal.
+    CrystalFused,
 }
 
 impl SoundFile {
-    const ALL: [Self; 27] = [
+    const ALL: [Self; 28] = [
         Self::Shot,
         Self::ChargedShot,
         Self::LauncherShot,
@@ -346,6 +358,7 @@ impl SoundFile {
         Self::DockingGas,
         Self::DockingClamps,
         Self::RigPress,
+        Self::CrystalFused,
     ];
 
     /// The files' path in `assets/sounds`, before the variation's number, and how many
@@ -381,6 +394,7 @@ impl SoundFile {
             Self::DockingArms => ("kyper/arms_move", 1),
             Self::DockingGas => ("kyper/gas_hiss", 1),
             Self::RigPress => ("kyper/press_slam", 1),
+            Self::CrystalFused => ("kyper/crystal_fused", 1),
         }
     }
 
@@ -494,6 +508,11 @@ impl SoundFile {
             Self::RigPress => Mix {
                 volume: 0.7,
                 hearing_range: NoiseKind::Drill.hearing_range(),
+            },
+            // Over the station's own hum.
+            Self::CrystalFused => Mix {
+                volume: 0.7,
+                hearing_range: NoiseKind::Synthesis.hearing_range(),
             },
             Self::DockingClamps => Mix {
                 volume: 0.9,
@@ -797,6 +816,7 @@ struct LoopSource {
     seeker: Option<&'static Seeker>,
     clamp: Option<&'static Clamp>,
     machine: Option<&'static Machine>,
+    synthesizer: Option<&'static Synthesizer>,
     inactive: Has<ShipInactive>,
 }
 
@@ -825,7 +845,7 @@ impl LoopSourceItem<'_, '_> {
                 (Some(clamp), _) => Some(drill_intensity(clamp.drill())),
                 (None, Some(machine)) => match machine.kind {
                     MachineKind::Rig(kind) => Some(rig_intensity(kind, &machine.state)),
-                    MachineKind::CanisterDepot => None,
+                    MachineKind::CanisterDepot | MachineKind::Synthesizer => None,
                 },
                 (None, None) => None,
             },
@@ -835,7 +855,18 @@ impl LoopSourceItem<'_, '_> {
                         level: if machine.is_working() { 1.0 } else { 0.0 },
                         speed: 1.0,
                     }),
-                    MachineKind::Rig(_) => None,
+                    MachineKind::Rig(_) | MachineKind::Synthesizer => None,
+                })
+            }
+            LoopSound::Sampled(SampledLoop::Synthesis) => {
+                let (machine, synthesizer) = self.machine.zip(self.synthesizer)?;
+                Some(Intensity {
+                    level: if makes_itself_known(machine, Some(synthesizer)) {
+                        1.0
+                    } else {
+                        0.0
+                    },
+                    speed: 1.0,
                 })
             }
         }?;
@@ -909,15 +940,17 @@ fn drill_intensity(drill: Drill) -> Intensity {
 /// one deeper still.
 fn rig_intensity(kind: RigKind, state: &MachineState) -> Intensity {
     match (kind, state) {
-        (RigKind::Mining, MachineState::Working { .. }) => Intensity {
+        (RigKind::Mining, MachineState::OnRock { .. }) => Intensity {
             level: 0.8,
             speed: 0.8,
         },
-        (RigKind::Compressing, MachineState::Working { .. }) => Intensity {
+        (RigKind::Compressing, MachineState::OnRock { .. }) => Intensity {
             level: 0.8,
             speed: 0.65,
         },
-        (RigKind::Mining | RigKind::Compressing, MachineState::Loose) => Intensity::SILENT,
+        (RigKind::Mining | RigKind::Compressing, MachineState::Floating | MachineState::Loose) => {
+            Intensity::SILENT
+        }
     }
 }
 
@@ -1244,6 +1277,7 @@ fn play_breakups(
             Breakable::Probe | Breakable::Decoy => (0.5, 1.2, Some(2.0)),
             Breakable::Rig(RigKind::Mining) | Breakable::CanisterDepot => (0.9, 0.65, Some(1.3)),
             Breakable::Rig(RigKind::Compressing) => (1.0, 0.55, Some(1.2)),
+            Breakable::Synthesizer => (1.0, 0.45, Some(1.0)),
             Breakable::Canister => (0.8, 0.7, None),
             Breakable::ShipPart => (1.0, 0.75, Some(1.1)),
             Breakable::Nest => (1.0, 0.5, None),
@@ -1270,6 +1304,13 @@ fn play_rig_presses(mut pressed: MessageReader<RigPressed>, mut sounds: OneShots
     for press in pressed.read() {
         let seed = press.rig.to_bits();
         sounds.play(SoundFile::RigPress, press.at, Playing::new(seed));
+    }
+}
+
+fn play_fused_crystals(mut fused: MessageReader<CrystalFused>, mut sounds: OneShots) {
+    for crystal in fused.read() {
+        let seed = crystal.synthesizer.to_bits();
+        sounds.play(SoundFile::CrystalFused, crystal.at, Playing::new(seed));
     }
 }
 

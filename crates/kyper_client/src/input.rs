@@ -38,7 +38,8 @@ use crate::button_labels::{
 use crate::camera::ViewArea;
 use crate::device_takeover::DeviceTakeover;
 use crate::inventory_overlay::{
-    Beamed, CursorOver, InventoryOverlay, Listing, OverlayCommand, OverlayControls, OverlayNodes,
+    Beamed, BeamedStores, CursorOver, InventoryOverlay, Listing, OverlayCommand, OverlayControls,
+    OverlayNodes,
 };
 use crate::item_menu::{ItemMenu, MenuControls, ReadyItem};
 use crate::prompt::PromptText;
@@ -1603,7 +1604,7 @@ pub struct InventoryWorld<'w, 's> {
         ),
     >,
     derelicts: Query<'w, 's, (&'static Derelict, &'static HatchContents)>,
-    canisters: Query<'w, 's, &'static Canister>,
+    stores: BeamedStores<'w, 's>,
     spatial: SpatialQuery<'w, 's>,
     sections: Query<'w, 's, (), With<CrossSection>>,
     rocks: Query<'w, 's, (), With<Asteroid>>,
@@ -1798,7 +1799,7 @@ impl InventoryWorld<'_, '_> {
                 Some((target, body, contents))
             }),
             salvage,
-            canister: target.and_then(|target| Some((target, self.canisters.get(target).ok()?))),
+            store: target.and_then(|target| self.stores.get(target)),
         };
         Listing::new(
             hold,
@@ -2069,6 +2070,7 @@ mod tests {
         .init_resource::<InventoryConfig>()
         .init_resource::<HoldConfig>()
         .init_resource::<CanisterConfig>()
+        .init_resource::<SynthesizerConfig>()
         .init_resource::<avian2d::collider_tree::ColliderTrees>();
         app
     }

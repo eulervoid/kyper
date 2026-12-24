@@ -23,7 +23,7 @@ use kyper_sim::prelude::*;
 
 use super::{
     DEPOT_LIGHT_COLOR, FLARE_LIGHT_COLOR, LightPool, RIG_LIGHT_COLOR, SEARCHLIGHT_COLOR,
-    SHIP_LIGHT_COLOR,
+    SHIP_LIGHT_COLOR, SYNTHESIZER_LIGHT_COLOR,
     slice_rows::{LampPlace, LampShows, PlaneLamp},
 };
 use crate::camera::FollowCamera;
@@ -148,6 +148,7 @@ fn shine_sim_lights(
             (false, true, _) => FLARE_LIGHT_COLOR,
             (false, false, Some(MachineKind::Rig(_))) => RIG_LIGHT_COLOR,
             (false, false, Some(MachineKind::CanisterDepot)) => DEPOT_LIGHT_COLOR,
+            (false, false, Some(MachineKind::Synthesizer)) => SYNTHESIZER_LIGHT_COLOR,
             (false, false, None) => SHIP_LIGHT_COLOR,
         });
         let to_local = owner_transform.rotation().inverse();

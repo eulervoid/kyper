@@ -808,7 +808,7 @@ pub(crate) fn fly_ships(
         };
         // Clamped on, the engines move the rock with the ship.
         let ship_alone = PushedBody::ship(mass.0, inertia);
-        let clamped_to = clamp.weld().and_then(|weld| rocks.get(weld.asteroid).ok());
+        let clamped_to = clamp.weld().and_then(|weld| rocks.get(weld.base).ok());
         let pushed = match &clamped_to {
             None => ship_alone,
             Some(rock) => {

@@ -1,6 +1,6 @@
 //! Canisters: their model (see `models`), whose window shows how full they are and whose
 //! signal lamps blink by their state, loose and on ships' mounts, and each view's prompt
-//! while its ship's beam holds one.
+//! while its ship's beam holds one, or a synthesizer that is filled and emptied like one.
 //!
 //! The lamps make a canister easy to spot once it is seen, but don't expose it: like
 //! everything else it is drawn only in the views whose player sees it (PLAN §7.3), so
@@ -16,6 +16,7 @@ use crate::button_labels::ButtonCaps;
 use crate::camera::{PlayerView, ViewUi};
 use crate::hud::HudPrompts;
 use crate::input::ControlledShip;
+use crate::inventory_overlay::{BeamedStoreKind, BeamedStores};
 use crate::lighting::SceneMaterial;
 use crate::models::{CanisterSignal, Model, ModelLamp, Models};
 use crate::prompt::{PromptText, prompt};
@@ -145,62 +146,54 @@ fn spawn_prompts(
 /// player's own), "filling" or "emptying" while crystals move, or what to do with it: reel
 /// it onto a free mount, or tow it to a transport.
 fn update_prompt(
-    config: Res<CanisterConfig>,
     hold_config: Res<HoldConfig>,
     caps: ButtonCaps,
     views: Query<&PlayerView>,
     controllers: Query<(&InputDevice, &ControlledShip)>,
     ships: Query<(Entity, &ShipInput, &TractorBeam, &Hold, &CanisterMounts), Without<ShipInactive>>,
-    canisters: Query<&Canister>,
+    stores: BeamedStores,
     mut prompts: Query<(&mut PromptText, &ViewUi), With<CanisterPrompt>>,
 ) {
+    let content = |ship: Entity| {
+        let (entity, input, beam, hold, mounts) = ships.get(ship).ok()?;
+        let store = stores.get(beam.target()?)?;
+        let (what, otherwise) = match store.kind {
+            BeamedStoreKind::Canister { capacity } => (
+                format!("CANISTER {:02}/{capacity:02}", store.crystals.units()),
+                if mounts.has_free_mount() {
+                    " / REEL IN TO MOUNT"
+                } else {
+                    " / TOW IT TO A TRANSPORT"
+                },
+            ),
+            BeamedStoreKind::Synthesizer { .. } => ("SYNTHESIZER".to_string(), ""),
+        };
+        let can_fill = store.takes_any_of(&hold.crystals());
+        let can_empty = !store.crystals.is_empty() && hold.room_for_crystals(&hold_config) > 0;
+        // Empty, the prompt to pack it up says all there is to do (`machine`).
+        if matches!(store.kind, BeamedStoreKind::Synthesizer { .. }) && !can_fill && !can_empty {
+            return None;
+        }
+        let device = controllers
+            .iter()
+            .find(|(_, controlled)| controlled.0 == entity)
+            .map_or(InputDevice::KeyboardMouse, |(device, _)| *device);
+        let inventory = caps.action(device, ShipAction::ToggleInventory);
+        let transfer = canister_action(input)
+            .filter(|(carried, ..)| *carried == CarriedCanister::Towed(store.entity))
+            .map(|(_, transfer, _)| transfer);
+        Some(match (transfer, can_fill, can_empty) {
+            (Some(CanisterTransfer::Fill), true, _) => prompt![what, " / FILLING"],
+            (Some(CanisterTransfer::Empty), _, true) => prompt![what, " / EMPTYING"],
+            (_, true, true) => prompt![what, " / ", inventory, " TO FILL OR EMPTY"],
+            (_, true, false) => prompt![what, " / ", inventory, " TO FILL"],
+            (_, false, true) => prompt![what, " / ", inventory, " TO EMPTY", otherwise],
+            (_, false, false) => prompt![what, otherwise],
+        })
+    };
     for (mut text, camera) in &mut prompts {
         let view = views.get(camera.0).ok();
-        let ship = view.and_then(|view| ships.get(view.ship).ok());
-        let content =
-            match ship.and_then(|ship| Some((ship, canisters.get(ship.2.target()?).ok()?))) {
-                None => PromptText::default(),
-                Some(((entity, input, beam, hold, mounts), canister)) => {
-                    let level = format!(
-                        "CANISTER {:02}/{:02}",
-                        canister.crystals.units(),
-                        config.capacity
-                    );
-                    let can_fill = !hold.crystals().is_empty() && canister.has_room(&config);
-                    let can_empty =
-                        !canister.crystals.is_empty() && hold.room_for_crystals(&hold_config) > 0;
-                    let device = controllers
-                        .iter()
-                        .find(|(_, controlled)| controlled.0 == entity)
-                        .map_or(InputDevice::KeyboardMouse, |(device, _)| *device);
-                    let inventory = caps.action(device, ShipAction::ToggleInventory);
-                    let carry = if mounts.has_free_mount() {
-                        "REEL IN TO MOUNT"
-                    } else {
-                        "TOW IT TO A TRANSPORT"
-                    };
-                    match (
-                        canister_action(input)
-                            .filter(|(carried, ..)| {
-                                Some(*carried) == beam.target().map(CarriedCanister::Towed)
-                            })
-                            .map(|(_, transfer, _)| transfer),
-                        can_fill,
-                        can_empty,
-                    ) {
-                        (Some(CanisterTransfer::Fill), true, _) => prompt![level, " / FILLING"],
-                        (Some(CanisterTransfer::Empty), _, true) => prompt![level, " / EMPTYING"],
-                        (_, true, true) => {
-                            prompt![level, " / ", inventory, " TO FILL OR EMPTY"]
-                        }
-                        (_, true, false) => prompt![level, " / ", inventory, " TO FILL"],
-                        (_, false, true) => {
-                            prompt![level, " / ", inventory, " TO EMPTY / ", carry]
-                        }
-                        (_, false, false) => prompt![level, " / ", carry],
-                    }
-                }
-            };
+        let content = view.and_then(|view| content(view.ship)).unwrap_or_default();
         text.set_if_neq(content);
     }
 }

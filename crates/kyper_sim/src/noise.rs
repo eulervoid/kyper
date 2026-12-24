@@ -1,7 +1,7 @@
 //! Noise (PLAN §7.5): loud actions leave a short-lived [`Noise`] where they happen, which
 //! AI ships and hunting hazards hear and investigate. Shots, thrust above the exposure
 //! threshold, working tractor beams and mining lasers, drills and mining rigs biting into
-//! rock, canister depots, warp beacons, explosions and breaking shields make noise, as far as players hear the same
+//! rock, canister depots, synthesizers, warp beacons, explosions and breaking shields make noise, as far as players hear the same
 //! sounds ([`NoiseKind::hearing_range`]).
 //!
 //! Hearing ignores rocks, like the players' ears, but a listener only reacts to a noise
@@ -20,10 +20,11 @@ use crate::health::ShieldBroken;
 use crate::input::ShipInput;
 use crate::item::ItemUse;
 use crate::light::{LightConfig, Sight};
-use crate::machine::Machine;
+use crate::machine::{Machine, makes_itself_known};
 use crate::match_loop::MatchState;
 use crate::ship::{Propulsion, Ship, ShipInactive};
 use crate::ship_end::ShipEnd;
+use crate::synthesizer::Synthesizer;
 use crate::weapon::{Projectile, Weapons};
 use crate::{SimRole, SimSet, SimTick, TICK_HZ, is_authoritative};
 
@@ -42,6 +43,8 @@ pub enum NoiseKind {
     Drill,
     /// A canister depot at work.
     Winches,
+    /// A synthesizer making crystal: the loudest machine there is.
+    Synthesis,
     Shot,
     ShieldBreak,
     Explosion,
@@ -62,6 +65,7 @@ impl NoiseKind {
             NoiseKind::MiningLaser => 35.0,
             NoiseKind::Drill => 55.0,
             NoiseKind::Winches => 40.0,
+            NoiseKind::Synthesis => 80.0,
             NoiseKind::Shot => 60.0,
             NoiseKind::ShieldBreak => 50.0,
             NoiseKind::Explosion => 120.0,
@@ -188,7 +192,7 @@ pub(crate) fn make_noises(
         ),
         (With<Ship>, Without<ShipInactive>),
     >,
-    machines: Query<(Entity, &Position, &Machine)>,
+    machines: Query<(Entity, &Position, &Machine, Option<&Synthesizer>)>,
     beams: Query<(Entity, &Position, &TractorBeam), Without<ShipInactive>>,
     positions: Query<&Position>,
 ) {
@@ -207,8 +211,8 @@ pub(crate) fn make_noises(
             noises.make(NoiseKind::GatheringSpace, ship, position.0, *tick);
         }
     }
-    for (entity, position, machine) in &machines {
-        if machine.is_working() {
+    for (entity, position, machine, synthesizer) in &machines {
+        if makes_itself_known(machine, synthesizer) {
             noises.make(machine.kind.noise(), entity, position.0, *tick);
         }
     }

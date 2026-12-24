@@ -14,8 +14,9 @@
 //! one standing where it was last sent, and roll the client back on every update. So the
 //! client fills in where the body drifted to ([`carry_drift_forward`]).
 //!
-//! A canister moored at a depot goes where its rock does. It is sent as rarely as one that
-//! drifts, whatever pushes the rock, and the client fills in where the rock has taken it
+//! A moored canister goes where what carries it does: the rock its machine stands on, or the
+//! machine itself if that floats. It is sent as rarely as one that drifts, whatever pushes
+//! what carries it, and the client fills in where that has taken it
 //! ([`carry_moored_forward`]).
 
 use avian2d::prelude::*;
@@ -241,19 +242,19 @@ fn carry_drift_forward(
     }
 }
 
-/// Client: writes where its rock has taken every moored canister into its confirmed history,
-/// as the server has it: the weld holds it there. The rock's own is up to date by now.
+/// Client: writes where the rock or machine that carries it has taken every moored canister into
+/// its confirmed history, as the server has it. The carrier's own is up to date by now.
 fn carry_moored_forward(
     checkpoints: Res<ReplicationCheckpointMap>,
     mut carried_to: Local<Option<Tick>>,
-    rocks: Query<
+    carriers: Query<
         (
             &ConfirmedHistory<Position>,
             &ConfirmedHistory<Rotation>,
             &ConfirmedHistory<LinearVelocity>,
             &ConfirmedHistory<AngularVelocity>,
         ),
-        (With<Asteroid>, Without<Canister>),
+        (Or<(With<Asteroid>, With<Machine>)>, Without<Canister>),
     >,
     mut canisters: Query<
         (
@@ -263,7 +264,7 @@ fn carry_moored_forward(
             &mut ConfirmedHistory<LinearVelocity>,
             &mut ConfirmedHistory<AngularVelocity>,
         ),
-        Without<Asteroid>,
+        (Without<Asteroid>, Without<Machine>),
     >,
 ) {
     let confirmed = checkpoints.last_confirmed_tick();
@@ -283,21 +284,21 @@ fn carry_moored_forward(
         let Some(weld) = moored_to else {
             continue;
         };
-        let Ok((rock_positions, rock_rotations, rock_velocities, rock_spins)) =
-            rocks.get(weld.asteroid)
+        let Ok((carrier_positions, carrier_rotations, carrier_velocities, carrier_spins)) =
+            carriers.get(weld.base)
         else {
             continue;
         };
         let (
-            Some((at, rock_position)),
-            Some((_, rock_rotation)),
+            Some((at, carrier_position)),
+            Some((_, carrier_rotation)),
             Some((_, velocity)),
             Some((_, spin)),
         ) = (
-            rock_positions.newest_present(),
-            rock_rotations.newest_present(),
-            rock_velocities.newest_present(),
-            rock_spins.newest_present(),
+            carrier_positions.newest_present(),
+            carrier_rotations.newest_present(),
+            carrier_velocities.newest_present(),
+            carrier_spins.newest_present(),
         )
         else {
             continue;
@@ -306,9 +307,9 @@ fn carry_moored_forward(
         if at != confirmed {
             continue;
         }
-        let rock = Isometry2d::new(rock_position.0, Rot2::from(*rock_rotation));
-        let pose = weld.pose_on(rock);
-        let offset = pose.translation - rock.translation;
+        let carrier_pose = Isometry2d::new(carrier_position.0, Rot2::from(*carrier_rotation));
+        let pose = weld.pose_on(carrier_pose);
+        let offset = pose.translation - carrier_pose.translation;
         positions.insert_present(confirmed, Position(pose.translation));
         rotations.insert_present(confirmed, Rotation::from(pose.rotation));
         linear_velocities.insert_present(

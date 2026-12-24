@@ -67,6 +67,7 @@ mod ship_model;
 mod shot;
 mod smoke;
 mod starfield;
+mod synthesizer;
 mod thruster;
 mod tracking;
 mod ui;
@@ -186,7 +187,7 @@ fn main() -> AppExit {
             (
                 canister::plugin,
                 machine::plugin,
-                (mining::plugin, depot::plugin),
+                (mining::plugin, depot::plugin, synthesizer::plugin),
                 docking::plugin,
             ),
             (shot::plugin, megastructure::plugin),

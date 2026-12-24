@@ -72,6 +72,7 @@ SIGNAL = Material("lamp.signal", Color("#ffb13b"), LAMP)  # a canister's lamps, 
 BEACON = Material("lamp.beacon", Color("#ff9a1f"), LAMP)  # a mining rig's turning beacon
 HOPPER = Material("lamp.hopper", Color("#5cf0c8"), LAMP)  # a mining rig's hopper rim, lit in its vein's colour
 PRESS = Material("lamp.press", Color("#ffb84d"), LAMP)  # the bed of a compressing rig's press, glowing in condensed crystal's colour
+CORE = Material("lamp.core", Color("#b47cff"), LAMP)  # the glass of a synthesizer's core, glowing in fused crystal's colour while it works
 SCORCH = Material("scorch", Color("#1f1b19"), BURNT)  # burn marks on derelicts
 FOIL = Material("foil", Color("#86692f"), FOIL_FINISH)  # gold insulation foil on satellites
 TEAM = Material("team", Color("#36a6d9"), LIVERY)  # team paint: the client repaints it in the player's colour
@@ -91,10 +92,11 @@ BLEACHED = [BLEACHED_HULL, BLEACHED_PLATE, BLEACHED_PANEL, BLEACHED_PAINT, BLEAC
 
 # A mining rig's running lamps, lit in turn in this order; one per lamp along each row.
 CHASE = [Material(f"lamp.chase.{n}", Color(f"#ffd27{n}"), LAMP) for n in range(6)]
-# The crystal glow in a cargo pod's or container's window, one per pod.
+# The crystal glow in a cargo pod's or container's window, one per pod; in a synthesizer's tanks,
+# which the client draws in the colour of what they hold.
 CARGO = [Material(f"cargo.{n}", Color(f"#66ffc{n}"), LAMP) for n in range(6)]
 # The torn-open roof of a transport's cargo container, one per container (numbered like
 # `CARGO`), hidden until the container is shot open.
 BREACH = [Material(f"breach.{n}", Color(f"#2b201{n}"), BURNT) for n in range(6)]
 
-ALL = [HULL, PLATE, PANEL, DARK, TEAL, PEACH, COPPER, HAZARD, MARK, CLAMP, ALERT, OBSIDIAN, GLASS, SOLAR_CELL, GLOW, LENS, NAV_RED, NAV_GREEN, WINDOW, SIGNAL, BEACON, HOPPER, PRESS, SCORCH, FOIL, TEAM, *BLEACHED, *CHASE, *CARGO, *BREACH]
+ALL = [HULL, PLATE, PANEL, DARK, TEAL, PEACH, COPPER, HAZARD, MARK, CLAMP, ALERT, OBSIDIAN, GLASS, SOLAR_CELL, GLOW, LENS, NAV_RED, NAV_GREEN, WINDOW, SIGNAL, BEACON, HOPPER, PRESS, CORE, SCORCH, FOIL, TEAM, *BLEACHED, *CHASE, *CARGO, *BREACH]

@@ -55,7 +55,7 @@ pub enum CrystalKind {
     Exotic,
     /// Pressed out of commons by a compressing rig ([`crate::rig`]).
     Condensed,
-    /// Made of common and rare ones by a synthesizer. None is made yet.
+    /// Made of common and rare ones by a synthesizer ([`crate::synthesizer`]).
     Fused,
 }
 

@@ -92,7 +92,6 @@ pub fn server_app(app: &mut App, transport: ServerTransport) {
     .add_observer(log_explosion)
     .add_observer(log_server_shot)
     .add_observer(log_server_shot_end)
-    .add_observer(log_respawn)
     .add_systems(Update, log_hitch::<true>)
     .add_observer(print_invite);
     if iroh {
@@ -520,13 +519,6 @@ fn log_hitch<const SERVER: bool>(
     }
 }
 
-/// `Y <tick> <player>`: the server respawned a ship, at a spot clients can't predict.
-fn log_respawn(trigger: On<Remove<ShipInactive>>, tick: Res<SimTick>, ships: Query<&PlayerId>) {
-    if let Ok(player) = ships.get(trigger.entity) {
-        println!("Y {} {}", tick.0, player.0.to_bits());
-    }
-}
-
 /// Bytes the server has handed to each client's link, after netcode's encryption but
 /// before the transport (UDP or iroh) adds its own headers. By peer, since links go away
 /// when their clients disconnect.
@@ -675,9 +667,9 @@ const SHOOT_TICKS: u64 = 640;
 /// How many ticks rock shapes may reach a client late. At +60 ms latency they arrive up to
 /// about 32 ticks late (two dozen report runs); this leaves room for more latency.
 const MAX_SHAPE_LAG: u64 = 64;
-/// How many ticks after a death or respawn the report skips that ship's samples: both are the
-/// server's call, so a client flies the ship on, or shows it at its old place, until the news
-/// reaches it (one-way latency plus how far its timeline runs ahead).
+/// How many ticks after a death the report skips that ship's samples: it is the
+/// server's call, so a client flies the ship on until the news reaches it (one-way latency
+/// plus how far its timeline runs ahead).
 const DEATH_SKIP: u64 = 32;
 /// Every how many ticks server and clients log where the ships are.
 const SAMPLE_TICKS: u64 = 8;
@@ -877,7 +869,6 @@ fn log_state<const SERVER: bool>(
                 TransportState::Waiting { .. } => "waiting",
                 TransportState::Docking { .. } => "docking",
                 TransportState::Berthing { .. } => "berthing",
-                TransportState::Loading { .. } => "loading",
                 TransportState::Departing { .. } => "departing",
                 TransportState::Hauling { .. } => "hauling",
                 TransportState::LeavingEmpty { .. } => "leaving-empty",
@@ -1046,8 +1037,6 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
     let mut rollbacks: HashMap<String, (u64, u64)> = HashMap::new();
     let mut deaths: Vec<(u64, u64)> = Vec::new();
     let mut explosions: Vec<(u64, Vec2, f32)> = Vec::new();
-    // (tick, player) of each respawn on the server.
-    let mut respawns: Vec<(u64, u64)> = Vec::new();
     // Player -> per server tick, how far ahead of it the newest input from its client was.
     let mut input_margins: HashMap<u64, Vec<(u64, i32)>> = HashMap::new();
     // Process tag ("S", "C1") -> frames that took longer than `HITCH_MS`, in ms.
@@ -1200,13 +1189,6 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
             if let Some(ms) = num(2) {
                 hitches.entry(f[0][1..].to_string()).or_default().push(ms);
             }
-            continue;
-        }
-        if f.first() == Some(&"Y") && f.len() == 3 {
-            let (Ok(tick), Ok(player)) = (f[1].parse(), f[2].parse()) else {
-                continue;
-            };
-            respawns.push((tick, player));
             continue;
         }
         if f.first() == Some(&"Q") && f.len() == 3 {
@@ -1376,11 +1358,9 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
         list.join(", ")
     };
     println!("ship deaths (server): {}", player_ticks(&deaths));
-    println!("respawns (server): {}", player_ticks(&respawns));
-    let just_died_or_respawned = |tick: u64, player: u64| {
+    let just_died = |tick: u64, player: u64| {
         deaths
             .iter()
-            .chain(&respawns)
             .any(|&(event, of)| of == player && (event..event + DEATH_SKIP).contains(&tick))
     };
     let transport_line = |world: &str| {
@@ -1412,7 +1392,7 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
             let Some((spos, srock)) = server_state.get(&(*tick, *player)) else {
                 continue;
             };
-            if just_died_or_respawned(*tick, *player) {
+            if just_died(*tick, *player) {
                 skipped_deaths += 1;
                 continue;
             }
@@ -1437,7 +1417,7 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
             }
         }
         println!(
-            "\n{name} ({} samples matched by tick; skipped {skipped_deaths} after deaths and respawns, {skipped_sightings} first sightings):",
+            "\n{name} ({} samples matched by tick; skipped {skipped_deaths} after deaths, {skipped_sightings} first sightings):",
             samples.len()
         );
         // The server runs on after the clients quit; only count ticks the client played.

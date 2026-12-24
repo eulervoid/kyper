@@ -19,7 +19,6 @@ use crate::extraction_zone::clear_of_zones;
 use crate::hold::{Hold, Thing};
 use crate::light::Sight;
 use crate::machine::{Machine, MachineKind, MachineSpot};
-use crate::match_loop::DeathRule;
 use crate::rig::RigKind;
 use crate::survey::Survey;
 use crate::tug::TugKind;
@@ -513,19 +512,14 @@ fn is_on_way_out(situation: &Situation) -> bool {
 
 /// Before the pilot leaves, loaded or with its time nearly up, back to its machines to pack them
 /// up, one after the other, if there is time and they are worth more than what it has to throw
-/// out for them and the risk of going there. Not once it is on its way out, nor if it stays in
-/// the arena.
+/// out for them and the risk of going there. Not once it is on its way out.
 pub(super) fn pack_before_leaving(
     situation: &Situation,
     world: &GoalWorld,
     spare_secs: f32,
 ) -> Option<AiGoal> {
     let config = &world.config;
-    let stays = match world.settings.death_rule {
-        DeathRule::Permadeath => false,
-        DeathRule::Respawn => true,
-    };
-    if is_on_way_out(situation) || stays {
+    if is_on_way_out(situation) {
         return None;
     }
     let pack_secs = secs(world.machine_config.pack_ticks as u64);

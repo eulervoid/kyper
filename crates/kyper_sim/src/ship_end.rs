@@ -32,7 +32,7 @@ use crate::rng::SimRng;
 use crate::salvage::{
     Derelict, DerelictKind, HatchContents, SalvageConfig, ShipLeftAdrift, spawn_derelict_ship,
 };
-use crate::ship::{NextRuns, Ship, ShipInactive};
+use crate::ship::{Ship, ShipInactive};
 use crate::ship_stats::ModuleConfig;
 use crate::weapon::Weapons;
 use crate::{SimSet, SimTick, is_authoritative};
@@ -154,10 +154,10 @@ pub(crate) fn plugin(app: &mut App) {
                     .after(crate::transport::shoot_down_transports)
                     // Its own modules are lost while the loadout still lists them.
                     .before(crate::loadout::lose_loadouts_of_destroyed_ships)
-                    .before(crate::ship::respawn_ships),
+                    .before(crate::ai::start_next_runs),
                 break_up_empty_derelicts
                     .in_set(SimSet::Destruction)
-                    .after(crate::ship::respawn_ships),
+                    .after(crate::ai::start_next_runs),
             )
                 // Death is the server's call. A predicted death can't be rolled back: the
                 // server never had that `ShipInactive`, so there is no confirmed state to
@@ -177,7 +177,6 @@ pub(crate) fn destroy_ships(
     mut rng: ResMut<SimRng>,
     tick: Res<SimTick>,
     config: Res<ShipEndConfig>,
-    next_runs: NextRuns,
     pickup_config: Res<PickupConfig>,
     canister_config: Res<CanisterConfig>,
     salvage_config: Res<SalvageConfig>,
@@ -256,7 +255,6 @@ pub(crate) fn destroy_ships(
             .insert(ShipInactive::Destroyed {
                 at: position.0,
                 end,
-                respawn_tick: next_runs.respawn_tick(event.entity),
             });
     }
 }

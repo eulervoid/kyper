@@ -401,7 +401,7 @@ pub struct AsteroidFieldConfig {
     /// Keep this area around the origin free for spawning.
     pub spawn_clearance: f32,
     /// How far (m) what hurts ships (mines, seekers, grapplers) keeps from where ships
-    /// spawn: the origin, the AI ships' spawns and a respawning ship's spot. Beyond a
+    /// spawn: the origin, the AI ships' spawns and where their next runs start. Beyond a
     /// seeker's and a grappler's acquire range, so nothing goes for a ship that just
     /// spawned.
     pub hazard_clearance: f32,

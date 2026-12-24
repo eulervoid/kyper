@@ -10,7 +10,7 @@ use bevy::{
     prelude::*,
     state::app::StatesPlugin,
 };
-use clap::{Parser, ValueEnum};
+use clap::Parser;
 use kyper_net::ServerTransport;
 use kyper_net::iroh::{Invite, IrohNetwork, IrohTransportPlugin};
 use kyper_server::ServerPlugin;
@@ -38,29 +38,9 @@ struct Args {
     /// Match length in seconds.
     #[arg(long, default_value_t = MatchSettings::default().duration.as_secs())]
     secs: u64,
-    /// What happens to a destroyed or extracted ship.
-    #[arg(long, value_enum, default_value_t = Death::Permadeath)]
-    death: Death,
     /// World seed. A new random one for every match without it.
     #[arg(long)]
     seed: Option<u64>,
-}
-
-#[derive(ValueEnum, Clone, Copy, Debug)]
-enum Death {
-    /// Back into the arena after a while.
-    Respawn,
-    /// Out until the next match.
-    Permadeath,
-}
-
-impl From<Death> for DeathRule {
-    fn from(death: Death) -> Self {
-        match death {
-            Death::Respawn => DeathRule::Respawn,
-            Death::Permadeath => DeathRule::Permadeath,
-        }
-    }
 }
 
 fn main() {
@@ -87,7 +67,6 @@ fn main() {
     let ships = usize::from(args.ships);
     let settings = MatchSettings {
         duration: Duration::from_secs(args.secs),
-        death_rule: args.death.into(),
         seed: args.seed,
         ..default()
     };

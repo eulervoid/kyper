@@ -47,7 +47,7 @@ pub struct CanisterConfig {
     pub loose_per_ship: usize,
     pub capacity: u32,
     /// One unit moves between a ship's hold and the canister on its beam every this many
-    /// ticks, as fast as over a transport's tether.
+    /// ticks.
     pub fill_ticks: u32,
     pub half_size: Vec2,
     pub density: f32,

@@ -14,12 +14,11 @@ use crate::arena::ArenaPart;
 use crate::guards::{GuardAlert, GuardSchedule};
 use crate::input::CarriedCanister;
 use crate::item::ItemKind;
-use crate::match_loop::DeathRule;
 
 /// How a pilot gets out from here.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum WayOut {
-    /// Our transport is coming, or still takes cargo as it leaves.
+    /// Our transport is coming.
     Coming { transport: Entity },
     /// Call one in `zone`; it is out of the arena in about `secs` from now.
     Call { zone: Entity, secs: f32 },
@@ -41,15 +40,10 @@ impl WayOut {
 pub(super) fn way_out(situation: &Situation, world: &GoalWorld) -> WayOut {
     let tick = *world.tick;
     let ours = world.transports.iter().find(|(_, transport, ..)| {
-        transport.caller == situation.ship
-            && (transport.holds_off_caller(tick) || transport.state.takes_cargo(tick.0))
+        transport.caller == situation.ship && transport.holds_off_caller(tick)
     });
     match ours {
-        Some((transport, ours, ..))
-            if ours.is_coming_for_caller() || ours.state.takes_cargo(tick.0) =>
-        {
-            WayOut::Coming { transport }
-        }
+        Some((transport, ours, ..)) if ours.is_coming_for_caller() => WayOut::Coming { transport },
         Some(_) => WayOut::None,
         None => best_zone(situation, world),
     }
@@ -170,33 +164,21 @@ pub(super) fn leave(
     way_out: WayOut,
     spare_secs: f32,
 ) -> Option<AiGoal> {
-    let leaves = has_something_to_save(situation, world)
-        && match way_out {
-            WayOut::Coming { .. } => true,
-            WayOut::Call { .. } => {
-                let hatch_open =
-                    matches!(situation.goal, AiGoal::Salvage { .. }) && work_begun(situation);
-                matches!(situation.goal, AiGoal::CallTransport { .. })
+    let leaves = match way_out {
+        WayOut::Coming { .. } => true,
+        WayOut::Call { .. } => {
+            let hatch_open =
+                matches!(situation.goal, AiGoal::Salvage { .. }) && work_begun(situation);
+            matches!(situation.goal, AiGoal::CallTransport { .. })
                     || spare_secs <= 0.0
                     || (is_crippled(situation, world) && !hatch_open)
                     // Its machines are packed up.
                     || matches!(situation.goal, AiGoal::PackMachine { .. })
                     || (is_loaded(situation) && !hatch_open)
-            }
-            WayOut::None => false,
-        };
-    way_out.goal().filter(|_| leaves)
-}
-
-/// A ship that leaves by permadeath rules saves itself and its gear; one that stays behind
-/// only banks its crystals and valuables.
-fn has_something_to_save(situation: &Situation, world: &GoalWorld) -> bool {
-    match world.settings.death_rule {
-        DeathRule::Permadeath => true,
-        DeathRule::Respawn => {
-            !situation.hold.crystals().is_empty() || !situation.hold.valuables().is_empty()
         }
-    }
+        WayOut::None => false,
+    };
+    way_out.goal().filter(|_| leaves)
 }
 
 /// With nothing left worth the risk or the way, bank cargo that is worth it rather than
@@ -206,10 +188,9 @@ pub(super) fn leave_with_precious_cargo(
     world: &GoalWorld,
     way_out: WayOut,
 ) -> Option<AiGoal> {
-    way_out.goal().filter(|_| {
-        situation.cargo_credits >= world.config.precious_cargo
-            && has_something_to_save(situation, world)
-    })
+    way_out
+        .goal()
+        .filter(|_| situation.cargo_credits >= world.config.precious_cargo)
 }
 
 /// No transport to be had: put the hold somewhere safer than the ship, a canister on a mount

@@ -1305,7 +1305,7 @@ fn update_hud(
         Option<&ShipInactive>,
     )>,
     observers: Query<&Sight, Without<ShipInactive>>,
-    transports: Query<(Entity, &Transport, Option<&Shield>)>,
+    transports: Query<&Transport>,
     inventory: InventoryWorld,
     zones: Query<&ExtractionZone>,
     mut fields: Query<(&HudField, &mut Text, &mut TextColor, &ViewUi)>,
@@ -1329,9 +1329,9 @@ fn update_hud(
         let (position, hold, clamp, haul, charge, beam, inactive) = ships.get(local).ok()?;
         // Ours, unless it is leaving empty or its cooldown is over: then we can call another
         // one. One that is coming for us goes before one hauling our last load away.
-        let (own_transport_entity, own_transport, own_transport_shield) = transports
+        let own_transport = transports
             .iter()
-            .filter(|(_, transport, _)| {
+            .filter(|transport| {
                 transport.caller == local
                     && match transport.state {
                         TransportState::Aborted { .. } => transport.holds_off_caller(*tick),
@@ -1339,52 +1339,26 @@ fn update_hud(
                         | TransportState::Waiting { .. }
                         | TransportState::Docking { .. }
                         | TransportState::Berthing { .. }
-                        | TransportState::Loading { .. }
                         | TransportState::Departing { .. }
                         | TransportState::Hauling { .. } => true,
                         TransportState::LeavingEmpty { .. } => false,
                     }
             })
-            .min_by_key(|(_, transport, _)| !transport.is_coming_for_caller())
-            .map_or((None, None, None), |(entity, transport, shield)| {
-                (Some(entity), Some(transport), shield)
-            });
-        let tethered = matches!(*beam, TractorBeam::Attached { target, .. } if Some(target) == own_transport_entity);
+            .min_by_key(|transport| !transport.is_coming_for_caller());
         let enemy_transports = transports
             .iter()
-            .filter(|(_, transport, _)| transport.caller != local)
+            .filter(|transport| transport.caller != local)
             .count();
 
         let ship_state = match inactive {
-            Some(ShipInactive::Destroyed {
-                respawn_tick: Some(respawn_tick),
-                ..
-            }) => Some((
-                format!("DESTROYED T-{:.1}S", secs(*respawn_tick)),
-                colors::LOSS,
-            )),
-            Some(ShipInactive::Destroyed {
-                respawn_tick: None, ..
-            }) => Some(("DESTROYED / OUT".to_string(), colors::LOSS)),
+            Some(ShipInactive::Destroyed { .. }) => {
+                Some(("DESTROYED / OUT".to_string(), colors::LOSS))
+            }
             Some(ShipInactive::Aboard) => {
                 let load = own_transport.map_or(0, |transport| transport.load().units());
                 Some((format!("ABOARD / {load:03}"), colors::HUD_HIGHLIGHT))
             }
-            Some(ShipInactive::Extracted {
-                banked,
-                respawn_tick: Some(respawn_tick),
-            }) => Some((
-                format!(
-                    "EXTRACTED / WORTH {} CR T-{:.1}S",
-                    banked.credits(),
-                    secs(*respawn_tick)
-                ),
-                colors::SUCCESS,
-            )),
-            Some(ShipInactive::Extracted {
-                banked,
-                respawn_tick: None,
-            }) => Some((
+            Some(ShipInactive::Extracted { banked }) => Some((
                 format!("EXTRACTED / WORTH {} CR / OUT", banked.credits()),
                 colors::SUCCESS,
             )),
@@ -1449,18 +1423,6 @@ fn update_hud(
                     TransportState::Docking { .. } | TransportState::Berthing { .. } => {
                         (EvacIcon::ring(1.0), "DOCKING".to_string())
                     }
-                    TransportState::Loading { departs_tick } => (
-                        EvacIcon::ring(load as f32 / capacity.max(1) as f32),
-                        format!(
-                            "{} {load:03}/{capacity:03} {}",
-                            if tethered { "LOADING" } else { "TETHER" },
-                            // Under fire, how much shield it has left: it flees at half.
-                            match own_transport_shield.filter(|shield| shield.charge < shield.max) {
-                                Some(shield) => format!("SHIELD {:.0}%", shield.fraction() * 100.0),
-                                None => format!("T-{:.0}S", secs(departs_tick)),
-                            }
-                        ),
-                    ),
                     TransportState::Departing {
                         course: Course::Heading(_),
                         ..
@@ -1469,17 +1431,6 @@ fn update_hud(
                         course: Course::Holding,
                         ..
                     } => (EvacIcon::ring(1.0), "HOLDING FOR A GAP".to_string()),
-                    // Still taking crystals as it leaves.
-                    TransportState::Hauling {
-                        loads_until_tick, ..
-                    } if tick.0 < loads_until_tick => (
-                        EvacIcon::ring(load as f32 / capacity.max(1) as f32),
-                        format!(
-                            "{} {load:03}/{capacity:03} T-{:.0}S",
-                            if tethered { "LOADING" } else { "TETHER" },
-                            secs(loads_until_tick)
-                        ),
-                    ),
                     TransportState::Hauling {
                         course: Course::Heading(_),
                         ..

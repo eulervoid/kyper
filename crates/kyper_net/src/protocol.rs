@@ -219,13 +219,9 @@ fn transport_should_rollback(confirmed: &Transport, predicted: &Transport) -> bo
             },
             Some(course),
         ),
-        TransportState::Hauling {
-            course,
-            loads_until_tick,
-        } => (
+        TransportState::Hauling { course } => (
             TransportState::Hauling {
                 course: Course::Holding,
-                loads_until_tick,
             },
             Some(course),
         ),
@@ -234,8 +230,7 @@ fn transport_should_rollback(confirmed: &Transport, predicted: &Transport) -> bo
         | TransportState::Aborted { .. }
         | TransportState::Waiting { .. }
         | TransportState::Docking { .. }
-        | TransportState::Berthing { .. }
-        | TransportState::Loading { .. }) => (state, None),
+        | TransportState::Berthing { .. }) => (state, None),
     };
     let ((confirmed_state, confirmed_course), (predicted_state, predicted_course)) =
         (split(confirmed), split(predicted));

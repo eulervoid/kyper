@@ -370,7 +370,6 @@ impl Carrier<'_> {
             | AiGoal::StealMachine { .. }
             | AiGoal::TakeCanister { .. }
             | AiGoal::Guard { .. }
-            | AiGoal::Bank { .. }
             | AiGoal::Collect { .. }
             | AiGoal::Salvage { .. } => None,
         }

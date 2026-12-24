@@ -268,7 +268,7 @@ impl DataCoreOdds {
     }
 }
 
-/// A ship of the Guards. Never on the roster or in the results, never respawns.
+/// A ship of the Guards. Never on the roster or in the results, never flies a second run.
 #[derive(Component, Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 #[require(Ship)]

@@ -182,7 +182,7 @@ pub(crate) fn plugin(app: &mut App) {
                     .after(crate::grappler::steer_grapplers),
                 destroy_tugs
                     .in_set(SimSet::Destruction)
-                    .after(crate::ship::respawn_ships)
+                    .after(crate::ai::start_next_runs)
                     .run_if(is_authoritative),
             ),
         );
@@ -260,7 +260,6 @@ fn choose_loot(
         nearest_collecting_transport(
             transports.iter(),
             &transport_config,
-            tick.0,
             position,
             transport_config.canister_pull_range,
         )

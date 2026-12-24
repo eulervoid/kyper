@@ -94,23 +94,16 @@ pub(super) fn ship_count(
 pub(super) enum MatchRule {
     Ships,
     Duration,
-    DeathRule,
     Seed,
 }
 
 impl MatchRule {
-    const ALL: [MatchRule; 4] = [
-        MatchRule::Ships,
-        MatchRule::Duration,
-        MatchRule::DeathRule,
-        MatchRule::Seed,
-    ];
+    const ALL: [MatchRule; 3] = [MatchRule::Ships, MatchRule::Duration, MatchRule::Seed];
 
     fn caption(self) -> &'static str {
         match self {
             MatchRule::Ships => "SHIPS",
             MatchRule::Duration => "TIME",
-            MatchRule::DeathRule => "DEATH",
             MatchRule::Seed => "SEED",
         }
     }
@@ -120,9 +113,6 @@ impl MatchRule {
             MatchRule::Ships => "HOW MANY SHIPS FLY IN. THE AI FLIES THOSE WITHOUT A PLAYER.",
             MatchRule::Duration => {
                 "HOW LONG THE MATCH LASTS. THE LONGER IT RUNS, THE HARDER THE GUARDS LOOK FOR YOU."
-            }
-            MatchRule::DeathRule => {
-                "WHETHER A DESTROYED SHIP COMES BACK. WHAT IT CARRIED IS LOST EITHER WAY."
             }
             MatchRule::Seed => {
                 "THE SAME SEED GIVES THE SAME ARENA. RANDOM GIVES A NEW ONE EACH TIME."
@@ -134,10 +124,6 @@ impl MatchRule {
         match self {
             MatchRule::Ships => ship_count.to_string(),
             MatchRule::Duration => ui::clock(settings.duration.as_secs_f64()),
-            MatchRule::DeathRule => match settings.death_rule {
-                DeathRule::Respawn => "RESPAWN".into(),
-                DeathRule::Permadeath => "PERMADEATH".into(),
-            },
             MatchRule::Seed => match settings.seed {
                 None => "RANDOM".into(),
                 Some(seed) => seed.to_string(),
@@ -154,12 +140,6 @@ impl MatchRule {
                 let minutes = (settings.duration.as_secs() / 60).saturating_add_signed(by as i64);
                 settings.duration =
                     Duration::from_secs(minutes.clamp(1, MAX_DURATION_MINUTES) * 60);
-            }
-            MatchRule::DeathRule => {
-                settings.death_rule = match settings.death_rule {
-                    DeathRule::Respawn => DeathRule::Permadeath,
-                    DeathRule::Permadeath => DeathRule::Respawn,
-                }
             }
             // RANDOM, 1, 2, 3, ...
             MatchRule::Seed => {

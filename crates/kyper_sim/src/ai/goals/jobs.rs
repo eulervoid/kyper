@@ -1,6 +1,6 @@
 //! What a pilot does while nothing is urgent: of the jobs in reach (raiding, stealing,
-//! banking canisters, collecting, salvaging, mining, setting and tending a rig) the one that pays best, in expected credits per
-//! second, travel and the risk of losing it all to an enemy included.
+//! collecting, salvaging, mining, setting and tending a rig) the one that pays best, in
+//! expected credits per second, travel and the risk of losing it all to an enemy included.
 //!
 //! A pilot judges by what a player could know: what a sealed hatch holds is reckoned from its
 //! table, not looked up. How rich a rock is shows, and a hidden vein is a bare rock to it
@@ -66,7 +66,6 @@ impl Job {
     fn is_loud(&self) -> bool {
         match self.goal {
             AiGoal::Raid { .. }
-            | AiGoal::Bank { .. }
             | AiGoal::Salvage { .. }
             | AiGoal::Mine { .. }
             | AiGoal::SetMachine { .. }
@@ -102,7 +101,6 @@ pub(super) fn best_job(
     spare_secs: f32,
 ) -> Option<AiGoal> {
     raids(situation, world)
-        .chain(bank(situation, world))
         .chain(collections(situation, world))
         .chain(salvages(situation, world))
         .chain(operation::visits(situation, world))
@@ -147,7 +145,7 @@ pub(super) fn is_open(job: &Job, situation: &Situation, world: &GoalWorld) -> bo
         | AiGoal::PackMachine { .. }
         | AiGoal::StealMachine { .. }
         | AiGoal::TakeCanister { .. } => situation.is_covered(world, job.site),
-        AiGoal::Raid { .. } | AiGoal::Bank { .. } => false,
+        AiGoal::Raid { .. } => false,
         // It chose a spot that none covers.
         AiGoal::SetMachine { .. } => false,
         AiGoal::Idle
@@ -166,8 +164,8 @@ pub(super) fn is_open(job: &Job, situation: &Situation, world: &GoalWorld) -> bo
         | AiGoal::Wander { .. } => false,
     };
     // Transports are soon gone, with or without the pilot.
-    let near_fled_rival = !matches!(job.goal, AiGoal::Raid { .. } | AiGoal::Bank { .. })
-        && situation.is_near_fled_rival(world, job.site);
+    let near_fled_rival =
+        !matches!(job.goal, AiGoal::Raid { .. }) && situation.is_near_fled_rival(world, job.site);
     // It keeps an eye on its operation.
     let strays = operation::runs_operation(situation)
         && operation::site(situation, world)
@@ -200,7 +198,6 @@ pub(super) fn work_begun(situation: &Situation) -> bool {
         | AiGoal::TakeCanister { .. }
         | AiGoal::Guard { .. }
         | AiGoal::Raid { .. }
-        | AiGoal::Bank { .. }
         | AiGoal::Collect { .. }
         | AiGoal::Wander { .. } => false,
     }
@@ -277,11 +274,9 @@ fn raids(situation: &Situation, world: &GoalWorld) -> impl Iterator<Item = Job> 
             {
                 return None;
             }
-            let time_left = world.transport_config.time_left_under_fire(
+            let time_left = world.transport_config.time_left_in_arena(
                 transport.state,
                 position.0,
-                shield,
-                shield_rate,
                 &world.arena,
                 world.tick.0,
             )?;
@@ -365,49 +360,6 @@ pub(super) fn spoils(
         credits: crystals + weapon + mounted,
         secs,
     })
-}
-
-/// Canisters near our transport, ours or anyone's, are as good as banked once towed there, as
-/// far as they fit.
-fn bank(situation: &Situation, world: &GoalWorld) -> impl Iterator<Item = Job> {
-    let ours = world.transports.iter().find(|(_, transport, ..)| {
-        transport.caller == situation.ship
-            && transport.collects_canisters(world.tick.0, world.transport_config.container_capacity)
-    });
-    ours.into_iter().flat_map(
-        move |(our_transport, transport, transport_position, rotation, ..)| {
-            let room = transport.room(world.transport_config.container_capacity);
-            world
-                .canisters
-                .iter()
-                .filter_map(move |(entity, canister, position)| {
-                    let tow = world.transport_config.distance_to_hull(
-                        transport_position.0,
-                        *rotation,
-                        position.0,
-                    );
-                    let mut crystals = canister.crystals;
-                    let fitting = crystals.take(room);
-                    let may_take = situation
-                        .judgement
-                        .may_take(situation.name, &canister.custody);
-                    (may_take && !fitting.is_empty() && tow <= world.config.bank_range).then(|| {
-                        Job {
-                            goal: AiGoal::Bank {
-                                canister: entity,
-                                transport: our_transport,
-                            },
-                            site: position.0,
-                            credits: fitting.credits() as f32,
-                            // Towed at half the cruise speed.
-                            secs: approach_secs(situation, world, position.0, 0.0)
-                                + tow / (world.config.cruise_speed * 0.5),
-                            appeal: 1.0,
-                        }
-                    })
-                })
-        },
-    )
 }
 
 /// Crystals while there is room, and whatever the pilot wants and can make room for.

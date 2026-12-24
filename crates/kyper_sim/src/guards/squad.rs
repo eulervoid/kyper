@@ -458,7 +458,6 @@ fn orders_for(
 fn carries_extraction(state: TransportState) -> bool {
     match state {
         TransportState::Waiting { .. }
-        | TransportState::Loading { .. }
         | TransportState::Docking { .. }
         | TransportState::Berthing { .. }
         | TransportState::Departing { .. }

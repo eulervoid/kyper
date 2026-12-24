@@ -297,8 +297,9 @@ fn module_cost(module: Module) -> Cost {
 }
 
 /// What building a fabricator (level one) or raising it to `level` costs, whichever it is. Set
-/// against a good match, which brings home about 250 credits' worth: the first fabricator is
-/// there after about three, all of them at their highest level after some 36.
+/// against what a match pays on average, about 380 credits' worth (`tests/balance.rs`): the first
+/// fabricator is there after about three good ones, as its scrap takes longest, all of them at
+/// their highest level after some 25.
 pub fn fabricator_cost(level: FabricatorLevel) -> Cost {
     use MaterialKind::{DroneCore, Electronics, Scrap};
     match level {
@@ -524,21 +525,19 @@ mod tests {
         }
     }
 
-    /// Against what a good match brings home, crystals, loot and materials together.
+    /// Against what a match pays on average, crystals, loot and materials together
+    /// (`tests/balance.rs`).
     #[test]
     fn fabricators_take_a_few_good_matches_and_all_of_them_a_few_dozen() {
-        const GOOD_MATCH: u64 = 250;
+        const MATCH: u64 = 380;
         let first = worth(&fabricator_cost(FabricatorLevel::One));
-        assert!(
-            (2 * GOOD_MATCH..=3 * GOOD_MATCH).contains(&first),
-            "{first}"
-        );
+        assert!((MATCH..=3 * MATCH).contains(&first), "{first}");
         let one_kind: u64 = FabricatorLevel::ALL
             .map(|level| worth(&fabricator_cost(level)))
             .iter()
             .sum();
         let all = one_kind * FabricatorKind::ALL.len() as u64;
-        assert!((24 * GOOD_MATCH..=48 * GOOD_MATCH).contains(&all), "{all}");
+        assert!((20 * MATCH..=36 * MATCH).contains(&all), "{all}");
     }
 
     #[test]

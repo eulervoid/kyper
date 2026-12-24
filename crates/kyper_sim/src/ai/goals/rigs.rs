@@ -7,48 +7,50 @@ use super::jobs::{Job, approach_secs, best_rock_to_drill};
 use super::{GoalWorld, Situation, nearest};
 use crate::TICK_HZ;
 use crate::ai::{AiConfig, AiGoal, OwnRig};
-use crate::crystal::{CrystalConfig, CrystalKind};
+use crate::crystal::{CrystalDeposit, CrystalKind};
+use crate::drill::DrillConfig;
 use crate::item::ItemKind;
 use crate::light::Sight;
-use crate::rig::{MiningRig, RigConfig, RigState};
-
-/// How many units a pilot reckons it gets out of a rock with crystals of `kind`, mining it at
-/// `efficiency`: how much is left doesn't show.
-pub(super) fn expected_units(config: &CrystalConfig, kind: CrystalKind, efficiency: f32) -> u32 {
-    let reserve = config.reserve(kind);
-    ((reserve.start() + reserve.end()) as f32 / 2.0 * efficiency) as u32
-}
+use crate::rig::{MiningRig, RigConfig};
 
 /// The units a pilot waits for before it comes back to a rig on crystals of `kind`.
-fn units_per_visit(
-    config: &AiConfig,
-    rig_config: &RigConfig,
-    crystal_config: &CrystalConfig,
-    kind: CrystalKind,
-) -> u32 {
-    (config.rig_canisters_per_visit * rig_config.canister_units).min(expected_units(
-        crystal_config,
-        kind,
-        rig_config.efficiency,
-    ))
+fn units_per_visit(config: &AiConfig, rig_config: &RigConfig, kind: CrystalKind) -> u32 {
+    config.rig_canisters_per_visit * rig_config.canister_units(kind)
 }
 
-/// How long (ticks) a rig on crystals of `kind` takes to push out what a visit is worth.
+/// How long (ticks) a rig takes to push out `units`, alone on a rock with `deposit`: how rich
+/// it is shows.
+fn drilling_ticks(
+    rig_config: &RigConfig,
+    drill_config: &DrillConfig,
+    deposit: &CrystalDeposit,
+    units: u32,
+) -> u64 {
+    let rate = rig_config.rate(deposit.kind, drill_config);
+    let secs = units as f32 / deposit.yield_to(rate, rate).max(1e-6);
+    (secs * TICK_HZ as f32) as u64
+}
+
+/// How long (ticks) a rig on a rock with `deposit` takes to push out what a visit is worth.
 pub(in crate::ai) fn ticks_to_first_visit(
     config: &AiConfig,
     rig_config: &RigConfig,
-    crystal_config: &CrystalConfig,
-    kind: CrystalKind,
+    drill_config: &DrillConfig,
+    deposit: &CrystalDeposit,
 ) -> u64 {
-    units_per_visit(config, rig_config, crystal_config, kind) as u64 * rig_config.unit_ticks as u64
+    let units = units_per_visit(config, rig_config, deposit.kind);
+    drilling_ticks(rig_config, drill_config, deposit, units)
+}
+
+/// The units a second that all rigs on `rock` together could drill out of crystals of `kind`.
+pub(super) fn rigs_rate(world: &GoalWorld, rock: Entity, kind: CrystalKind) -> f32 {
+    let rigs = world.rigs.iter().filter(|rig| drills_on(rig, rock)).count();
+    rigs as f32 * world.rig_config.rate(kind, &world.drill_config)
 }
 
 /// Whether `rig` drills on `rock`.
 fn drills_on(rig: &MiningRig, rock: Entity) -> bool {
-    match rig.state {
-        RigState::Drilling { weld, .. } => weld.asteroid == rock,
-        RigState::Loose => false,
-    }
+    rig.rock() == Some(rock)
 }
 
 /// Whether `source` is the rig the pilot set itself.
@@ -78,16 +80,17 @@ pub(super) fn look_after(
     {
         return Some(rig);
     }
-    let drills = deposit.reserve > 0 && world.rigs.iter().any(|other| drills_on(other, rig.rock));
+    let drills = world.rigs.iter().any(|other| drills_on(other, rig.rock));
     drills.then(|| OwnRig {
-        visit_from_tick: world.tick.0 + canister_ticks(world),
+        visit_from_tick: world.tick.0 + canister_ticks(world, deposit),
         ..rig
     })
 }
 
-/// How long (ticks) a rig takes to fill a canister.
-fn canister_ticks(world: &GoalWorld) -> u64 {
-    world.rig_config.canister_units as u64 * world.rig_config.unit_ticks as u64
+/// How long (ticks) a rig on a rock with `deposit` takes to fill a canister.
+fn canister_ticks(world: &GoalWorld, deposit: &CrystalDeposit) -> u64 {
+    let units = world.rig_config.canister_units(deposit.kind);
+    drilling_ticks(&world.rig_config, &world.drill_config, deposit, units)
 }
 
 /// The nearest canister with crystals in sight near a rig's rock.
@@ -131,22 +134,18 @@ pub(super) fn settings(
     world
         .asteroids
         .iter()
-        .filter(move |(rock, position, deposit, ..)| {
+        .filter(move |(rock, position, ..)| {
             let is_free = !world.rigs.iter().any(|rig| drills_on(rig, *rock));
             ready
                 && is_free
                 && own_rock.is_some_and(|own_rock| own_rock != *rock)
-                && deposit.reserve > 0
                 && position.0.distance(situation.here) <= config.mine_range
         })
         .filter_map(move |(rock, position, deposit, ..)| {
-            let units = units_per_visit(
-                config,
-                &world.rig_config,
-                &world.crystal_config,
-                deposit.kind,
-            );
-            let drilling_secs = (units * world.rig_config.unit_ticks) as f32 / TICK_HZ as f32;
+            let units = units_per_visit(config, &world.rig_config, deposit.kind);
+            let drilling_ticks =
+                drilling_ticks(&world.rig_config, &world.drill_config, deposit, units);
+            let drilling_secs = drilling_ticks as f32 / TICK_HZ as f32;
             let secs = approach_secs(situation, world, position.0, config.mining_standoff)
                 + config.rig_visit_secs;
             (secs + drilling_secs <= spare_secs).then(|| Job {
@@ -187,20 +186,10 @@ pub(super) fn visit(situation: &Situation, world: &GoalWorld, tick: u64) -> Opti
     let rig = situation.rig?;
     let (_, rock_position, deposit, ..) = world.asteroids.get(rig.rock).ok()?;
     let overdue_ticks = tick.checked_sub(rig.visit_from_tick)?;
-    let canister_units = world.rig_config.canister_units;
-    let more_canisters = (overdue_ticks / canister_ticks(world).max(1)) as u32;
-    let out = units_per_visit(
-        config,
-        &world.rig_config,
-        &world.crystal_config,
-        deposit.kind,
-    )
-    .saturating_add(more_canisters.saturating_mul(canister_units))
-    .min(expected_units(
-        &world.crystal_config,
-        deposit.kind,
-        world.rig_config.efficiency,
-    ));
+    let canister_units = world.rig_config.canister_units(deposit.kind);
+    let more_canisters = (overdue_ticks / canister_ticks(world, deposit).max(1)) as u32;
+    let out = units_per_visit(config, &world.rig_config, deposit.kind)
+        .saturating_add(more_canisters.saturating_mul(canister_units));
     let free_mounts = situation
         .mounts
         .slots()

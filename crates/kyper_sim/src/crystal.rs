@@ -1,15 +1,14 @@
 //! Crystals: the extraction resource (`docs/PLAN.md` §6.2).
 //!
-//! A few rocks hold a [`CrystalDeposit`]: a reserve of one [`CrystalKind`], which runs
-//! through the whole rock. Ships drill it out anywhere on the rock (see [`crate::drill`]),
-//! or set a mining rig on it ([`crate::rig`]). Shooting chips off a rock or breaking it
-//! spills a little as [`Pickup`]s; a broken rock's fragments share what is left by area.
-//! Ships collect pickups into their hold (see [`crate::pickup`]).
+//! A few rocks hold a [`CrystalDeposit`] of one [`CrystalKind`], which runs through the whole
+//! rock and never runs dry. Its **richness** is how many units a second the rock yields at
+//! most, shared by all that drill it ([`crate::drill`]): ships, anywhere on the rock, and
+//! mining rigs ([`crate::rig`]). A **motherlode** is a big rock rich enough for several of them.
 //!
-//! No way of mining gets out all of the reserve it uses up. Its **efficiency** is the share
-//! it does: blasting's is the lowest ([`CrystalConfig::blasting_efficiency`]), a ship's
-//! drill does better ([`crate::drill::DrillConfig::efficiency`]) and a rig best
-//! ([`crate::rig::RigConfig::efficiency`]).
+//! Shooting chips off a rock or breaking it knocks a little out as [`Pickup`]s, and takes the
+//! share of its richness that turned to dust with it. Its fragments share the rest by area, so
+//! splitting a rock never makes it yield more. Ships collect pickups into their hold (see
+//! [`crate::pickup`]).
 
 use std::f32::consts::TAU;
 use std::ops::RangeInclusive;
@@ -21,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::arena::{ArenaConfig, ArenaPart};
 use crate::asteroid::Asteroid;
+use crate::drill::DrillConfig;
 use crate::health::Destroyed;
 use crate::pickup::{Pickup, PickupConfig, pickup_physics};
 use crate::rng::SimRng;
@@ -176,17 +176,25 @@ pub struct CrystalConfig {
     pub exotic_max_depth: f32,
     /// Rocks smaller than this radius (m) hold no deposit: they break too easily.
     pub min_deposit_radius: f32,
-    /// Units in a deposit of each kind, both inclusive: the rarer, the fewer, but each worth
-    /// more in all. Mining gets out only a share of them (its efficiency).
-    pub common_reserve: RangeInclusive<u32>,
-    pub rare_reserve: RangeInclusive<u32>,
-    pub exotic_reserve: RangeInclusive<u32>,
-    /// Share of the reserve that shots and explosions blast out when a rock breaks; the rest
-    /// is shared between the fragments by area.
+    /// Motherlodes in a match, on top of the other deposits, both inclusive.
+    pub motherlodes: RangeInclusive<usize>,
+    pub motherlode_kind: CrystalKind,
+    /// How big they are (m), both inclusive.
+    pub motherlode_radius: RangeInclusive<f32>,
+    /// How rich deposits are, both inclusive: how many ships' drills
+    /// ([`DrillConfig::rate`]) a rock keeps busy. The rarer the kind, the fewer units a
+    /// second that is.
+    pub drills_fed: RangeInclusive<f32>,
+    pub drills_fed_by_motherlode: RangeInclusive<f32>,
+    /// A rock that keeps this many ships' drills busy counts as a motherlode: four rigs.
+    pub motherlode_from: f32,
+    /// Share of a rock's richness that shots and explosions blast out when it breaks; the
+    /// rest is shared between the fragments by area.
     pub break_release: f32,
-    /// Share of the reserve blasted out, by a break or in a chip that turns to dust, that
-    /// spills as pickups; the rest is lost.
-    pub blasting_efficiency: f32,
+    /// Richness blasted out, by a break or in a chip that turns to dust, spills as much as it
+    /// would have yielded in this long (s). So a rock blasted to dust gives that much at most.
+    /// Less than it takes to blast one, so drilling gets more in the same time.
+    pub blasted_secs: f32,
     /// Speed (m/s) at which spilled crystals fly off.
     pub spill_speed: f32,
     /// Maximum units per pickup; larger amounts are split into several.
@@ -203,11 +211,15 @@ impl Default for CrystalConfig {
             rare_max_depth: 130.0,
             exotic_max_depth: 80.0,
             min_deposit_radius: 4.0,
-            common_reserve: 160..=280,
-            rare_reserve: 72..=120,
-            exotic_reserve: 32..=56,
+            motherlodes: 1..=2,
+            motherlode_kind: CrystalKind::Rare,
+            // The biggest rocks there are.
+            motherlode_radius: 10.5..=12.0,
+            drills_fed: 0.6..=1.2,
+            drills_fed_by_motherlode: 2.0..=2.4,
+            motherlode_from: 1.6,
             break_release: 0.15,
-            blasting_efficiency: 0.2,
+            blasted_secs: 4.0,
             spill_speed: 3.0,
             units_per_pickup: 5,
         }
@@ -233,54 +245,80 @@ impl CrystalConfig {
         }
     }
 
-    /// The units a deposit of `kind` starts with.
-    pub fn reserve(&self, kind: CrystalKind) -> RangeInclusive<u32> {
-        match kind {
-            CrystalKind::Common => self.common_reserve.clone(),
-            CrystalKind::Rare => self.rare_reserve.clone(),
-            CrystalKind::Exotic => self.exotic_reserve.clone(),
-        }
+    /// Whether `deposit` is a motherlode's.
+    pub fn is_motherlode(&self, deposit: &CrystalDeposit, drill_config: &DrillConfig) -> bool {
+        deposit.drills_fed(drill_config) >= self.motherlode_from
     }
 }
 
 /// The crystals that run through a rock.
-#[derive(Component, Reflect, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Component, Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 pub struct CrystalDeposit {
     pub kind: CrystalKind,
-    /// Units left inside; 0 once the rock is mined dry.
-    pub reserve: u32,
+    /// The most units a second the rock yields, to all that drill it together.
+    pub richness: f32,
 }
 
 impl CrystalDeposit {
-    /// Takes the `share` of the reserve that a chip carries away, rounded with `rng` so that
-    /// on average every chip takes its exact share.
-    pub(crate) fn take_chip(&mut self, rng: &mut SimRng, share: f32) -> CrystalDeposit {
-        let taken = whole_units(rng, self.reserve as f32 * share.clamp(0.0, 1.0)).min(self.reserve);
-        self.reserve -= taken;
-        CrystalDeposit {
-            kind: self.kind,
-            reserve: taken,
+    /// A deposit of `kind` that keeps `drills` ships' drills busy.
+    pub fn feeding(kind: CrystalKind, drills: f32, drill_config: &DrillConfig) -> Self {
+        Self {
+            kind,
+            richness: drills * drill_config.rate(kind),
         }
     }
 
-    /// Mines one unit, if any is left, and uses up as much of the reserve as that takes at
-    /// `efficiency` (above 0, at most 1): 2 units at 0.5. Where that isn't a whole number it
-    /// varies from unit to unit, so that a deposit mined dry gives its exact share, rounded up.
-    pub fn mine_unit(&mut self, efficiency: f32) -> Crystals {
-        if self.reserve == 0 {
-            return Crystals::NONE;
-        }
-        let units_left = (self.reserve as f32 * efficiency).ceil();
-        let reserve_after = ((units_left - 1.0) / efficiency) as u32;
-        self.reserve = reserve_after.min(self.reserve - 1);
-        Crystals::of(self.kind, 1)
+    /// How many ships' drills it keeps busy: its richness, whatever its kind.
+    pub fn drills_fed(&self, drill_config: &DrillConfig) -> f32 {
+        self.richness / drill_config.rate(self.kind).max(1e-6)
     }
+
+    /// The units a second that go to a drill which could take `rate`, if all on the rock could
+    /// take `total_rate`, its own included. If that is more than the rock yields, each gets its share.
+    pub fn yield_to(&self, rate: f32, total_rate: f32) -> f32 {
+        rate * (self.richness / total_rate.max(1e-6)).min(1.0)
+    }
+
+    /// Splits off the `share` (0..1) of the richness that a piece of the rock takes along.
+    pub(crate) fn split_off(&mut self, share: f32) -> CrystalDeposit {
+        let piece = self.piece(share.clamp(0.0, 1.0));
+        self.richness -= piece.richness;
+        piece
+    }
+
+    /// The deposit of a piece with `share` (0..1) of the richness.
+    pub(crate) fn piece(&self, share: f32) -> CrystalDeposit {
+        CrystalDeposit {
+            kind: self.kind,
+            richness: self.richness * share,
+        }
+    }
+
+    /// The crystals that spill as this much of a rock is blasted to dust, rounded with `rng`
+    /// so that they are exact on average.
+    pub(crate) fn blasted(&self, rng: &mut SimRng, config: &CrystalConfig) -> Crystals {
+        let units = whole_units(rng, self.richness * config.blasted_secs);
+        Crystals::of(self.kind, units)
+    }
+
+    /// What of a broken rock's deposit is blasted out, and what its fragments share by area.
+    pub(crate) fn broken(&self, config: &CrystalConfig) -> BrokenDeposit {
+        BrokenDeposit {
+            blasted: self.piece(config.break_release),
+            kept: self.piece(1.0 - config.break_release),
+        }
+    }
+}
+
+pub(crate) struct BrokenDeposit {
+    pub blasted: CrystalDeposit,
+    pub kept: CrystalDeposit,
 }
 
 /// Rounds `amount` to whole units, up with the probability of its fraction: small shares
 /// come to nothing most of the time, but on average every share is exact.
-pub(crate) fn whole_units(rng: &mut SimRng, amount: f32) -> u32 {
+fn whole_units(rng: &mut SimRng, amount: f32) -> u32 {
     let amount = amount.max(0.0);
     amount.floor() as u32 + u32::from(rng.random_range(0.0..1.0f32) < amount.fract())
 }
@@ -376,8 +414,7 @@ pub(crate) fn spawn_crystal_pickups(
     }
 }
 
-/// Breaking a rock blasts out part of its reserve (`break_release`) and spills what blasting
-/// gets out of that, from the crack on the side the killing shot came from. Fragments get the
+/// Breaking a rock blasts out part of its richness (`break_release`), which spills from the crack on the side the killing shot came from. Fragments get the
 /// rest in `split_asteroids`.
 fn spill_broken_deposits(
     mut commands: Commands,
@@ -391,10 +428,7 @@ fn spill_broken_deposits(
         let Ok((deposit, lin_vel)) = asteroids.get(event.entity) else {
             continue;
         };
-        let spilled = whole_units(
-            &mut rng,
-            deposit.reserve as f32 * config.break_release * config.blasting_efficiency,
-        );
+        let crystals = deposit.broken(&config).blasted.blasted(&mut rng, &config);
         let back = -event.direction.normalize_or(Vec2::X);
         spawn_crystal_pickups(
             &mut commands,
@@ -402,7 +436,7 @@ fn spill_broken_deposits(
             &pickup_config,
             &config,
             Spill {
-                crystals: Crystals::of(deposit.kind, spilled),
+                crystals,
                 origin: event.point + back * (pickup_config.radius + 0.3),
                 velocity: lin_vel.0,
                 direction: back,
@@ -411,34 +445,30 @@ fn spill_broken_deposits(
     }
 }
 
-/// The units a broken rock's fragments share: what wasn't blasted out.
-pub(crate) fn kept_after_break(deposit: &CrystalDeposit, config: &CrystalConfig) -> f32 {
-    deposit.reserve as f32 * (1.0 - config.break_release)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Mined dry, a deposit gives the share of its reserve that the efficiency says.
+    /// Drills on a rock get what they can take while it yields enough, and share it when it
+    /// doesn't.
     #[test]
-    fn a_deposit_mined_dry_gives_its_efficiencys_share() {
-        for (efficiency, reserve, expected) in
-            [(0.5, 100, 50), (0.8, 100, 80), (0.8, 7, 6), (1.0, 9, 9)]
-        {
-            let mut deposit = CrystalDeposit {
-                kind: CrystalKind::Rare,
-                reserve,
-            };
-            let mut mined = Crystals::NONE;
-            while deposit.reserve > 0 {
-                mined.add(deposit.mine_unit(efficiency));
-            }
-            assert_eq!(
-                mined,
-                Crystals::of(CrystalKind::Rare, expected),
-                "{reserve} at {efficiency}"
-            );
+    fn drills_share_what_a_rock_yields() {
+        let deposit = CrystalDeposit {
+            kind: CrystalKind::Common,
+            richness: 1.0,
+        };
+        for (rates, expected) in [
+            (vec![0.5], vec![0.5]),
+            (vec![0.5, 0.5], vec![0.5, 0.5]),
+            (vec![1.5, 0.5], vec![0.75, 0.25]),
+            (vec![0.5; 4], vec![0.25; 4]),
+        ] {
+            let total = rates.iter().sum();
+            let yields: Vec<f32> = rates
+                .iter()
+                .map(|&rate| deposit.yield_to(rate, total))
+                .collect();
+            assert_eq!(yields, expected, "{rates:?}");
         }
     }
 

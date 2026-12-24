@@ -1,11 +1,10 @@
 //! Mining rigs (`docs/PLAN.md` §6.4): the drill that works on its own.
 //!
-//! A rig is an item. Used with the turret on a rock with crystals left within `reach` ([`rig_spot`]), it is
-//! welded onto the rock there ([`crate::weld`]) and drills a unit every `unit_ticks` into
-//! its store. Each time the store holds a canister's worth, and once more when the rock
-//! runs dry, it pushes the store out as a full canister ([`crate::canister`]), loose
-//! beside it, for whoever comes for it. It drills faster than a ship and gets more out of
-//! the rock ([`RigConfig::efficiency`]). The ship that set it stays free to fly, so a rig is
+//! A rig is an item. Used with the turret on a rock with crystals within `reach` ([`rig_spot`]), it is
+//! welded onto the rock there ([`crate::weld`]) and drills into its store, slower than a ship
+//! ([`RigConfig::speed`], [`crate::drill`]) but for as long as it stands. Each time the store
+//! holds a canister's worth, it pushes it out as a full canister ([`crate::canister`]), loose
+//! beside it, for whoever comes for it. The ship that set it stays free to fly, so a rig is
 //! an operation to guard: it is loud ([`crate::noise`]), it can be shot, and a beam that
 //! pulls it hard enough tears it off, after which it drills nothing. While it drills, its
 //! work lights are a [`LightSource`]: it lights itself and whoever comes near it for every
@@ -18,7 +17,10 @@ use serde::{Deserialize, Serialize};
 use crate::asteroid::Asteroid;
 use crate::breakup::Breakable;
 use crate::canister::{Canister, CanisterConfig, canister_bundle};
-use crate::crystal::{CrystalConfig, CrystalDeposit, Crystals, Spill, spawn_crystal_pickups};
+use crate::crystal::{
+    CrystalConfig, CrystalDeposit, CrystalKind, Crystals, Spill, spawn_crystal_pickups,
+};
+use crate::drill::{DrillConfig, UnitProgress};
 use crate::health::{Destroyed, Health};
 use crate::hold::Hold;
 use crate::input::{PreviousShipInput, ShipInput};
@@ -30,19 +32,20 @@ use crate::rng::SimRng;
 use crate::ship::{Ship, ShipInactive, Turret};
 use crate::slice::CrossSection;
 use crate::weld::{Weld, WeldJoint, WeldStrength, Welded, joint_load, weld_holds};
-use crate::{SimSet, SimTick, is_authoritative};
+use crate::{SimSet, is_authoritative};
 
 #[derive(Resource, Reflect, Debug, Clone)]
 #[reflect(Resource)]
 pub struct RigConfig {
     /// How far (m) along its turret from its centre a ship can set a rig.
     pub reach: f32,
-    /// A unit goes into the store every this many ticks.
-    pub unit_ticks: u32,
-    /// Share of the reserve it uses up that ends up in its store.
-    pub efficiency: f32,
-    /// Units it pushes out in each canister.
-    pub canister_units: u32,
+    /// How fast it drills, against a ship's drill ([`DrillConfig::rate`]).
+    pub speed: f32,
+    /// Units of each kind it pushes out in a canister: the rarer the kind, the slower it
+    /// drills and the fewer, so a canister of any kind takes it about as long.
+    pub common_canister_units: u32,
+    pub rare_canister_units: u32,
+    pub exotic_canister_units: u32,
     pub half_size: Vec2,
     pub density: f32,
     pub max_health: f32,
@@ -57,9 +60,11 @@ impl Default for RigConfig {
     fn default() -> Self {
         Self {
             reach: 12.0,
-            unit_ticks: 16,
-            efficiency: 0.8,
-            canister_units: 40,
+            speed: 0.4,
+            // About 80 s each.
+            common_canister_units: 40,
+            rare_canister_units: 13,
+            exotic_canister_units: 6,
             half_size: Vec2::new(1.2, 1.0),
             density: 750.0,
             max_health: 160.0,
@@ -73,11 +78,32 @@ impl Default for RigConfig {
     }
 }
 
+impl RigConfig {
+    /// Units a second it drills out of a rock with crystals of `kind` that yields enough.
+    pub fn rate(&self, kind: CrystalKind, drill_config: &DrillConfig) -> f32 {
+        self.speed * drill_config.rate(kind)
+    }
+
+    /// Units of `kind` it pushes out in a canister.
+    pub fn canister_units(&self, kind: CrystalKind) -> u32 {
+        match kind {
+            CrystalKind::Common => self.common_canister_units,
+            CrystalKind::Rare => self.rare_canister_units,
+            CrystalKind::Exotic => self.exotic_canister_units,
+        }
+    }
+
+    /// How full (0..1) a canister's worth of `store` is.
+    pub fn store_fill(&self, store: &Crystals) -> f32 {
+        store.kinds().map(|(kind, units)| units as f32 / self.canister_units(kind).max(1) as f32).sum()
+    }
+}
+
 /// A mining rig, and the units it drilled since it last pushed out a canister.
 #[derive(Component, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 #[component(map_entities)]
-#[require(crate::light::Observable, Breakable = Breakable::MiningRig, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
+#[require(crate::light::Observable, UnitProgress, Breakable = Breakable::MiningRig, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 pub struct MiningRig {
     pub state: RigState,
     pub store: Crystals,
@@ -85,11 +111,18 @@ pub struct MiningRig {
 
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum RigState {
-    /// Welded onto its rock and drilling (while the crystals last). `strain_ticks` counts the
+    /// Welded onto its rock and drilling. `strain_ticks` counts the
     /// ticks in a row the weld has been pulled harder than it holds.
     Drilling { weld: Weld, strain_ticks: u32 },
     /// Torn off its rock, or the rock broke up: it drills no more.
     Loose,
+}
+
+impl MiningRig {
+    /// The rock it drills.
+    pub fn rock(&self) -> Option<Entity> {
+        self.weld().map(|weld| weld.asteroid)
+    }
 }
 
 impl Welded for MiningRig {
@@ -117,7 +150,7 @@ pub enum RigRefusal {
     NoRig,
     /// No rock along the turret within `reach`.
     NoRockInReach,
-    /// The rock there has no crystals, or is mined dry.
+    /// The rock there has no crystals.
     NoCrystals,
 }
 
@@ -165,7 +198,7 @@ pub fn rig_spot(
     let (_, _, deposit) = rocks
         .get(hit.entity)
         .map_err(|_| RigRefusal::NoRockInReach)?;
-    if deposit.is_none_or(|deposit| deposit.reserve == 0) {
+    if deposit.is_none() {
         return Err(RigRefusal::NoCrystals);
     }
     Ok(RigSpot {
@@ -187,7 +220,7 @@ pub(crate) fn plugin(app: &mut App) {
                     .after(crate::smoke::drop_smoke)
                     .after(crate::mine::drop_mines)
                     .run_if(is_authoritative),
-                (release_rigs, run_rigs.run_if(is_authoritative), light_rigs)
+                (release_rigs, push_out_canisters.run_if(is_authoritative), light_rigs)
                     .chain()
                     .in_set(SimSet::Gameplay)
                     .before(crate::pickup::pull_crystals)
@@ -313,31 +346,15 @@ fn release_rigs(
     }
 }
 
-/// Every `unit_ticks` a drilling rig mines a unit of its rock into its store. A full
-/// store, or the last of a dry rock, goes out as a canister beside the rig.
-fn run_rigs(
+/// A drilling rig with a full store pushes it out as a canister beside it.
+fn push_out_canisters(
     mut commands: Commands,
-    tick: Res<SimTick>,
     config: Res<RigConfig>,
     canister_config: Res<CanisterConfig>,
-    mut deposits: Query<&mut CrystalDeposit>,
     mut rigs: Query<(&mut MiningRig, &Position, &Rotation, &LinearVelocity)>,
 ) {
-    if !tick.0.is_multiple_of(config.unit_ticks.max(1) as u64) {
-        return;
-    }
     for (mut rig, position, rotation, velocity) in &mut rigs {
-        let RigState::Drilling { weld, .. } = rig.state else {
-            continue;
-        };
-        let Ok(mut deposit) = deposits.get_mut(weld.asteroid) else {
-            continue;
-        };
-        let unit = deposit.mine_unit(config.efficiency);
-        rig.store.add(unit);
-        let full = rig.store.units() >= config.canister_units;
-        let dry = deposit.reserve == 0 && !rig.store.is_empty();
-        if !(full || dry) {
+        if rig.rock().is_none() || config.store_fill(&rig.store) < 1.0 {
             continue;
         }
         // Out of its side, away from the rock, drifting off slowly.

@@ -899,7 +899,7 @@ fn fill_strips(
         {
             pod_share(crystals.units() as f32 / canister_config.capacity.max(1) as f32)
         } else if let Ok(rig) = rigs.get(parent.parent()) {
-            pod_share(rig.store.units() as f32 / rig_config.canister_units.max(1) as f32)
+            pod_share(rig_config.store_fill(&rig.store))
         } else {
             continue;
         };

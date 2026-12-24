@@ -8,9 +8,10 @@ use serde::{Deserialize, Serialize};
 use crate::arena::{ArenaConfig, ArenaPart};
 use crate::asteroid_model::{AsteroidModel, AsteroidModelId, AsteroidModels};
 use crate::crystal::{
-    CrystalConfig, CrystalDeposit, CrystalKind, Crystals, Spill, choose_deposit_rocks,
-    kept_after_break, spawn_crystal_pickups, whole_units,
+    CrystalConfig, CrystalDeposit, Spill, choose_deposit_rocks,
+    spawn_crystal_pickups,
 };
+use crate::drill::DrillConfig;
 use crate::extraction_zone::{ExtractionZone, clear_of_zones};
 use crate::geometry::{
     clip_half_plane, convex_hull, nearest_surface, polygon_area, polygon_centroid, polygon_width,
@@ -634,6 +635,7 @@ pub(crate) fn spawn_asteroid_field(
     models: Res<AsteroidModels>,
     arena: Res<ArenaConfig>,
     crystal_config: Res<CrystalConfig>,
+    drill_config: Res<DrillConfig>,
     footprint: Res<MegastructureFootprint>,
     zones: Query<&ExtractionZone>,
 ) {
@@ -643,11 +645,20 @@ pub(crate) fn spawn_asteroid_field(
     let mut rocks: Vec<(AsteroidShape, Vec2, Vec2, f32)> = Vec::new();
     let mut attempts = 0;
 
+    // The motherlodes come first, while there is room for rocks as big as those.
+    let motherlodes = rng
+        .random_range(crystal_config.motherlodes.clone())
+        .min(field.count);
     while placed.len() < field.count && attempts < field.count * 50 {
         attempts += 1;
         // Bias towards smaller asteroids: lots of small, few big.
         let t: f32 = rng.random_range(0.0..1.0);
-        let radius = field.min_radius + (field.max_radius - field.min_radius) * t * t;
+        let is_motherlode = placed.len() < motherlodes;
+        let radius = if is_motherlode {
+            rng.random_range(crystal_config.motherlode_radius.clone())
+        } else {
+            field.min_radius + (field.max_radius - field.min_radius) * t * t
+        };
         let shape = if !model_ids.is_empty()
             && rng.random_bool(field.custom_model_share.clamp(0.0, 1.0).into())
         {
@@ -666,6 +677,10 @@ pub(crate) fn spawn_asteroid_field(
         {
             continue;
         }
+        let depth = arena.distance_to_edge(ArenaPart::Field, pos);
+        if is_motherlode && depth > crystal_config.max_depth(crystal_config.motherlode_kind) {
+            continue;
+        }
         if rocks
             .iter()
             .any(|(other, p, ..)| p.distance(pos) < other.reach() + reach + 1.0)
@@ -679,16 +694,21 @@ pub(crate) fn spawn_asteroid_field(
         rocks.push((shape, pos, velocity, spin));
     }
 
-    // A few rocks hold crystals, the rarer kinds further out.
-    let mut kinds: Vec<Option<CrystalKind>> = vec![None; rocks.len()];
-    for (index, kind) in choose_deposit_rocks(&mut rng, &placed, &arena, &crystal_config) {
-        kinds[index] = Some(kind);
+    // A few more rocks hold crystals, the rarer kinds further out.
+    let mut deposits: Vec<Option<CrystalDeposit>> = vec![None; rocks.len()];
+    let motherlodes = motherlodes.min(rocks.len());
+    for deposit in &mut deposits[..motherlodes] {
+        let drills = rng.random_range(crystal_config.drills_fed_by_motherlode.clone());
+        let kind = crystal_config.motherlode_kind;
+        *deposit = Some(CrystalDeposit::feeding(kind, drills, &drill_config));
     }
-    for ((shape, pos, velocity, spin), kind) in rocks.into_iter().zip(kinds) {
-        let deposit = kind.map(|kind| CrystalDeposit {
-            kind,
-            reserve: rng.random_range(crystal_config.reserve(kind)),
-        });
+    let others = &placed[motherlodes..];
+    for (index, kind) in choose_deposit_rocks(&mut rng, others, &arena, &crystal_config) {
+        let drills = rng.random_range(crystal_config.drills_fed.clone());
+        let deposit = CrystalDeposit::feeding(kind, drills, &drill_config);
+        deposits[motherlodes + index] = Some(deposit);
+    }
+    for ((shape, pos, velocity, spin), deposit) in rocks.into_iter().zip(deposits) {
         let mut rock = commands.spawn((
             asteroid_bundle(shape, &field, pos, 0.0),
             LinearVelocity(velocity),
@@ -706,10 +726,9 @@ const CHIP_SHOT_SHARE: f32 = 0.5;
 
 /// Every hit on an asteroid that survives it cuts a chip off at the impact point (see
 /// [`AsteroidFieldConfig::chip_line`]). The rock keeps its frame and its health per
-/// area. Of a deposit the chip takes its share of the reserve by area. A chip big enough to be
-/// a fragment flies off with it as a small asteroid; anything smaller is dust, and of its
-/// crystals only a little spills
-/// ([`CrystalConfig::blasting_efficiency`]), the rest is lost.
+/// area. Of a deposit the chip takes its share of the richness by area. A chip big enough to be
+/// a fragment flies off with it as a small asteroid; anything smaller is dust, which spills a
+/// few crystals ([`CrystalConfig::blasted_secs`]).
 ///
 /// Hits that would leave too little of the rock don't chip; it breaks once its health is
 /// gone (see [`split_asteroids`]).
@@ -775,7 +794,7 @@ pub(crate) fn chip_asteroids(
             area_left = (area_left - chip.area()).max(1e-6);
             let chip_deposit = deposit
                 .as_deref_mut()
-                .map(|deposit| deposit.take_chip(&mut rng, share));
+                .map(|deposit| deposit.split_off(share));
             let offset = *rotation * (chip_centroid - shape.centroid());
             let surface_velocity = lin_vel.0 + ang_vel.0 * offset.perp();
             let chip_velocity =
@@ -797,17 +816,14 @@ pub(crate) fn chip_asteroids(
                     fragment.insert(chip_deposit);
                 }
             } else if let Some(chip_deposit) = chip_deposit {
-                let spilled = whole_units(
-                    &mut rng,
-                    chip_deposit.reserve as f32 * crystal_config.blasting_efficiency,
-                );
+                let crystals = chip_deposit.blasted(&mut rng, &crystal_config);
                 spawn_crystal_pickups(
                     &mut commands,
                     &mut rng,
                     &pickup_config,
                     &crystal_config,
                     Spill {
-                        crystals: Crystals::of(chip_deposit.kind, spilled),
+                        crystals,
                         origin: hit.point + normal * (pickup_config.radius + 0.3),
                         velocity: surface_velocity,
                         direction: normal,
@@ -827,13 +843,12 @@ pub(crate) fn chip_asteroids(
 /// ([`AsteroidFieldConfig::split_centroid_pull`]); the two halves get pushed apart a
 /// little. A smaller rock crumbles: it is cut into quarters along and across the shot,
 /// which fly off as chips or turn to dust. Every piece keeps the parent's motion
-/// (including the velocity from its spin). Of a deposit, the reserve that wasn't
+/// (including the velocity from its spin). Of a deposit, the richness that wasn't
 /// blasted out is shared between the pieces by area; the shares of those that turn to dust
 /// are lost.
 pub(crate) fn split_asteroids(
     mut commands: Commands,
     mut destroyed: MessageReader<Destroyed>,
-    mut rng: ResMut<SimRng>,
     config: Res<AsteroidFieldConfig>,
     crystal_config: Res<CrystalConfig>,
     models: Res<AsteroidModels>,
@@ -857,8 +872,7 @@ pub(crate) fn split_asteroids(
             continue;
         };
         let parent_area = shape.area().max(1e-6);
-        let kept_reserve =
-            deposit.map_or(0.0, |deposit| kept_after_break(deposit, &crystal_config));
+        let kept_deposit = deposit.map(|deposit| deposit.broken(&crystal_config).kept);
         commands.entity(event.entity).despawn();
 
         let inverse = rotation.inverse();
@@ -905,10 +919,7 @@ pub(crate) fn split_asteroids(
             if !config.is_fragment(&piece) {
                 continue; // dust
             }
-            let piece_deposit = deposit.map(|deposit| CrystalDeposit {
-                kind: deposit.kind,
-                reserve: whole_units(&mut rng, kept_reserve * piece.area() / parent_area),
-            });
+            let piece_deposit = kept_deposit.map(|kept| kept.piece(piece.area() / parent_area));
             let spin_velocity = ang_vel.0 * (*rotation * (piece_centroid - centroid)).perp();
             let mut fragment = commands.spawn((
                 asteroid_bundle(

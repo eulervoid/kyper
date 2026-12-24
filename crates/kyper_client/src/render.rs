@@ -88,7 +88,7 @@ use crate::{
 };
 
 use crate::asteroid_mesh;
-use crate::crystals::RockMaterials;
+use crate::crystals::RockGlows;
 
 pub fn plugin(app: &mut App) {
     app.insert_resource(ClearColor(Color::srgb(0.0, 0.0, 0.0)))
@@ -185,6 +185,8 @@ pub fn plugin(app: &mut App) {
                 draw_guard_arrival_pointers::<1>,
                 draw_zone_pointers::<0>,
                 draw_zone_pointers::<1>,
+                draw_motherlode_pointers::<0>,
+                draw_motherlode_pointers::<1>,
             ),
         )
         .add_systems(Update, flicker_flares);
@@ -2229,6 +2231,38 @@ fn draw_zone_pointers<const VIEW: usize>(
     }
 }
 
+/// Towards each motherlode out of view a hairline arrow at the view's edge, in its crystals'
+/// colour: everyone knows where they are.
+fn draw_motherlode_pointers<const VIEW: usize>(
+    mut gizmos: Gizmos<PointerGizmos<VIEW>>,
+    crystal_config: Res<CrystalConfig>,
+    drill_config: Res<DrillConfig>,
+    views: Query<(&PlayerView, &Camera, &GlobalTransform)>,
+    active_ships: Query<(), (With<Ship>, Without<ShipInactive>)>,
+    rocks: Query<(&CrystalDeposit, &Position), With<Asteroid>>,
+) {
+    let Some((view, camera, camera_transform)) = views.iter().find(|(view, ..)| view.index == VIEW)
+    else {
+        return;
+    };
+    if !active_ships.contains(view.ship) {
+        return;
+    }
+    let Some(pointers) = EdgePointers::new(camera, camera_transform) else {
+        return;
+    };
+    for (deposit, position) in &rocks {
+        if crystal_config.is_motherlode(deposit, &drill_config) {
+            pointers.draw(
+                &mut gizmos,
+                position.0,
+                crystal_color(deposit.kind),
+                PointerWeight::Hairline,
+            );
+        }
+    }
+}
+
 /// A zone's dashed square, centred on each side so the corners match.
 fn draw_zone_rim<const VIEW: usize>(
     gizmos: &mut Gizmos<PointerGizmos<VIEW>>,
@@ -2738,7 +2772,7 @@ fn orient_turrets(
 fn add_asteroid_visuals(
     insert: On<Insert<ShadowCaster>>,
     rocks: Query<(&AsteroidShape, Option<&RockMesh>, Option<&CrystalDeposit>)>,
-    materials: Res<RockMaterials>,
+    glows: RockGlows,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
@@ -2751,7 +2785,7 @@ fn add_asteroid_visuals(
     };
     commands.entity(insert.entity).insert((
         Mesh3d(meshes.add(mesh)),
-        MeshMaterial3d(materials.of(deposit).clone()),
+        MeshMaterial3d(glows.material(deposit).clone()),
     ));
 }
 

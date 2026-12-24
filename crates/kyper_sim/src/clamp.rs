@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::asteroid::Asteroid;
 use crate::beam::{BeamConfig, TractorBeam, pull_on};
 use crate::crystal::CrystalDeposit;
-use crate::drill::{AfterRetracting, Drill, DrillConfig, can_drill, drill_unit};
+use crate::drill::{AfterRetracting, Drill, DrillConfig, can_drill};
 use crate::geometry::{convex_hull, nearest_surface};
 use crate::hold::{Hold, HoldConfig};
 use crate::input::{PreviousShipInput, ShipInput};
@@ -29,9 +29,8 @@ use crate::light::{Exposure, LightConfig};
 use crate::ship::{Ship, ShipInactive};
 use crate::ship_stats::{ShipOutput, ShipStats};
 use crate::slice::CrossSection;
-use crate::tally::Tally;
 use crate::weld::{Weld, WeldStrength, Welded, weld_holds};
-use crate::{SimRole, SimSet, SimTick};
+use crate::{SimSet, SimTick};
 
 #[derive(Resource, Reflect, Debug, Clone)]
 #[reflect(Resource)]
@@ -422,13 +421,12 @@ pub(crate) fn press_clamps(
 
 /// Runs each clamp on: an approach grips once in place, or gives up, at
 /// once if the jets break; the arms close, and the
-/// drill starts if it has something to drill; it puts a unit into the hold every `unit_ticks`
-/// once spun up (authoritative) and pulls back when the hold is full or the rock dry. A weld
+/// drill starts if it has something to drill ([`crate::drill`]) and pulls back when the hold is
+/// full. A weld
 /// torn off or a lost rock frees the ship at once. Drilling exposes it.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
-fn run_clamps(
+pub(crate) fn run_clamps(
     tick: Res<SimTick>,
-    role: Res<SimRole>,
     config: Res<ClampConfig>,
     drill_config: Res<DrillConfig>,
     hold_config: Res<HoldConfig>,
@@ -437,7 +435,7 @@ fn run_clamps(
     beams: Query<(&TractorBeam, Has<Ship>)>,
     sections: Query<&CrossSection, With<Asteroid>>,
     rock_motion: Query<(&Position, &Rotation, &LinearVelocity, &AngularVelocity), With<Asteroid>>,
-    mut deposits: Query<&mut CrystalDeposit>,
+    deposits: Query<&CrystalDeposit>,
     mut ships: Query<
         (
             Entity,
@@ -446,8 +444,7 @@ fn run_clamps(
             &Rotation,
             &LinearVelocity,
             (&ShipStats, &ShipOutput),
-            &mut Hold,
-            &mut Tally,
+            &Hold,
             &mut Exposure,
             Has<ShipInactive>,
         ),
@@ -461,8 +458,7 @@ fn run_clamps(
         rotation,
         velocity,
         (stats, output),
-        mut hold,
-        mut tally,
+        hold,
         mut exposure,
         inactive,
     ) in &mut ships
@@ -529,7 +525,7 @@ fn run_clamps(
                     Clamp::Clamped {
                         weld,
                         strain_ticks: 0,
-                        drill: if can_drill(deposit, &hold, &hold_config) {
+                        drill: if can_drill(deposit, hold, &hold_config) {
                             Drill::Drilling { since_tick: tick.0 }
                         } else {
                             Drill::Idle
@@ -568,31 +564,19 @@ fn run_clamps(
                             strain_ticks,
                             drill: Drill::Idle,
                         },
-                        Drill::Drilling { since_tick }
-                            if role.is_authoritative()
-                                && Drill::unit_is_due(since_tick, tick.0, &drill_config) =>
+                        Drill::Drilling { .. }
+                            if !can_drill(
+                                deposits.get(weld.asteroid).ok(),
+                                hold,
+                                &hold_config,
+                            ) =>
                         {
-                            let mut deposit = deposits.get_mut(weld.asteroid).ok();
-                            if let Some(deposit) = &mut deposit {
-                                drill_unit(
-                                    deposit,
-                                    &mut hold,
-                                    &mut tally,
-                                    &hold_config,
-                                    drill_config.efficiency,
-                                );
-                            }
-                            let goes_on = can_drill(deposit.as_deref(), &hold, &hold_config);
                             Clamp::Clamped {
                                 weld,
                                 strain_ticks,
-                                drill: if goes_on {
-                                    drill
-                                } else {
-                                    Drill::Retracting {
-                                        until_tick: tick.0 + drill_config.retract_ticks as u64,
-                                        then: AfterRetracting::StayClamped,
-                                    }
+                                drill: Drill::Retracting {
+                                    until_tick: tick.0 + drill_config.retract_ticks as u64,
+                                    then: AfterRetracting::StayClamped,
                                 },
                             }
                         }

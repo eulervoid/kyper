@@ -11,6 +11,7 @@ use crate::collision_assist::{
     switch_collision_assist,
 };
 use crate::crystal::Crystals;
+use crate::drill::UnitProgress;
 use crate::fitting::Fitting;
 use crate::guards::GuardShip;
 use crate::health::{Destroyed, Health, Shield};
@@ -71,6 +72,7 @@ use crate::{
     Tally,
     BeaconCharge,
     Clamp,
+    UnitProgress,
     Observable,
     Exposure,
     Sight,

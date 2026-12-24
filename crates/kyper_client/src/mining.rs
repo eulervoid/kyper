@@ -83,8 +83,8 @@ const HOPPER_LIGHT_AT: Vec2 = Vec2::new(0.45, 0.43);
 const HOPPER_LIGHT_RADIUS: f32 = 3.5;
 const HOPPER_LIGHT_BRIGHTNESS: f32 = 1.5;
 
-/// Why a rig can't be set on a bare rock, or one mined dry.
-const NO_CRYSTALS: &str = "NO CRYSTALS LEFT IN THIS ROCK: FIND ONE THAT GLOWS";
+/// Why a rig can't be set on a bare rock.
+const NO_CRYSTALS: &str = "NO CRYSTALS IN THIS ROCK: FIND ONE THAT GLOWS";
 
 /// A press of the attach button that starts nothing says why in the HUD, by the sim's own
 /// rules ([`dock_spot`], [`clamp_spot`]). A press that lets go says nothing.

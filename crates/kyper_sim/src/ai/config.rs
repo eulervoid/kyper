@@ -208,7 +208,7 @@ pub struct AiConfig {
     pub decoy_clear_range: f32,
     /// A spot lit less than this (0..1) is dark enough for a flare.
     pub flare_below_light: f32,
-    /// Come back to a rig once it has pushed out this many canisters (or its rock is dry).
+    /// Come back to a rig once it has pushed out this many canisters.
     pub rig_canisters_per_visit: u32,
     /// How close (m) to its rock a pilot looks for a rig's canisters, and how far from the
     /// rock they drift.
@@ -397,7 +397,8 @@ impl Default for AiConfig {
             mine_spacing: 10.0,
             decoy_clear_range: 25.0,
             flare_below_light: 0.5,
-            rig_canisters_per_visit: 2,
+            // About 80 s of drilling.
+            rig_canisters_per_visit: 1,
             rig_visit_radius: 40.0,
             rig_visit_secs: 10.0,
             cruise_speed: 14.0,

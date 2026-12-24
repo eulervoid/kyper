@@ -67,17 +67,14 @@ pub fn scene_material(
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RockCrystals {
     None,
-    /// Glowing in this colour, as brightly as `CrystalLooks` says.
-    Glowing(LinearRgba),
-    /// Mined dry: dark glass where they glowed.
-    Dry,
+    /// Glowing in this colour, `strength` times as richly as `CrystalLooks` says.
+    Glowing { color: LinearRgba, strength: f32 },
 }
 
 /// [`RockCrystals`] and the [`CrystalLooks`] they are drawn with, as the shader reads them. Must
 /// match `CrystalParams` in `scene_material.wesl`.
 #[derive(ShaderType, Clone, PartialEq)]
 struct CrystalParams {
-    /// Black for dry ones.
     color: Vec3,
     /// 1 if there are any.
     present: u32,
@@ -86,14 +83,15 @@ struct CrystalParams {
     fleck_share: f32,
     glow: f32,
     halo: f32,
+    /// How richly they grow and glow, against the looks above.
+    strength: f32,
 }
 
 impl CrystalParams {
     fn new(crystals: RockCrystals, looks: &CrystalLooks) -> Self {
-        let (color, present) = match crystals {
-            RockCrystals::None => (Vec3::ZERO, 0),
-            RockCrystals::Glowing(color) => (color.to_vec3(), 1),
-            RockCrystals::Dry => (Vec3::ZERO, 1),
+        let (color, present, strength) = match crystals {
+            RockCrystals::None => (Vec3::ZERO, 0, 0.0),
+            RockCrystals::Glowing { color, strength } => (color.to_vec3(), 1, strength),
         };
         Self {
             color,
@@ -103,6 +101,7 @@ impl CrystalParams {
             fleck_share: looks.fleck_share,
             glow: looks.glow,
             halo: looks.halo,
+            strength,
         }
     }
 
@@ -111,6 +110,7 @@ impl CrystalParams {
         Self {
             color: self.color,
             present: self.present,
+            strength: self.strength,
             ..Self::new(RockCrystals::None, looks)
         }
     }

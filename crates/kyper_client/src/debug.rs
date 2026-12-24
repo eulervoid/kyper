@@ -74,10 +74,11 @@
 //! has its lights on, the headlight pointing that way.
 //! `KYPER_SHIP_COLORS_AT=<x>,<y>` lines up an unpiloted ship of every colour round there, in two
 //! rows of five, to compare the liveries in starlight, shadow or a headlight (local matches only).
-//! `KYPER_ROCKS=<x>,<y>,<radius>[,<crystals>[,<family>]][;...]` adds rocks at rest there, to
+//! `KYPER_ROCKS=<x>,<y>,<radius>[,<crystals>[,<family>[,<drills>]]][;...]` adds rocks at rest there, to
 //! shoot at or to compare (local matches only), with `common`, `rare` or `exotic` crystals in
-//! them or mined `dry`, or nothing (empty), and of a family (`boulder` unless given, `splinter`,
-//! `slab`, `block`, `twin`, `bitten`). Screenshot runs log where the
+//! them or nothing (empty), and of a family (`boulder` unless given, `splinter`,
+//! `slab`, `block`, `twin`, `bitten`), so rich that they keep `drills` ships' drills busy (1
+//! unless given; a motherlode from 1.6). Screenshot runs log where the
 //! biggest rocks, the derelicts, the mines, the rocks with crystals and the extraction zones lie, to put the ship next to one. `KYPER_RIG=1` then sets a
 //! drilling mining rig on the rock with crystals nearest the first local ship, once, to look at one (local
 //! matches only; screenshot runs can't aim one). `KYPER_CAMERA_HEIGHT=<m>` sets the
@@ -515,7 +516,11 @@ fn line_up_ship_colors(mut commands: Commands, config: Res<ShipConfig>) {
 }
 
 /// `KYPER_ROCKS`, see the module docs.
-fn spawn_rocks(mut commands: Commands, config: Res<AsteroidFieldConfig>) {
+fn spawn_rocks(
+    mut commands: Commands,
+    config: Res<AsteroidFieldConfig>,
+    drill_config: Res<DrillConfig>,
+) {
     let value = std::env::var("KYPER_ROCKS").unwrap_or_default();
     for (index, rock) in value.split(';').enumerate() {
         let fields: Vec<&str> = rock.split(',').map(str::trim).collect();
@@ -524,16 +529,16 @@ fn spawn_rocks(mut commands: Commands, config: Res<AsteroidFieldConfig>) {
             .take(3)
             .filter_map(|number| number.parse().ok())
             .collect();
-        let crystals = |kind| Some(CrystalDeposit { kind, reserve: 100 });
+        let drills = fields
+            .get(5)
+            .and_then(|number| number.parse().ok())
+            .unwrap_or(1.0);
+        let crystals = |kind| Some(CrystalDeposit::feeding(kind, drills, &drill_config));
         let deposit = match fields.get(3).copied() {
             None | Some("") => None,
             Some("common") => crystals(CrystalKind::Common),
             Some("rare") => crystals(CrystalKind::Rare),
             Some("exotic") => crystals(CrystalKind::Exotic),
-            Some("dry") => Some(CrystalDeposit {
-                kind: CrystalKind::Common,
-                reserve: 0,
-            }),
             Some(other) => {
                 warn!("KYPER_ROCKS: {other:?} is no kind of crystal");
                 None
@@ -544,7 +549,7 @@ fn spawn_rocks(mut commands: Commands, config: Res<AsteroidFieldConfig>) {
             continue;
         };
         let family = match fields.get(4) {
-            None => RockFamily::Boulder,
+            None | Some(&"") => RockFamily::Boulder,
             Some(name) => {
                 let named = RockFamily::ALL
                     .into_iter()
@@ -1149,11 +1154,11 @@ fn log_big_rocks(
     }
     for (deposit, shape, position) in &deposits {
         info!(
-            "{:?} crystals in the rock at {} ({:.0} m², {} units)",
+            "{:?} crystals in the rock at {} ({:.0} m², {:.2} units/s)",
             deposit.kind,
             position.0,
             shape.area(),
-            deposit.reserve
+            deposit.richness
         );
     }
 }
@@ -1175,7 +1180,7 @@ fn post_longest_notices(
         for text in [
             "PROBE FOUND 12 SHIPS / NEAREST 1234 M",
             "CANISTER NOT READY YET",
-            "NO CRYSTALS LEFT IN THIS ROCK: FIND ONE THAT GLOWS",
+            "NO CRYSTALS IN THIS ROCK: FIND ONE THAT GLOWS",
         ] {
             notices.write(HudNotice {
                 ship: view.ship,

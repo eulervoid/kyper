@@ -2,8 +2,8 @@
 //! canisters, collecting, salvaging, mining, setting and tending a rig) the one that pays best, in expected credits per
 //! second, travel and the risk of losing it all to an enemy included.
 //!
-//! A pilot judges by what a player could know: what a sealed hatch holds and how much is
-//! left in a rock are reckoned from their tables, not looked up.
+//! A pilot judges by what a player could know: what a sealed hatch holds is reckoned from its
+//! table, not looked up. How rich a rock is shows.
 
 use bevy::prelude::*;
 
@@ -453,8 +453,8 @@ pub(super) fn best_rock_to_drill(
         .map(|(rock, _)| rock)
 }
 
-/// Rocks to drill until the hold is full, the rock dry (as much as one of its kind holds on
-/// average) or the pilot has to leave, in `spare_secs`, each with its rock. The one its own
+/// Rocks to drill until the hold is full or the pilot has to leave, in `spare_secs`, each with
+/// its rock. How fast goes by what the rock yields beside the rigs on it. The one its own
 /// rig drills it leaves to the rig. If its ship can't clamp on, only the one it is on already.
 fn drilling(
     situation: &Situation,
@@ -463,13 +463,11 @@ fn drilling(
 ) -> impl Iterator<Item = (Entity, Job)> {
     let (config, drill_config) = (&world.config, &world.drill_config);
     let clamped = rock_at_work(situation.clamp);
-    let unit_secs = drill_config.unit_ticks as f32 / TICK_HZ as f32;
     world
         .asteroids
         .iter()
-        .filter(move |(rock, position, deposit, ..)| {
-            deposit.reserve > 0
-                && (situation.can_clamp || clamped == Some(*rock))
+        .filter(move |(rock, position, ..)| {
+            (situation.can_clamp || clamped == Some(*rock))
                 && situation.rig.is_none_or(|rig| rig.rock != *rock)
                 && position.0.distance(situation.here) <= config.mine_range
         })
@@ -480,16 +478,15 @@ fn drilling(
                 approach_secs(situation, world, position.0, config.mining_standoff)
                     + config.drill_setup_secs
             };
-            let rock_units =
-                rigs::expected_units(&world.crystal_config, deposit.kind, drill_config.efficiency);
-            let units = (rock_units as f32)
-                .min(situation.crystal_room as f32)
-                .min((spare_secs - setup) / unit_secs);
+            let own_rate = drill_config.rate(deposit.kind);
+            let total_rate = own_rate + rigs::rigs_rate(world, rock, deposit.kind);
+            let rate = deposit.yield_to(own_rate, total_rate).max(1e-6);
+            let units = (situation.crystal_room as f32).min((spare_secs - setup) * rate);
             let job = Job {
                 goal: AiGoal::Mine { asteroid: rock },
                 site: position.0,
                 credits: units * deposit.kind.credits() as f32,
-                secs: setup + units * unit_secs,
+                secs: setup + units / rate,
             };
             (units >= 1.0).then_some((rock, job))
         })

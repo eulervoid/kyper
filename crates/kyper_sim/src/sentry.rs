@@ -291,7 +291,7 @@ pub fn sentry_spot<'a>(
 /// A press of the item button with a sentry kit sets it where the turret points
 /// ([`sentry_spot`]); the kit leaves the hold.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn set_sentries(
+pub(crate) fn set_sentries(
     mut commands: Commands,
     config: Res<SentryConfig>,
     machine_config: Res<MachineConfig>,

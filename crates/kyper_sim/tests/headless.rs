@@ -16168,12 +16168,7 @@ fn an_extracted_ship_brings_out_the_modules_it_found() {
     let mut app = small_arena_app();
     let ship = spawn_outfitted_ship_with_found_pod(&mut app, Vec2::new(0.0, -12.0));
     let transport = spawn_test_transport(&mut app, ship, Vec2::ZERO);
-    app.world_mut().entity_mut(ship).insert(ShipInput {
-        steering: Steering::Absolute {
-            thrust: Vec2::Y * 0.5,
-        },
-        ..default()
-    });
+    start_docking(&mut app, ship, transport);
     run_until(&mut app, 64 * 25, |app| {
         app.world().get_entity(transport).is_err()
     });

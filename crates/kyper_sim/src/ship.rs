@@ -1,7 +1,11 @@
 use avian2d::prelude::*;
-use bevy::{ecs::query::QueryData, prelude::*};
+use bevy::{
+    ecs::{query::QueryData, system::SystemParam},
+    prelude::*,
+};
 use serde::{Deserialize, Serialize};
 
+use crate::ai::{AiConfig, AiPilot};
 use crate::beam::{BeamConfig, TractorBeam};
 use crate::canister::CanisterConfig;
 use crate::canister_mount::CanisterMounts;
@@ -20,7 +24,7 @@ use crate::input::{PointHeading, PreviousShipInput, ShipInput, Steering};
 use crate::item::ItemUse;
 use crate::light::{Exposure, Observable, Sight};
 use crate::loadout::{Haul, Loadout, TakenIn};
-use crate::match_loop::{DeathRule, MatchSettings, MatchState};
+use crate::match_loop::{DeathRule, MatchSettings, MatchState, RunningMatch};
 use crate::obstacle::Obstacles;
 use crate::part_damage::PartConditions;
 use crate::rng::SimRng;
@@ -139,7 +143,8 @@ pub enum Brake {
 #[derive(Component, Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 pub enum ShipInactive {
-    /// `respawn_tick` is `None` with permadeath: out until the next match.
+    /// `respawn_tick` is `None` if it is out until the next match: with permadeath, but for
+    /// AI ships with time for another run ([`AiConfig::next_run`]).
     Destroyed { at: Vec2, respawn_tick: Option<u64> },
     /// In the arms of its transport, which is on its way out of the arena. The run ends
     /// with [`ShipInactive::Extracted`] once it leaves, or [`ShipInactive::Destroyed`] if
@@ -232,12 +237,37 @@ impl ShipConfig {
     pub fn top_turn_rate(&self, angular_acceleration: f32) -> f32 {
         (2.0 * self.turn_spin_up * angular_acceleration).sqrt()
     }
+}
 
-    /// When a ship whose run ends at `tick` comes back, if it does.
-    pub fn respawn_tick(&self, tick: u64, death_rule: DeathRule) -> Option<u64> {
-        match death_rule {
-            DeathRule::Respawn => Some(tick + self.respawn_ticks as u64),
-            DeathRule::Permadeath => None,
+/// Tells when ships whose run ends come back.
+#[derive(SystemParam)]
+pub(crate) struct NextRuns<'w, 's> {
+    tick: Res<'w, SimTick>,
+    config: Res<'w, ShipConfig>,
+    ai_config: Res<'w, AiConfig>,
+    settings: Res<'w, MatchSettings>,
+    running: Res<'w, RunningMatch>,
+    guards: Query<'w, 's, (), With<GuardShip>>,
+    pilots: Query<'w, 's, (), With<AiPilot>>,
+}
+
+impl NextRuns<'_, '_> {
+    /// When `ship`, whose run ends now, comes back, if it does: every ship in a respawn match,
+    /// and in a permadeath match an AI pilot's while there is time for another run
+    /// ([`AiConfig::next_run`]). The Guards send new ships instead (PLAN §9.4).
+    pub(crate) fn respawn_tick(&self, ship: Entity) -> Option<u64> {
+        if self.guards.contains(ship) {
+            return None;
+        }
+        match self.settings.death_rule {
+            DeathRule::Respawn => Some(self.tick.0 + self.config.respawn_ticks as u64),
+            DeathRule::Permadeath => {
+                let next_run = self.ai_config.next_run?;
+                let starts_at = self.tick.0 + next_run.after_ticks as u64;
+                let in_time =
+                    starts_at + next_run.least_left_ticks as u64 <= self.running.end_tick();
+                (self.pilots.contains(ship) && in_time).then_some(starts_at)
+            }
         }
     }
 }
@@ -933,35 +963,20 @@ pub(crate) fn turn_turrets(
 pub(crate) fn destroy_ships(
     mut commands: Commands,
     mut destroyed: MessageReader<Destroyed>,
-    tick: Res<SimTick>,
-    config: Res<ShipConfig>,
-    settings: Res<MatchSettings>,
-    mut ships: Query<
-        (
-            &Position,
-            &mut LinearVelocity,
-            &mut AngularVelocity,
-            Has<GuardShip>,
-        ),
-        With<Ship>,
-    >,
+    next_runs: NextRuns,
+    mut ships: Query<(&Position, &mut LinearVelocity, &mut AngularVelocity), With<Ship>>,
 ) {
     for event in destroyed.read() {
-        let Ok((position, mut lin, mut ang, guard)) = ships.get_mut(event.entity) else {
+        let Ok((position, mut lin, mut ang)) = ships.get_mut(event.entity) else {
             continue;
         };
         lin.0 = Vec2::ZERO;
         ang.0 = 0.0;
-        // The Guards send new ships instead (PLAN §9.4).
-        let respawn_tick = match guard {
-            true => None,
-            false => config.respawn_tick(tick.0, settings.death_rule),
-        };
         commands
             .entity(event.entity)
             .insert(ShipInactive::Destroyed {
                 at: position.0,
-                respawn_tick,
+                respawn_tick: next_runs.respawn_tick(event.entity),
             });
     }
 }
@@ -981,6 +996,7 @@ pub(crate) fn respawn_ships(
             With<crate::grappler::Grappler>,
         )>,
     >,
+    in_play: Query<&Position, (With<Ship>, Without<ShipInactive>)>,
     mut ships: Query<(
         Entity,
         &ShipInactive,
@@ -1015,7 +1031,12 @@ pub(crate) fn respawn_ships(
         }
         lin.0 = Vec2::ZERO;
         ang.0 = 0.0;
-        let hazards: Vec<Vec2> = hazards.iter().map(|position| position.0).collect();
+        // Clear of the other ships like of the hazards, so nobody appears next to one.
+        let hazards: Vec<Vec2> = hazards
+            .iter()
+            .chain(&in_play)
+            .map(|position| position.0)
+            .collect();
         let spawn = find_free_spot(
             &mut rng,
             &spatial,

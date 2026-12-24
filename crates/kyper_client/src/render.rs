@@ -1811,25 +1811,26 @@ fn draw_transports(
                         .resolution(64);
                 }
             }
-            // A load bar beside the hull, filling towards the level at which it leaves,
-            // while it takes cargo. Its shield shows only in how it takes hits
+            // A load bar beside the hull, filling towards the level at which it is full, while
+            // it takes cargo or canisters. Its shield shows only in how it takes hits
             // (`crate::shield`), so there is no hull bar.
-            TransportState::Loading { .. } | TransportState::Hauling { .. }
-                if transport.state.takes_cargo(tick.0) =>
+            TransportState::Waiting { .. }
+            | TransportState::Docking { .. }
+            | TransportState::Loading { .. }
+            | TransportState::Hauling { .. }
+                if transport.state.lets_canisters_aboard(tick.0) =>
             {
                 let start = center + Vec2::new(-config.half_size.y, config.half_size.y + 1.5);
                 let full = Vec2::X * config.half_size.y * 2.0;
-                let filled =
-                    (transport.load().units() as f32 / config.capacity().max(1) as f32).min(1.0);
+                let load = transport.load().units();
+                let capacity = load + transport.room(config.container_capacity);
+                // The two parts side by side: over each other, the one underneath can win.
+                let level = start + full * (load as f32 / capacity.max(1) as f32);
+                gizmos.line(start.extend(BEAM_Z), level.extend(BEAM_Z), CRYSTAL_COLOR);
                 gizmos.line(
-                    start.extend(BEAM_Z),
+                    level.extend(BEAM_Z),
                     (start + full).extend(BEAM_Z),
                     Color::srgba(0.4, 0.4, 0.4, 0.5),
-                );
-                gizmos.line(
-                    start.extend(BEAM_Z),
-                    (start + full * filled).extend(BEAM_Z),
-                    CRYSTAL_COLOR,
                 );
             }
             TransportState::Aborted { .. }

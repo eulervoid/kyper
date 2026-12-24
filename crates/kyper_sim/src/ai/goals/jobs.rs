@@ -10,7 +10,6 @@ use bevy::prelude::*;
 use super::{GoalWorld, Situation, rigs};
 use crate::TICK_HZ;
 use crate::ai::{AiGoal, Leanings};
-use crate::canister::Canister;
 use crate::clamp::Clamp;
 use crate::drill::Drill;
 use crate::pickup::Pickup;
@@ -298,13 +297,16 @@ fn raids(situation: &Situation, world: &GoalWorld) -> impl Iterator<Item = Job> 
         })
 }
 
-/// Canisters near our transport, ours or anyone's, are as good as banked once towed there.
+/// Canisters near our transport, ours or anyone's, are as good as banked once towed there, as
+/// far as they fit.
 fn bank(situation: &Situation, world: &GoalWorld) -> impl Iterator<Item = Job> {
     let ours = world.transports.iter().find(|(_, transport, ..)| {
-        transport.caller == situation.ship && transport.state.collects_canisters(world.tick.0)
+        transport.caller == situation.ship
+            && transport.collects_canisters(world.tick.0, world.transport_config.container_capacity)
     });
-    ours.into_iter()
-        .flat_map(move |(transport, _, transport_position, rotation, ..)| {
+    ours.into_iter().flat_map(
+        move |(our_transport, transport, transport_position, rotation, ..)| {
+            let room = transport.room(world.transport_config.container_capacity);
             world
                 .canisters
                 .iter()
@@ -314,20 +316,22 @@ fn bank(situation: &Situation, world: &GoalWorld) -> impl Iterator<Item = Job> {
                         *rotation,
                         position.0,
                     );
-                    let Canister { crystals, .. } = canister;
-                    (!crystals.is_empty() && tow <= world.config.bank_range).then(|| Job {
+                    let mut crystals = canister.crystals;
+                    let fitting = crystals.take(room);
+                    (!fitting.is_empty() && tow <= world.config.bank_range).then(|| Job {
                         goal: AiGoal::Bank {
                             canister: entity,
-                            transport,
+                            transport: our_transport,
                         },
                         site: position.0,
-                        credits: crystals.credits() as f32,
+                        credits: fitting.credits() as f32,
                         // Towed at half the cruise speed.
                         secs: approach_secs(situation, world, position.0, 0.0)
                             + tow / (world.config.cruise_speed * 0.5),
                     })
                 })
-        })
+        },
+    )
 }
 
 /// Crystals while there is room, and whatever the pilot wants and can make room for.

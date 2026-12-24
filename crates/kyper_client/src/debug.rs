@@ -119,7 +119,8 @@
 //! same shield. `KYPER_TRANSPORT_AT=<x>,<y>` puts a transport there that waits for the local
 //! ship, to look at shields being hit and recharged, or to dock (`KYPER_AIM=0,1
 //! KYPER_HOLD=beam,attach@1.5-1.6` from behind it); `KYPER_TRANSPORT_AT=<x>,<y>,<secs>` has it
-//! warp in after that long (local matches only).
+//! warp in after that long, and `KYPER_TRANSPORT_LOAD=<units>` puts common crystals aboard, to
+//! see how full it is (204 is full; local matches only).
 //! `KYPER_NOTICES=1` keeps the longest notices showing in every view's notice area, and
 //! the longest salvage and canister prompts in its prompt slot, to check that nothing in
 //! the HUD draws over anything else.
@@ -1457,7 +1458,17 @@ fn spawn_own_transport(
             },
         ),
     };
-    commands.spawn(transport_bundle(&config, caller, place, facing, state));
+    let load = std::env::var("KYPER_TRANSPORT_LOAD")
+        .ok()
+        .and_then(|units| units.parse().ok())
+        .unwrap_or(0);
+    let container_capacity = config.container_capacity;
+    commands
+        .spawn(transport_bundle(&config, caller, place, facing, state))
+        .entry::<Transport>()
+        .and_modify(move |mut transport| {
+            transport.stow(Crystals::of(CrystalKind::Common, load), container_capacity);
+        });
 }
 
 /// `KYPER_BREAKUPS`, see the module docs.

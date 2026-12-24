@@ -36,7 +36,7 @@ struct Args {
     #[arg(long)]
     ai: Option<usize>,
     /// Match length in seconds.
-    #[arg(long, default_value_t = 300)]
+    #[arg(long, default_value_t = MatchSettings::default().duration.as_secs())]
     secs: u64,
     /// What happens to a destroyed or extracted ship.
     #[arg(long, value_enum, default_value_t = Death::Permadeath)]

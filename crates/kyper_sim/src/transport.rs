@@ -14,7 +14,8 @@
 //!
 //! Either way, a transport collects loose canisters that come within a few metres of its
 //! hull while it waits or loads: it draws them in and stows their crystals, for its
-//! caller, whoever filled them.
+//! caller, whoever filled them, until its containers are full. Only what a docking ship
+//! brings aboard goes on top.
 //!
 //! The cargo is banked only once the transport leaves the arena, so anyone can shoot it
 //! down on the way: a strong shield ([`Shield`], like a ship's) guards a weak hull, so it
@@ -58,7 +59,7 @@ use crate::part_damage::PartConditions;
 use crate::pickup::{Pickup, PickupConfig};
 use crate::rng::SimRng;
 use crate::seeker::Seeker;
-use crate::ship::{Ship, ShipConfig, ShipInactive};
+use crate::ship::{NextRuns, Ship, ShipInactive};
 use crate::ship_stats::ShipStats;
 use crate::slice::CrossSection;
 use crate::weapon::Weapons;
@@ -362,17 +363,32 @@ impl Transport {
         load
     }
 
-    /// Whether every intact container is full, so it takes no more.
+    /// Units that still fit into its intact containers, each holding `capacity`.
+    pub fn room(&self, capacity: u32) -> u32 {
+        self.containers
+            .iter()
+            .map(|container| match container {
+                Container::Intact { crystals } => capacity.saturating_sub(crystals.units()),
+                Container::Breached => 0,
+            })
+            .sum()
+    }
+
+    /// Whether every intact container is full, so it takes no more over the tether and no
+    /// more canisters.
     pub fn is_full(&self, capacity: u32) -> bool {
-        self.containers.iter().all(|container| match container {
-            Container::Intact { crystals } => crystals.units() >= capacity,
-            Container::Breached => true,
-        })
+        self.room(capacity) == 0
+    }
+
+    /// Whether it collects canisters at `tick`: while its state lets it
+    /// ([`TransportState::lets_canisters_aboard`]) and until it is full.
+    pub fn collects_canisters(&self, tick: u64, capacity: u32) -> bool {
+        self.state.lets_canisters_aboard(tick) && !self.is_full(capacity)
     }
 
     /// Stows `crystals`: each unit goes into the first intact container with room, then,
-    /// once all are full, into the emptiest. Returns what is left over when every container
-    /// is breached.
+    /// once all are full, into the emptiest, as when a ship docks with more than fits.
+    /// Returns what is left over when every container is breached.
     pub fn stow(&mut self, mut crystals: Crystals, capacity: u32) -> Crystals {
         while !crystals.is_empty() {
             let with_room = self.containers.iter().position(|container| {
@@ -529,9 +545,10 @@ impl TransportState {
         }
     }
 
-    /// Whether it collects canisters at `tick`: while it waits, docks or loads at the beacon, and
+    /// Whether canisters may go aboard at `tick`, if there is room
+    /// ([`Transport::collects_canisters`]): while it waits, docks or loads at the beacon, and
     /// while it still takes cargo as it leaves.
-    pub fn collects_canisters(self, tick: u64) -> bool {
+    pub fn lets_canisters_aboard(self, tick: u64) -> bool {
         match self {
             TransportState::Waiting { .. } | TransportState::Docking { .. } => true,
             TransportState::Loading { .. }
@@ -900,8 +917,7 @@ pub(crate) fn fly_transports(
     role: Res<SimRole>,
     time: Res<Time>,
     config: Res<TransportConfig>,
-    ship_config: Res<ShipConfig>,
-    settings: Res<MatchSettings>,
+    next_runs: NextRuns,
     arena: Res<ArenaConfig>,
     spatial: SpatialQuery,
     obstacles: Query<(), Obstacle>,
@@ -1057,7 +1073,7 @@ pub(crate) fn fly_transports(
                         .entity(transport.caller)
                         .insert(ShipInactive::Extracted {
                             banked: load,
-                            respawn_tick: ship_config.respawn_tick(tick.0, settings.death_rule),
+                            respawn_tick: next_runs.respawn_tick(transport.caller),
                         });
                 }
                 true
@@ -1365,7 +1381,7 @@ pub(crate) fn load_over_tethers(
     }
 }
 
-/// The transport that collects canisters (see [`TransportState::collects_canisters`])
+/// The transport that collects canisters (see [`Transport::collects_canisters`])
 /// nearest to `point`, within `range` of its hull: its entity, the nearest hull point and
 /// its velocity.
 fn nearest_collecting_transport<'a>(
@@ -1384,7 +1400,7 @@ fn nearest_collecting_transport<'a>(
     range: f32,
 ) -> Option<(Entity, Vec2, Vec2)> {
     transports
-        .filter(|(_, transport, ..)| transport.state.collects_canisters(tick))
+        .filter(|(_, transport, ..)| transport.collects_canisters(tick, config.container_capacity))
         .map(|(entity, _, position, rotation, velocity)| {
             (
                 entity,
@@ -1425,8 +1441,9 @@ pub(crate) fn pull_canisters(
 }
 
 /// A canister that touches the hull of a transport that collects it goes aboard: its
-/// whole units are stowed in the containers (a full load makes a loading transport leave,
-/// and a hauling one take no more). With every container shot open, it stays outside. Any
+/// crystals are stowed in the containers. If they don't all fit, the transport takes what
+/// does, the most valuable first, and the canister stays outside with the rest. A full load
+/// makes a loading transport leave, and a hauling one take no more. Any
 /// transport takes any canister, so towing a rival's canister to yours banks it for you.
 pub(crate) fn collect_canisters(
     mut commands: Commands,
@@ -1439,9 +1456,9 @@ pub(crate) fn collect_canisters(
         &Rotation,
         &LinearVelocity,
     )>,
-    canisters: Query<(Entity, &Canister, &Position)>,
+    mut canisters: Query<(Entity, &mut Canister, &Position)>,
 ) {
-    for (canister_entity, canister, position) in &canisters {
+    for (canister_entity, mut canister, position) in &mut canisters {
         let collector = nearest_collecting_transport(
             transports.iter(),
             &config,
@@ -1455,15 +1472,14 @@ pub(crate) fn collect_canisters(
         let Ok((_, mut transport, ..)) = transports.get_mut(transport_entity) else {
             continue;
         };
-        let crystals = canister.crystals;
-        let breached = transport
-            .containers
-            .iter()
-            .all(|container| matches!(container, Container::Breached));
-        if breached {
-            continue;
+        let room = transport.room(config.container_capacity);
+        if canister.crystals.units() <= room {
+            transport.stow(canister.crystals, config.container_capacity);
+            commands.entity(canister_entity).despawn();
+        } else {
+            let fitting = canister.crystals.take(room);
+            transport.stow(fitting, config.container_capacity);
         }
-        transport.stow(crystals, config.container_capacity);
         let full = transport.is_full(config.container_capacity);
         if let TransportState::Hauling {
             loads_until_tick, ..
@@ -1472,7 +1488,6 @@ pub(crate) fn collect_canisters(
         {
             *loads_until_tick = tick.0;
         }
-        commands.entity(canister_entity).despawn();
     }
 }
 
@@ -1526,12 +1541,10 @@ pub(crate) fn breach_containers(
 /// with it.
 pub(crate) fn shoot_down_transports(
     mut commands: Commands,
-    tick: Res<SimTick>,
     mut rng: ResMut<SimRng>,
     pickup_config: Res<PickupConfig>,
     crystal_config: Res<CrystalConfig>,
-    ship_config: Res<ShipConfig>,
-    settings: Res<MatchSettings>,
+    next_runs: NextRuns,
     mut destroyed: MessageReader<Destroyed>,
     transports: Query<(&Transport, &Position, &LinearVelocity)>,
     mut ships: Query<(&mut Hold, &mut Weapons, &mut Loadout), With<Ship>>,
@@ -1565,7 +1578,7 @@ pub(crate) fn shoot_down_transports(
                     .entity(transport.caller)
                     .try_insert(ShipInactive::Destroyed {
                         at: position.0,
-                        respawn_tick: ship_config.respawn_tick(tick.0, settings.death_rule),
+                        respawn_tick: next_runs.respawn_tick(transport.caller),
                     });
             }
             TransportState::WarpingIn { .. }

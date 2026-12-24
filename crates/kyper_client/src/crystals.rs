@@ -296,10 +296,10 @@ impl RockGlow {
     /// fair rock.
     fn strength(self) -> f32 {
         match self {
-            RockGlow::Faint => 0.35,
-            RockGlow::Poor => 0.65,
+            RockGlow::Faint => 0.5,
+            RockGlow::Poor => 0.7,
             RockGlow::Fair => 1.0,
-            RockGlow::Rich => 1.35,
+            RockGlow::Rich => 1.3,
             RockGlow::Motherlode => 2.0,
         }
     }

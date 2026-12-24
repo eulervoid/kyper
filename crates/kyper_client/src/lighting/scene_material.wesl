@@ -102,7 +102,7 @@ const CRYSTAL_WARP: f32 = 1.6;
 /// The glow in the rock around the cracks fades out this far (share of a cell) from them.
 const CRYSTAL_HALO_REACH: f32 = 0.12;
 /// How much farther over the rock crystals grow for each step in strength.
-const CRYSTAL_COVERAGE_PER_STRENGTH: f32 = 0.3;
+const CRYSTAL_COVERAGE_PER_STRENGTH: f32 = 0.2;
 /// How dark the crystals' own surface is, under their glow.
 const CRYSTAL_GLASS: f32 = 0.05;
 

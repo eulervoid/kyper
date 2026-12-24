@@ -1992,9 +1992,12 @@ const POINTER_EDGE_INSET: f32 = 24.0;
 
 /// How an edge pointer is drawn.
 #[derive(Clone, Copy)]
-enum PointerWeight {
+enum PointerStyle {
     /// Three hairlines.
     Hairline,
+    /// Hairlines with a gem in place of the shaft: tells the crystals' amber from the zones'
+    /// orange.
+    Gem,
     /// Half again as big, each line three pixels wide: for what must catch the eye.
     Bold,
 }
@@ -2051,7 +2054,7 @@ impl<'a> EdgePointers<'a> {
         gizmos: &mut Gizmos<PointerGizmos<VIEW>>,
         target: Vec2,
         color: Color,
-        weight: PointerWeight,
+        style: PointerStyle,
     ) {
         let Ok(screen) = self
             .camera
@@ -2067,19 +2070,23 @@ impl<'a> EdgePointers<'a> {
         let limit = Vec2::select(offset.cmpgt(Vec2::ZERO), max - center, center - min);
         let scale = (limit / offset.abs()).min_element();
         let direction = offset.normalize();
-        let (size, strokes): (f32, &[f32]) = match weight {
-            PointerWeight::Hairline => (1.0, &[0.0]),
-            PointerWeight::Bold => (1.5, &[-1.0, 0.0, 1.0]),
+        let (size, strokes): (f32, &[f32]) = match style {
+            PointerStyle::Hairline | PointerStyle::Gem => (1.0, &[0.0]),
+            PointerStyle::Bold => (1.5, &[-1.0, 0.0, 1.0]),
         };
         let tip = center + offset * scale;
         let head_base = tip - direction * POINTER_HEAD_LENGTH * size;
         let tail = head_base - direction * POINTER_SHAFT * size;
         let side = direction.perp() * POINTER_HEAD_LENGTH * size;
-        let lines = [
-            [tail, tip],
-            [head_base - side, tip],
-            [head_base + side, tip],
-        ];
+        let mut lines = vec![[head_base - side, tip], [head_base + side, tip]];
+        match style {
+            PointerStyle::Hairline | PointerStyle::Bold => lines.push([tail, tip]),
+            PointerStyle::Gem => {
+                let middle = head_base.midpoint(tail);
+                let corners = [head_base, middle + side, tail, middle - side];
+                lines.extend((0..4).map(|index| [corners[index], corners[(index + 1) % 4]]));
+            }
+        }
         for [from, to] in lines {
             // Strokes side by side, a pixel apart across the line.
             let across = (to - from).normalize_or_zero().perp();
@@ -2133,7 +2140,7 @@ fn draw_evac_pointers<const VIEW: usize>(
             &mut gizmos,
             target,
             evac_color(transport.caller == view.ship),
-            PointerWeight::Hairline,
+            PointerStyle::Hairline,
         );
     }
 }
@@ -2171,7 +2178,7 @@ fn draw_track_pointers<const VIEW: usize>(
                 .map(|corner| (target + corner * TRACK_MARK_RADIUS).extend(BEAM_Z));
             gizmos.linestrip(corners.into_iter().chain([corners[0]]), color);
         } else {
-            pointers.draw(&mut gizmos, target, color, PointerWeight::Bold);
+            pointers.draw(&mut gizmos, target, color, PointerStyle::Bold);
         }
     }
 }
@@ -2199,7 +2206,7 @@ fn draw_guard_arrival_pointers<const VIEW: usize>(
             &mut gizmos,
             position.0,
             crate::guards::GUARD_ACCENT,
-            PointerWeight::Bold,
+            PointerStyle::Bold,
         );
     }
 }
@@ -2226,12 +2233,12 @@ fn draw_zone_pointers<const VIEW: usize>(
     };
     let color = Color::from(ZONE_COLOR.to_linear() * 4.0);
     for zone in &zones {
-        pointers.draw(&mut gizmos, zone.centre(), color, PointerWeight::Hairline);
+        pointers.draw(&mut gizmos, zone.centre(), color, PointerStyle::Hairline);
         draw_zone_rim(&mut gizmos, zone, color);
     }
 }
 
-/// Towards each motherlode out of view a hairline arrow at the view's edge, in its crystals'
+/// Towards each motherlode out of view an arrow with a gem at the view's edge, in its crystals'
 /// colour: everyone knows where they are.
 fn draw_motherlode_pointers<const VIEW: usize>(
     mut gizmos: Gizmos<PointerGizmos<VIEW>>,
@@ -2257,7 +2264,7 @@ fn draw_motherlode_pointers<const VIEW: usize>(
                 &mut gizmos,
                 position.0,
                 crystal_color(deposit.kind),
-                PointerWeight::Hairline,
+                PointerStyle::Gem,
             );
         }
     }

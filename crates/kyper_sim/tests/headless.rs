@@ -2936,7 +2936,8 @@ fn biggest_rock(app: &mut App) -> Option<Entity> {
 }
 
 /// Shooting a small, rich rock to dust with the strongest mining tool, never missing, knocks
-/// some crystals out, but fewer than a drill gets in the same time.
+/// some crystals out, but far fewer on average than a drill gets in the same time. (Each piece
+/// rounds to whole units by chance, so a single small rock may give a few more.)
 #[test]
 fn shooting_a_rock_gets_less_out_of_it_than_drilling() {
     let outcomes = on_several_seeds(|seed| {
@@ -2962,10 +2963,13 @@ fn shooting_a_rock_gets_less_out_of_it_than_drilling() {
         (loose_units(&mut app) as f32, drilled)
     });
     println!("shot out, drilled meanwhile: {outcomes:?}");
-    for (shot_out, drilled) in &outcomes {
-        assert!(shot_out < drilled, "{shot_out} shot out, {drilled} drilled");
-    }
-    assert!(outcomes.iter().any(|(shot_out, _)| *shot_out > 0.0));
+    let shot_out: f32 = outcomes.iter().map(|(shot_out, _)| shot_out).sum();
+    let drilled: f32 = outcomes.iter().map(|(_, drilled)| drilled).sum();
+    assert!(shot_out > 0.0);
+    assert!(
+        shot_out < 0.7 * drilled,
+        "{shot_out} shot out, {drilled} drilled"
+    );
 }
 
 /// Every match has one or two motherlodes: big rocks that keep four rigs busy.
@@ -7076,12 +7080,9 @@ fn ai_leaves_with_a_half_full_hold_before_time_out() {
 fn ai_drills_the_rock_that_yields_more() {
     for rigs_on_first in [0, 3] {
         let mut app = empty_app();
-        // It doesn't go and look who drills there.
-        app.world_mut()
-            .resource_mut::<AiConfig>()
-            .noise_search_ticks = 0;
-        let first = spawn_test_asteroid(&mut app, Vec2::new(0.0, 25.0), 4.0);
-        let second = spawn_test_asteroid(&mut app, Vec2::new(0.0, -25.0), 4.0);
+        // Too far off to hear the rigs, or it would go and look.
+        let first = spawn_test_asteroid(&mut app, Vec2::new(0.0, 70.0), 4.0);
+        let second = spawn_test_asteroid(&mut app, Vec2::new(0.0, -70.0), 4.0);
         app.update();
         set_deposit_feeding(&mut app, first, CrystalKind::Common, 1.0);
         set_deposit_feeding(&mut app, second, CrystalKind::Common, 0.7);

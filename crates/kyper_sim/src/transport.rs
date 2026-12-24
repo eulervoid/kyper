@@ -64,7 +64,7 @@ use crate::ship_end::ShipEnd;
 use crate::ship_stats::ShipStats;
 use crate::slice::CrossSection;
 use crate::weapon::Weapons;
-use crate::{SimRole, SimSet, SimTick, is_authoritative};
+use crate::{SimSet, SimTick, is_authoritative};
 
 #[derive(Resource, Reflect, Debug, Clone)]
 #[reflect(Resource)]
@@ -646,6 +646,7 @@ pub(crate) fn plugin(app: &mut App) {
             (
                 warp_in_transports.run_if(is_authoritative),
                 fly_transports,
+                warp_out_transports.run_if(is_authoritative),
                 run_docking,
                 carry_callers,
                 (materialise_transports, cover_ships_in_arms),
@@ -923,12 +924,9 @@ type Obstacle = Or<(With<CrossSection>, With<Canister>, With<Mine>, With<Seeker>
 const HEADING_SAMPLES_PER_SIDE: u32 = 6;
 
 pub(crate) fn fly_transports(
-    mut commands: Commands,
     tick: Res<SimTick>,
-    role: Res<SimRole>,
     time: Res<Time>,
     config: Res<TransportConfig>,
-    next_runs: NextRuns,
     arena: Res<ArenaConfig>,
     spatial: SpatialQuery,
     obstacles: Query<(), Obstacle>,
@@ -945,17 +943,7 @@ pub(crate) fn fly_transports(
         ),
         Without<Ship>,
     >,
-    mut ships: Query<
-        (
-            Option<&ShipInactive>,
-            &mut Haul,
-            &mut Hold,
-            &mut Weapons,
-            &mut Loadout,
-            &PartConditions,
-        ),
-        With<Ship>,
-    >,
+    ships: Query<Option<&ShipInactive>, With<Ship>>,
     ship_stats: Query<&ShipStats>,
 ) {
     let dt = time.delta_secs().max(1e-6);
@@ -965,7 +953,7 @@ pub(crate) fn fly_transports(
     {
         let caller_active = ships
             .get(transport.caller)
-            .is_ok_and(|(inactive, ..)| inactive.is_none());
+            .is_ok_and(|inactive| inactive.is_none());
         let hull = Hull {
             config: &config,
             arena: &arena,
@@ -1066,17 +1054,39 @@ pub(crate) fn fly_transports(
                 ..*transport
             });
         }
-        // Leaving transports warp out at the arena edge.
+    }
+}
+
+/// Leaving transports warp out at the arena edge, which banks their load and ends the run of
+/// a caller aboard. Authoritative.
+fn warp_out_transports(
+    mut commands: Commands,
+    tick: Res<SimTick>,
+    next_runs: NextRuns,
+    arena: Res<ArenaConfig>,
+    transports: Query<(Entity, &Transport, &Position, &LinearVelocity), Without<Ship>>,
+    mut ships: Query<
+        (
+            &mut Haul,
+            &mut Hold,
+            &mut Weapons,
+            &mut Loadout,
+            &PartConditions,
+        ),
+        With<Ship>,
+    >,
+) {
+    for (entity, transport, position, velocity) in &transports {
         let at_edge = !arena.is_inside(ArenaPart::Whole, position.0, 0.0)
             && arena.nearest_edge(position.0).outward.dot(velocity.0) > 0.0;
-        if !at_edge || !role.is_authoritative() {
+        if !at_edge {
             continue;
         }
         // What its intact containers hold is banked.
         let load = transport.load();
         let warped_out = match transport.state {
             TransportState::Departing { .. } => {
-                if let Ok((_, mut haul, mut hold, mut weapons, mut loadout, parts)) =
+                if let Ok((mut haul, mut hold, mut weapons, mut loadout, parts)) =
                     ships.get_mut(transport.caller)
                 {
                     haul.extract(load, &mut hold, &mut weapons, &mut loadout, parts);
@@ -1091,7 +1101,7 @@ pub(crate) fn fly_transports(
             }
             // The caller stays in the arena; only its load is banked.
             TransportState::Hauling { .. } => {
-                if let Ok((_, mut haul, ..)) = ships.get_mut(transport.caller) {
+                if let Ok((mut haul, ..)) = ships.get_mut(transport.caller) {
                     haul.extracted.crystals.add(load);
                 }
                 true

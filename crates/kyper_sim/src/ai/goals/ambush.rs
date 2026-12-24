@@ -37,6 +37,9 @@ pub(super) fn ambush(situation: &Situation, world: &GoalWorld, spare_secs: f32) 
         .filter(|&&prey| !situation.gave_up_on(prey))
         .filter_map(|&prey| {
             let (position, .., guard) = world.ships.get(prey).ok()?;
+            if guard.is_none() && !situation.judgement.is_enemy(prey) {
+                return None;
+            }
             let distance = position.0.distance(here);
             let rich = is_rich(situation, prey, position.0, world);
             let near = distance <= config.engage_range;

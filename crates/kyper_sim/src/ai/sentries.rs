@@ -39,6 +39,25 @@ pub(super) type SentryQuery<'w, 's> = Query<
 >;
 
 impl KnownSentry {
+    /// The sentry `entity` as the pilot sees it now.
+    pub(super) fn seen(
+        entity: Entity,
+        tick: SimTick,
+        position: &Position,
+        rotation: &Rotation,
+        velocity: &LinearVelocity,
+        spin: &AngularVelocity,
+    ) -> Self {
+        Self {
+            entity,
+            seen_tick: tick.0,
+            seen_at: position.0,
+            velocity: velocity.0,
+            facing: rotation.as_radians(),
+            spin: spin.0,
+        }
+    }
+
     /// Where it is by now, as far as its last sighting tells.
     pub fn position(&self, tick: SimTick) -> Vec2 {
         self.seen_at + self.velocity * self.secs_since(tick)
@@ -83,13 +102,7 @@ pub(super) fn remember_sentries(
     known.extend(sight.visible.iter().filter_map(|&entity| {
         let (machine, hostile_to, position, rotation, velocity, spin) =
             sentries.get(entity).ok()?;
-        endangers(machine, hostile_to, pilot).then(|| KnownSentry {
-            entity,
-            seen_tick: tick.0,
-            seen_at: position.0,
-            velocity: velocity.0,
-            facing: rotation.as_radians(),
-            spin: spin.0,
-        })
+        endangers(machine, hostile_to, pilot)
+            .then(|| KnownSentry::seen(entity, tick, position, rotation, velocity, spin))
     }));
 }

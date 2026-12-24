@@ -19,6 +19,7 @@ use crate::asteroid::AsteroidShape;
 use crate::geometry::convex_distance;
 use crate::guards::GuardScout;
 use crate::light::{Sight, blocked_by_cross_section};
+use crate::machine::Machine;
 use crate::mine::{Mine, MineConfig};
 use crate::obstacle::IsObstacle;
 use crate::scavenger::Nest;
@@ -162,7 +163,7 @@ pub(crate) struct Airspace<'w, 's> {
     sentry_config: Res<'w, SentryConfig>,
     spatial: SpatialQuery<'w, 's>,
     sections: Query<'w, 's, (), With<CrossSection>>,
-    /// In plain view wherever they are, and nests, which have to be seen.
+    /// In plain view wherever they are, and nests and machines, which have to be seen.
     bodies: Query<
         'w,
         's,
@@ -174,8 +175,9 @@ pub(crate) struct Airspace<'w, 's> {
             Option<&'static LinearVelocity>,
             Option<&'static AsteroidShape>,
             Has<Nest>,
+            Has<Machine>,
         ),
-        (IsObstacle, Without<GuardScout>),
+        (Or<(IsObstacle, With<Machine>)>, Without<GuardScout>),
     >,
     mines: Query<'w, 's, &'static Position, (With<Mine>, Without<GuardScout>)>,
 }
@@ -305,9 +307,9 @@ impl Airspace<'_, '_> {
             .aabb_intersections_with_aabb(area)
             .into_iter()
             .filter_map(|entity| {
-                let (position, rotation, collider, aabb, velocity, rock, is_nest) =
+                let (position, rotation, collider, aabb, velocity, rock, is_nest, is_machine) =
                     self.bodies.get(entity).ok()?;
-                if is_nest && !craft.sight.visible.contains(&entity) {
+                if (is_nest || is_machine) && !craft.sight.visible.contains(&entity) {
                     return None;
                 }
                 // The box may lie off the body's origin, so to its farthest corner.

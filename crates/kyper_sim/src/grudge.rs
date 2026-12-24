@@ -6,7 +6,8 @@
 //! beam ([`Custody`](crate::canister::Custody)). A machine's collectors count as the machine.
 //! It lasts [`SentryConfig::grudge_ticks`] from the last time. Ships that run into each other
 //! have only the one that closed in to blame, so ramming a neighbour doesn't turn one's
-//! sentries on it. Only the authority keeps them; what everyone may know is [`HostileTo`].
+//! sentries on it. Peaceful AI pilots go by them too, as far as they see the offender at it
+//! (`ai/foes.rs`). Only the authority keeps them; what everyone may know is [`HostileTo`].
 
 use bevy::prelude::*;
 
@@ -26,7 +27,8 @@ use crate::{SimSet, SimTick, is_authoritative};
 struct Grudge {
     holder: Name,
     against: Name,
-    until_tick: u64,
+    /// When `against` last did it harm.
+    last_tick: u64,
 }
 
 /// The grudges ships hold, by `Name` like the owners of machines, oldest first.
@@ -34,8 +36,8 @@ struct Grudge {
 pub(crate) struct Grudges(Vec<Grudge>);
 
 impl Grudges {
-    /// `holder` holds a grudge against `against` until `until_tick`, or on until then.
-    fn hold(&mut self, holder: &Name, against: &Name, until_tick: u64) {
+    /// `against` did `holder` harm at `tick`.
+    fn hold(&mut self, holder: &Name, against: &Name, tick: SimTick) {
         if holder == against {
             return;
         }
@@ -44,13 +46,20 @@ impl Grudges {
             .iter_mut()
             .find(|grudge| grudge.holder == *holder && grudge.against == *against);
         match known {
-            Some(grudge) => grudge.until_tick = until_tick,
+            Some(grudge) => grudge.last_tick = tick.0,
             None => self.0.push(Grudge {
                 holder: holder.clone(),
                 against: against.clone(),
-                until_tick,
+                last_tick: tick.0,
             }),
         }
+    }
+
+    /// Whether `against` did `holder` harm at `tick` or later.
+    pub(crate) fn was_harmed_since(&self, holder: &Name, against: &Name, tick: u64) -> bool {
+        self.0.iter().any(|grudge| {
+            grudge.holder == *holder && grudge.against == *against && grudge.last_tick >= tick
+        })
     }
 }
 
@@ -83,8 +92,9 @@ fn hold_grudges(
     tugs: Query<&Tug>,
     canisters: Query<&Canister>,
 ) {
-    let until_tick = tick.0 + u64::from(config.grudge_ticks);
-    grudges.0.retain(|grudge| tick.0 < grudge.until_tick);
+    grudges
+        .0
+        .retain(|grudge| tick.0 < grudge.last_tick + u64::from(config.grudge_ticks));
     for hit in damage.read() {
         let is_to_blame = match hit.kind {
             DamageKind::Force
@@ -115,7 +125,7 @@ fn hold_grudges(
                 machines.get(machine).ok()?.owner.ship()
             });
         if let Some(harmed) = harmed {
-            grudges.hold(harmed, offender, until_tick);
+            grudges.hold(harmed, offender, *tick);
         }
     }
     for (offender, beam, packing, input, mounts) in &ships {
@@ -148,7 +158,7 @@ fn hold_grudges(
             .filter_map(|machine| machine.owner.ship())
             .chain(taken);
         for owner in owners {
-            grudges.hold(owner, offender, until_tick);
+            grudges.hold(owner, offender, *tick);
         }
     }
 }

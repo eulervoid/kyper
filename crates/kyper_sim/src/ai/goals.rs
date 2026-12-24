@@ -8,7 +8,8 @@ mod ambush;
 mod extraction;
 mod finish;
 mod jobs;
-pub(super) mod rigs;
+pub(super) mod operation;
+mod thefts;
 
 use avian2d::prelude::*;
 use bevy::ecs::system::SystemParam;
@@ -17,13 +18,15 @@ use rand::RngExt;
 
 use super::combat::{StationaryFighter, is_charging};
 use super::flying::safe_surface;
+use super::foes::{Judgement, update_foes};
 use super::gear::gear_grade;
 use super::hiding::{HidingPlaces, Suspicion, update_suspicions};
 use super::loot::LootSense;
 use super::routes::RouteMap;
 use super::sentries::{KnownSentry, SentryQuery, remember_sentries};
 use super::{
-    AiConfig, AiGoal, AiPilot, FledRival, FleeReason, GivenUp, Leanings, OwnRig, Progress,
+    AiConfig, AiGoal, AiPilot, Alarm, FledRival, FleeReason, GivenUp, Leanings, OwnMachine,
+    Progress, Stance,
 };
 use crate::SimTick;
 use crate::arena::{ArenaConfig, ArenaPart};
@@ -33,26 +36,29 @@ use crate::canister_mount::CanisterMounts;
 use crate::clamp::Clamp;
 use crate::crystal::CrystalDeposit;
 use crate::decoy::Decoy;
+use crate::depot::DepotConfig;
 use crate::drill::DrillConfig;
 use crate::extraction_zone::ExtractionZone;
 use crate::fitting::Fitting;
 use crate::grappler::Grappler;
+use crate::grudge::Grudges;
 use crate::guards::{GuardConfig, GuardScout, GuardShip, firepower};
 use crate::health::{Health, Shield};
 use crate::hold::{Hold, HoldConfig, Thing};
 use crate::inventory::InventoryConfig;
 use crate::item::{ItemConfig, ItemKind, ItemUse};
 use crate::light::{Contact, ContactKind, Exposure, LightConfig, Sight};
-use crate::machine::{Machine, MachineConfig};
+use crate::machine::{Machine, MachineAlarm, MachineBodies, MachineConfig};
 use crate::match_loop::{MatchSettings, RunningMatch};
 use crate::megastructure::MegastructureFootprint;
+use crate::mooring::MooringRoom;
 use crate::noise::{Noise, Noises};
 use crate::pickup::Pickup;
-use crate::rig::{Rig, RigConfig, RigKind};
+use crate::rig::{RigConfig, RigKind};
 use crate::rng::SimRng;
 use crate::salvage::{Derelict, HatchContents, Salvage, SalvageConfig};
 use crate::seeker::Seeker;
-use crate::sentry::SentryConfig;
+use crate::sentry::{SentriesAtWork, SentryConfig};
 use crate::ship::{Ship, ShipInactive};
 use crate::ship_end::ShipEndConfig;
 use crate::ship_stats::{ModuleConfig, ShipOutput, ShipStats};
@@ -170,7 +176,15 @@ pub(crate) struct GoalWorld<'w, 's> {
         ),
     >,
     zones: Query<'w, 's, (Entity, &'static ExtractionZone)>,
-    rigs: Query<'w, 's, (Entity, &'static Machine), With<Rig>>,
+    machines: Query<'w, 's, (Entity, &'static Machine, &'static Position)>,
+    rotations: Query<'w, 's, &'static Rotation, With<Machine>>,
+    machine_bodies: MachineBodies<'w>,
+    mooring_room: MooringRoom<'w, 's>,
+    depot_config: Res<'w, DepotConfig>,
+    sentries_at_work: Query<'w, 's, &'static SentriesAtWork>,
+    /// Who did whom harm, of which a pilot notices what it sees ([`super::foes`]).
+    grudges: Res<'w, Grudges>,
+    ship_names: Query<'w, 's, &'static Name, With<Ship>>,
     decoys: Query<'w, 's, &'static Decoy>,
 }
 
@@ -202,6 +216,8 @@ struct Situation<'a> {
     name: &'a Name,
     /// How its temperament shifts the weights it decides by.
     leanings: &'a Leanings,
+    /// Whom it takes for an enemy.
+    judgement: Judgement<'a>,
     /// The goal it chose last time.
     goal: AiGoal,
     here: Vec2,
@@ -223,7 +239,7 @@ struct Situation<'a> {
     sense: LootSense<'a>,
     /// The weapons it fights with.
     arsenal: Arsenal,
-    /// How full its hold is (0..1), a mining rig aboard left out.
+    /// How full its hold is (0..1), the machines aboard left out.
     fill: f32,
     /// How full (0..1) it has to be for it to leave.
     evacuate_fill: f32,
@@ -238,8 +254,10 @@ struct Situation<'a> {
     enemies: Vec<Vec2>,
     /// The enemy it would fight ([`target_enemy`]).
     enemy: Option<Entity>,
-    /// The mining rig it set.
-    rig: Option<OwnRig>,
+    /// The machines it set up.
+    machines: &'a [OwnMachine],
+    /// Where one of its machines raised the alarm lately.
+    alarm: Option<Vec2>,
     /// What it gave up on for now.
     given_up: &'a [GivenUp],
     /// The stronger rival it fled lately.
@@ -280,12 +298,29 @@ impl Situation<'_> {
                     Isometry2d::new(position.0, Rot2::from(*rotation)),
                     self.here,
                     self.sentries,
+                    |surface| self.is_clear_of_machines(world, surface.point),
                     &world.config,
                     &world.sentry_config,
                     *world.tick,
                 )
                 .is_some()
             })
+    }
+
+    /// Whether no machine it set up or sees stands so near `spot` that it would be in the way.
+    fn is_clear_of_machines(&self, world: &GoalWorld, spot: Vec2) -> bool {
+        world.machines.iter().all(|(entity, machine, position)| {
+            position.0.distance(spot) >= operation::machine_spacing(machine.kind)
+                || !self.sight.visible.contains(&entity)
+                    && !self.machines.iter().any(|own| own.machine == entity)
+        })
+    }
+
+    /// Whether it knows of an enemy so near `spot` that work there would be dangerous.
+    fn has_enemy_near(&self, world: &GoalWorld, spot: Vec2) -> bool {
+        self.enemies
+            .iter()
+            .any(|enemy| enemy.distance(spot) <= world.config.danger_range)
     }
 
     /// Whether an enemy at `watcher` can't see the pilot, as far as it can tell.
@@ -315,6 +350,7 @@ impl Situation<'_> {
 pub(crate) fn choose_goals(
     world: GoalWorld,
     mut rng: ResMut<SimRng>,
+    mut alarms: MessageReader<MachineAlarm>,
     mut pilots: Query<
         (
             (Entity, &Name),
@@ -331,6 +367,16 @@ pub(crate) fn choose_goals(
     >,
 ) {
     let (tick, config) = (world.tick.0, &world.config);
+    for alarm in alarms.read() {
+        for ((_, name), mut pilot, ..) in &mut pilots {
+            if *name == alarm.owner {
+                pilot.alarm = Some(Alarm {
+                    kind: alarm.kind,
+                    tick,
+                });
+            }
+        }
+    }
     for (
         (ship, name),
         mut pilot,
@@ -364,11 +410,34 @@ pub(crate) fn choose_goals(
             config.sentry_memory_ticks,
         );
         let arsenal = Arsenal::of(weapons, hold, &world.weapon_configs);
-        pilot.rig = pilot
-            .rig
-            .and_then(|rig| rigs::look_after(name, rig, here, sight, survey, &world));
-        let heard = noise_heard(ship, name, here, sight, &world);
-        let enemies = known_enemies(sight, &world);
+        update_foes(
+            &mut pilot.foes,
+            name,
+            sight,
+            &world.grudges,
+            |ship| world.ship_names.get(ship).ok(),
+            *world.tick,
+            config,
+            world.sentry_config.grudge_ticks,
+        );
+        let judgement = Judgement {
+            stance: leanings.stance,
+            foes: &pilot.foes.clone(),
+        };
+        // Before it forgets the one that is gone.
+        let alarm = pilot
+            .alarm
+            .filter(|alarm| tick < alarm.tick + config.alarm_ticks as u64)
+            .and_then(|alarm| {
+                operation::place_of_alarm(&pilot.machines, alarm.kind, sight, &world)
+            });
+        operation::update_machines(&mut pilot.machines, name, here, sight, survey, &world);
+        // A peaceful one goes about its business.
+        let heard = match leanings.stance {
+            Stance::Hostile => noise_heard(ship, name, here, sight, &world),
+            Stance::Peaceful => None,
+        };
+        let enemies = known_enemies(sight, judgement, &world);
         update_suspicions(
             &mut pilot.suspicions,
             enemies
@@ -411,6 +480,7 @@ pub(crate) fn choose_goals(
             ship,
             name,
             leanings,
+            judgement,
             goal: pilot.goal,
             here,
             hold,
@@ -433,15 +503,16 @@ pub(crate) fn choose_goals(
                 gear_worth: config.gear_worth,
             },
             arsenal,
-            fill: fill_without_rig(hold, &world.hold_config),
+            fill: fill_without_machines(hold, &world.hold_config),
             evacuate_fill: config.evacuate_fill * leanings.evacuate_fill,
             crystal_room: hold.room_for_crystals(&world.hold_config),
             cargo_credits: cargo_credits(hold, mounts),
             clamp,
             salvage,
             enemies,
-            enemy: target_enemy(here, sight, arsenal, leanings, &world),
-            rig: pilot.rig,
+            enemy: target_enemy(here, sight, arsenal, leanings, judgement, &world),
+            machines: &pilot.machines,
+            alarm,
             given_up: &pilot.given_up,
             fled_rival: pilot.fled_rival,
             sentries: &pilot.sentries,
@@ -464,13 +535,16 @@ pub(crate) fn choose_goals(
             .or_else(|| take_cover(&situation, &world))
             .or_else(|| ambush::ambush(&situation, &world, spare_secs))
             .or_else(|| engage(&situation, &world))
-            .or_else(|| rigs::fetch_before_leaving(&situation, &world, spare_secs))
-            .or_else(|| rigs::pack_before_leaving(&situation, &world, spare_secs))
+            .or_else(|| answer_alarm(&situation, &world))
+            .or_else(|| operation::fetch_before_leaving(&situation, &world, spare_secs))
+            .or_else(|| operation::pack_before_leaving(&situation, &world, spare_secs))
             .or_else(|| extraction::leave(&situation, &world, way_out, spare_secs))
             .or_else(|| shoot_scavenger(&situation, &world))
             .or_else(|| search(&situation, &world))
+            .or_else(|| operation::complete(&situation, &world, spare_secs))
             .or_else(|| extraction::stash(&situation, &world, way_out))
             .or_else(|| jobs::best_job(&situation, &world, spare_secs))
+            .or_else(|| operation::guard(&situation, &world))
             .or_else(|| extraction::leave_with_precious_cargo(&situation, &world, way_out))
             .unwrap_or_else(|| wander(&situation, &world, &mut rng));
         // The reaction time holds for the items it fights and flees with, too.
@@ -535,14 +609,16 @@ fn nearest(here: Vec2, candidates: impl Iterator<Item = (Entity, Vec2)>) -> Opti
         .min_by(|a, b| a.1.total_cmp(&b.1))
 }
 
-/// How full `hold` is (0..1) with what the pilot collects. A rig is heavy, and counted
-/// in, it would send the pilot home with that many crystals less.
-fn fill_without_rig(hold: &Hold, config: &HoldConfig) -> f32 {
-    let rigs_grams: u32 = RigKind::ALL
+/// How full `hold` is (0..1) with what the pilot collects. Machines are heavy, and counted
+/// in, they would send the pilot home with that many crystals less.
+fn fill_without_machines(hold: &Hold, config: &HoldConfig) -> f32 {
+    let machines_grams: u32 = RigKind::ALL
         .into_iter()
-        .map(|rig| hold.count(rig.item()) * config.grams(Thing::Item(rig.item())))
+        .map(RigKind::item)
+        .chain([ItemKind::CanisterDepot, ItemKind::SentryKit])
+        .map(|item| hold.count(item) * config.grams(Thing::Item(item)))
         .sum();
-    let load = hold.load_grams(config).saturating_sub(rigs_grams);
+    let load = hold.load_grams(config).saturating_sub(machines_grams);
     (load as f32 / hold.capacity_grams().max(1) as f32).min(1.0)
 }
 
@@ -556,16 +632,22 @@ fn cargo_credits(hold: &Hold, mounts: &CanisterMounts) -> f32 {
     (hold.crystals().credits() + hold.materials().credits() + valuables + mounted) as f32
 }
 
-/// Where the ships in sight are, and where it expects those it lost sight of.
-fn known_enemies(sight: &Sight, world: &GoalWorld) -> Vec<Vec2> {
+/// Where the enemies in sight are, and where it expects those it lost sight of.
+fn known_enemies(sight: &Sight, judgement: Judgement, world: &GoalWorld) -> Vec<Vec2> {
+    let is_enemy = |ship| {
+        let is_guard = matches!(world.ships.get(ship), Ok((.., Some(_))));
+        is_guard || judgement.is_enemy(ship)
+    };
     let seen = sight
         .visible
         .iter()
+        .filter(|&&ship| is_enemy(ship))
         .filter_map(|&e| world.ships.get(e).ok())
         .map(|(position, ..)| position.0);
     let remembered = sight
         .contacts
         .iter()
+        .filter(|contact| is_enemy(contact.ship))
         .map(|contact| contact.search_point(&world.light_config));
     seen.chain(remembered).collect()
 }
@@ -578,6 +660,7 @@ fn target_enemy(
     sight: &Sight,
     arsenal: Arsenal,
     leanings: &Leanings,
+    judgement: Judgement,
     world: &GoalWorld,
 ) -> Option<Entity> {
     sight
@@ -588,7 +671,8 @@ fn target_enemy(
             let reach = match guard {
                 // Seldom anything to gain from those, and they come in squads.
                 Some(_) => world.config.engage_range,
-                None => rival_range(leanings, &world.config),
+                None if judgement.is_enemy(e) => rival_range(leanings, &world.config),
+                None => return None,
             };
             let distance = p.0.distance(here);
             if distance > reach {
@@ -1015,8 +1099,22 @@ fn engage(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
     })
 }
 
+/// An alarm of one of its machines: to look for the trouble there, whatever it was at. Once it
+/// sees who does it, it fights or flees them. Not on its way out, nor where it just fled a
+/// stronger rival.
+fn answer_alarm(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
+    let leaving = matches!(
+        situation.goal,
+        AiGoal::CallTransport { .. } | AiGoal::Evacuate { .. }
+    );
+    let post = situation
+        .alarm
+        .filter(|&place| !leaving && !situation.is_near_fled_rival(world, place))?;
+    Some(AiGoal::Guard { post })
+}
+
 /// The nearest noise since the pilot last thought whose source it can't see. Its own decoys
-/// and rig are loud too, but nothing to look for.
+/// and machines are loud too, but nothing to look for.
 fn noise_heard(
     ship: Entity,
     name: &Name,
@@ -1033,7 +1131,7 @@ fn noise_heard(
                 .decoys
                 .get(source)
                 .is_ok_and(|decoy| decoy.owner == ship);
-            !own_decoy && !rigs::is_own_rig(name, world, source)
+            !own_decoy && !operation::is_own(name, world, source)
         })
         .copied()
 }

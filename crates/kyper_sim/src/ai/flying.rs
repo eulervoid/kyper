@@ -11,12 +11,13 @@ use super::combat::{
     preferred_distance, strafe_direction,
 };
 use super::goals::Arsenal;
+use super::goals::operation::machine_spacing;
 use super::hiding::HidingPlaces;
 use super::loot::{LootSense, Room};
 use super::progress::{GivenUp, Outcome, Progress};
 use super::sentries::KnownSentry;
 use super::steering::{Airspace, Craft, FlightCourse};
-use super::{AiConfig, AiGoal, AiPilot, AmbushApproach, Finish, OwnRig};
+use super::{AiConfig, AiGoal, AiPilot, AmbushApproach, Finish, OwnMachine};
 use crate::arena::ArenaConfig;
 use crate::asteroid::Asteroid;
 use crate::beam::{BeamConfig, TractorBeam};
@@ -31,8 +32,8 @@ use crate::health::{Health, Shield};
 use crate::hold::{Hold, HoldConfig, Thing};
 use crate::input::{CarriedCanister, InventoryAction, ShipInput, Steering};
 use crate::inventory::{InventoryConfig, within_reach};
-use crate::item::ItemKind;
 use crate::light::Sight;
+use crate::machine::{Machine, MachineBodies, MachineBody, MachineKind};
 use crate::megastructure::{MegastructureOpenings, MegastructureSegment};
 use crate::pickup::Pickup;
 use crate::rocket::RocketConfig;
@@ -65,6 +66,7 @@ pub(super) struct FlightWorld<'w, 's> {
     airspace: Airspace<'w, 's>,
     hiding: HidingPlaces<'w, 's>,
     spatial: SpatialQuery<'w, 's>,
+    machine_bodies: MachineBodies<'w>,
     obstacles: Query<'w, 's, (), Or<(With<Asteroid>, With<MegastructureSegment>)>>,
     bodies: Query<'w, 's, (&'static Position, Option<&'static LinearVelocity>)>,
     ships: Query<'w, 's, (&'static Shield, &'static Weapons), With<Ship>>,
@@ -102,6 +104,16 @@ pub(super) struct FlightWorld<'w, 's> {
     zones: Query<'w, 's, &'static ExtractionZone>,
     grapplers: Query<'w, 's, &'static Grappler>,
     rocks: Query<'w, 's, &'static Position, With<Asteroid>>,
+    machines: Query<
+        'w,
+        's,
+        (
+            Entity,
+            &'static Machine,
+            &'static Position,
+            &'static Rotation,
+        ),
+    >,
 }
 
 impl FlightWorld<'_, '_> {
@@ -133,13 +145,16 @@ impl FlightWorld<'_, '_> {
                     .inflate(-self.config.zone_inset * 2.0);
                 Some(here.clamp(inner.min, inner.max))
             }
-            AiGoal::SetRig { .. }
+            AiGoal::SetMachine { .. }
             | AiGoal::TendRig { .. }
-            | AiGoal::PackRig { .. }
+            | AiGoal::PackMachine { .. }
+            | AiGoal::StealMachine { .. }
+            | AiGoal::TakeCanister { .. }
             | AiGoal::Collect { .. }
             | AiGoal::Salvage { .. }
             | AiGoal::Mine { .. } => goal.errand().and_then(|target| self.destination(target)),
             AiGoal::Wander { point } => Some(point),
+            AiGoal::Guard { post } => Some(post),
             // In a hurry, close by, or not to be hidden anyway.
             AiGoal::Idle
             | AiGoal::ShootSeeker { .. }
@@ -175,9 +190,12 @@ impl FlightWorld<'_, '_> {
             | AiGoal::CallTransport { .. }
             | AiGoal::Evacuate { .. }
             | AiGoal::Stash { .. }
-            | AiGoal::SetRig { .. }
+            | AiGoal::SetMachine { .. }
             | AiGoal::TendRig { .. }
-            | AiGoal::PackRig { .. }
+            | AiGoal::PackMachine { .. }
+            | AiGoal::StealMachine { .. }
+            | AiGoal::TakeCanister { .. }
+            | AiGoal::Guard { .. }
             | AiGoal::Bank { .. }
             | AiGoal::Collect { .. }
             | AiGoal::Salvage { .. }
@@ -211,8 +229,8 @@ struct Cockpit<'a> {
     clamp: &'a Clamp,
     /// Whether it held Attach last tick: clamping and docking act on a fresh press.
     attach_held: bool,
-    /// The mining rig it set.
-    rig: Option<OwnRig>,
+    /// The machines it set up.
+    machines: &'a [OwnMachine],
     sense: LootSense<'a>,
     /// The active weapon.
     weapon: WeaponKind,
@@ -355,7 +373,7 @@ pub(super) fn fly_to_goals(
             beam,
             clamp,
             attach_held: input.attach,
-            rig: pilot.rig,
+            machines: &pilot.machines,
             sense: LootSense {
                 hold,
                 weapons,
@@ -432,11 +450,21 @@ pub(super) fn fly_to_goals(
             AiGoal::CallTransport { zone } => call_transport(&cockpit, &world, &mut next, zone),
             AiGoal::Evacuate { transport } => evacuate(&cockpit, &world, &mut next, transport),
             AiGoal::Stash { canister } => stash(&cockpit, &world, &mut next, canister),
-            AiGoal::SetRig { rock } => set_rig(&cockpit, &world, &mut next, rock, &pilot.sentries),
-            AiGoal::TendRig { rock, canister } => {
-                tend_rig(&cockpit, &world, &mut next, rock, canister)
+            AiGoal::SetMachine {
+                kind,
+                rock,
+                surface,
+            } => set_machine(&cockpit, &world, &mut next, kind, rock, surface),
+            AiGoal::TendRig { rig, canister } => {
+                tend_rig(&cockpit, &world, &mut next, rig, canister)
             }
-            AiGoal::PackRig { rig } => pack_rig(&cockpit, &world, &mut next, rig),
+            AiGoal::PackMachine { machine } | AiGoal::StealMachine { machine } => {
+                pack_machine(&cockpit, &world, &mut next, machine)
+            }
+            AiGoal::TakeCanister { canister } => {
+                take_canister(&cockpit, &world, &mut next, canister)
+            }
+            AiGoal::Guard { post } => guard(&cockpit, &world, &mut next, post),
             AiGoal::Raid { transport } => raid(&cockpit, &world, &mut next, transport),
             AiGoal::Bank {
                 canister,
@@ -450,11 +478,12 @@ pub(super) fn fly_to_goals(
             AiGoal::Wander { point } => wander(&cockpit, &world, &mut next, point),
         };
 
-        let mining = if let AiGoal::Mine { asteroid } | AiGoal::SetRig { rock: asteroid } = goal {
-            Some(asteroid)
-        } else {
-            None
-        };
+        let mining =
+            if let AiGoal::Mine { asteroid } | AiGoal::SetMachine { rock: asteroid, .. } = goal {
+                Some(asteroid)
+            } else {
+                None
+            };
         // A fresh press lets go of a rock the pilot no longer mines, or is done drilling.
         let lets_go = match *clamp {
             Clamp::Approaching { .. }
@@ -1133,52 +1162,73 @@ fn stash(
     }
 }
 
-/// To within the rig's reach of the rock, turret on it, the beam off: it would tear the rig
-/// off. `items` sets the rig.
-fn set_rig(
+/// To within reach of the spot on the rock, turret on it, the beam off: it would tear the
+/// machine off. `items` sets it.
+fn set_machine(
     cockpit: &Cockpit,
     world: &FlightWorld,
     next: &mut ShipInput,
+    kind: MachineKind,
     rock: Entity,
-    sentries: &[KnownSentry],
+    surface: Vec2,
 ) -> FlightCourse {
+    /// How far (m) to the side of the spot a pilot stays to set a depot: with its collectors it
+    /// needs all the room above it.
+    const BESIDE_A_DEPOT: f32 = 6.5;
     let config = &world.config;
-    let Some(surface) = nearest_safe_surface(cockpit.here, world, rock, sentries) else {
+    let Some(surface) = surface_near(world, rock, surface) else {
         return FlightCourse::STOP;
     };
     next.aim = surface.point - cockpit.here;
-    let station = surface.off(config.mining_standoff);
+    let side = surface.normal.perp();
+    let aside = match kind {
+        MachineKind::CanisterDepot => {
+            side * BESIDE_A_DEPOT.copysign((cockpit.here - surface.point).dot(side))
+        }
+        MachineKind::Rig(_) | MachineKind::Sentry | MachineKind::Synthesizer => Vec2::ZERO,
+    };
+    let station = surface.off(config.mining_standoff) + aside;
     let speed = config.cruise_speed * 0.6;
     cockpit.steer(world, cockpit.velocity, station, speed, 6.0)
 }
 
-/// Back to the rig's side of its rock; once it sees a canister there, beam it and reel it onto
-/// a free mount, or empty it into the hold.
+/// Back to the rig's side of its rock; once it sees a canister there, take that.
 fn tend_rig(
     cockpit: &Cockpit,
     world: &FlightWorld,
     next: &mut ShipInput,
-    rock: Entity,
+    rig: Entity,
     canister: Option<Entity>,
 ) -> FlightCourse {
     let config = &world.config;
-    let speed = config.cruise_speed * 0.6;
-    let Some((canister, target)) =
-        canister.and_then(|canister| Some((canister, world.bodies.get(canister).ok()?.0.0)))
+    if let Some(canister) = canister.filter(|canister| world.canisters.contains(*canister)) {
+        return take_canister(cockpit, world, next, canister);
+    }
+    let Some(surface) = cockpit
+        .machines
+        .iter()
+        .find(|own| own.machine == rig)
+        .and_then(|own| surface_near(world, own.rock, own.anchor))
     else {
-        let Some(rig) = cockpit
-            .rig
-            .filter(|rig| rig.rock == rock)
-            .and_then(|rig| surface_near(world, rock, rig.surface))
-        else {
-            return FlightCourse::STOP;
-        };
-        let station = rig.off(config.mining_standoff * 2.0);
-        let course = cockpit.steer(world, cockpit.velocity, station, config.cruise_speed, 6.0);
-        next.aim = rig.point - cockpit.here;
-        return course;
+        return FlightCourse::STOP;
     };
-    next.aim = target - cockpit.here;
+    let station = surface.off(config.mining_standoff * 2.0);
+    next.aim = surface.point - cockpit.here;
+    cockpit.steer(world, cockpit.velocity, station, config.cruise_speed, 6.0)
+}
+
+/// Beam the canister and reel it onto a free mount, or empty it into the hold.
+fn take_canister(
+    cockpit: &Cockpit,
+    world: &FlightWorld,
+    next: &mut ShipInput,
+    canister: Entity,
+) -> FlightCourse {
+    let config = &world.config;
+    let Ok((target, _)) = world.bodies.get(canister) else {
+        return FlightCourse::STOP;
+    };
+    next.aim = target.0 - cockpit.here;
     next.beam = beam_onto(
         cockpit.beam,
         canister,
@@ -1203,36 +1253,42 @@ fn tend_rig(
                 });
         }
     }
-    cockpit.steer(world, cockpit.velocity, target, speed, 6.0)
+    let speed = config.cruise_speed * 0.6;
+    cockpit.steer(world, cockpit.velocity, target.0, speed, 6.0)
 }
 
-/// Back to its rig, beam it, throw out what has to go to make room for it, and hold still
-/// while it packs it up.
-fn pack_rig(
+/// Where it gets at the machine, its own or a rival's, beam it, throw out what has to go to make
+/// room for it, and hold still while it packs it up.
+fn pack_machine(
     cockpit: &Cockpit,
     world: &FlightWorld,
     next: &mut ShipInput,
-    rig: Entity,
+    machine: Entity,
 ) -> FlightCourse {
+    /// This near (m) to its station it starts.
+    const NEAR_ENOUGH: f32 = 4.0;
     let config = &world.config;
-    let surface = cockpit
-        .rig
-        .and_then(|own_rig| surface_near(world, own_rig.rock, own_rig.surface));
-    let (Ok((target, _)), Some(surface)) = (world.bodies.get(rig), surface) else {
+    let Ok((_, what, target, rotation)) = world.machines.get(machine) else {
         return FlightCourse::STOP;
     };
-    next.aim = target.0 - cockpit.here;
-    next.beam = beam_onto(
-        cockpit.beam,
-        rig,
-        cockpit.barrel,
-        next.aim,
-        config.fire_tolerance,
-        world.beam_config.range * 0.5,
-    );
-    if cockpit.beam.target() == Some(rig) {
+    let body = world.machine_bodies.of(what.kind);
+    let access = PackingAccess::to(what.kind, body, target, rotation, cockpit.here, config);
+    let station = access.station;
+    next.aim = access.spot - cockpit.here;
+    // The station turns with the rock, but once it has the machine it stays.
+    let on_beam = cockpit.beam.target() == Some(machine);
+    next.beam = (on_beam || station.distance(cockpit.here) <= NEAR_ENOUGH)
+        && beam_onto(
+            cockpit.beam,
+            machine,
+            cockpit.barrel,
+            next.aim,
+            config.fire_tolerance,
+            world.beam_config.range * 0.5,
+        );
+    if on_beam {
         next.brake = true;
-        match cockpit.sense.room_for(Thing::Item(ItemKind::MiningRig)) {
+        match cockpit.sense.room_for(Thing::Item(what.kind.item())) {
             Room::Fits => next.attach = true,
             // A press acts once, so it lets go every other tick to press again.
             Room::Drop(action) if world.tick.0.is_multiple_of(2) => next.inventory = Some(action),
@@ -1240,9 +1296,60 @@ fn pack_rig(
         }
         return FlightCourse::STOP;
     }
-    let station = surface.off(config.mining_standoff * 2.0);
     let speed = config.cruise_speed * 0.6;
     cockpit.steer(world, cockpit.velocity, station, speed, 6.0)
+}
+
+/// How a pilot gets at a machine to pack it up, with nothing beside it in the way of the beam.
+pub(super) struct PackingAccess {
+    /// Where it holds still.
+    pub station: Vec2,
+    /// What its beam takes hold of.
+    pub spot: Vec2,
+}
+
+impl PackingAccess {
+    /// Off its outer end; one with moorings, where collectors wait off that end, from the side
+    /// nearer to `here`, above the canisters.
+    pub fn to(
+        kind: MachineKind,
+        body: &MachineBody,
+        position: &Position,
+        rotation: &Rotation,
+        here: Vec2,
+        config: &AiConfig,
+    ) -> Self {
+        /// How far (m) below its outer end the beam takes hold of its flank.
+        const BELOW_THE_END: f32 = 0.5;
+        let (spot, away) = match kind {
+            MachineKind::Rig(_) | MachineKind::Sentry => (Vec2::ZERO, Vec2::Y),
+            MachineKind::CanisterDepot | MachineKind::Synthesizer => {
+                let side = (rotation.inverse() * (here - position.0)).x.signum();
+                (Vec2::Y * (body.half_size.y - BELOW_THE_END), Vec2::X * side)
+            }
+        };
+        Self {
+            station: position.0 + *rotation * (spot + away * config.mining_standoff * 1.8),
+            spot: position.0 + *rotation * spot,
+        }
+    }
+}
+
+/// To its post, quietly, then hold still there, looking around.
+fn guard(cockpit: &Cockpit, world: &FlightWorld, next: &mut ShipInput, post: Vec2) -> FlightCourse {
+    let course = cockpit.steer(
+        world,
+        cockpit.velocity,
+        post,
+        world.config.cruise_speed,
+        6.0,
+    );
+    next.aim = if course.velocity.length() > 1.0 {
+        course.velocity
+    } else {
+        cockpit.barrel
+    };
+    course
 }
 
 /// Keep pace at a standoff on our side, lead it and keep up a steady fire.
@@ -1441,7 +1548,7 @@ fn mine(
 ) -> FlightCourse {
     let config = &world.config;
     let here = cockpit.here;
-    let Some(surface) = nearest_safe_surface(here, world, asteroid, sentries) else {
+    let Some(surface) = nearest_safe_surface(cockpit, world, asteroid, sentries) else {
         return FlightCourse::STOP;
     };
     next.aim = surface.point - here;
@@ -1507,19 +1614,27 @@ fn mine(
     }
 }
 
-/// The surface of `rock` nearest to `here` that none of `sentries` covers.
+/// The surface of `rock` nearest to the pilot that none of `sentries` covers, clear of the
+/// machines there.
 fn nearest_safe_surface(
-    here: Vec2,
+    cockpit: &Cockpit,
     world: &FlightWorld,
     rock: Entity,
     sentries: &[KnownSentry],
 ) -> Option<RockSurface> {
     let (position, rotation, section) = world.asteroids.get(rock).ok()?;
+    let is_clear_of_machines = |surface: &RockSurface| {
+        world.machines.iter().all(|(entity, machine, position, _)| {
+            position.0.distance(surface.point) >= machine_spacing(machine.kind)
+                || !cockpit.sight.visible.contains(&entity)
+        })
+    };
     safe_surface(
         section,
         Isometry2d::new(position.0, Rot2::from(*rotation)),
-        here,
+        cockpit.here,
         sentries,
+        is_clear_of_machines,
         &world.config,
         &world.sentry_config,
         *world.tick,
@@ -1557,13 +1672,13 @@ fn wander(
 /// A point on a rock's surface and the outward normal there, both in world space.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct RockSurface {
-    point: Vec2,
-    normal: Vec2,
+    pub point: Vec2,
+    pub normal: Vec2,
 }
 
 impl RockSurface {
     /// The surface of the rock at `rock` nearest to `local_point` (in its frame).
-    fn nearest(section: &CrossSection, rock: Isometry2d, local_point: Vec2) -> Option<Self> {
+    pub fn nearest(section: &CrossSection, rock: Isometry2d, local_point: Vec2) -> Option<Self> {
         let (point, normal) = section.nearest_surface(local_point)?;
         Some(Self {
             point: rock * point,
@@ -1577,7 +1692,7 @@ impl RockSurface {
     }
 
     /// Whether no sentry the pilot knows of covers it while it mines here.
-    fn is_safe(
+    pub fn is_safe(
         &self,
         sentries: &[KnownSentry],
         config: &AiConfig,
@@ -1592,12 +1707,15 @@ impl RockSurface {
 }
 
 /// The surface of a rock nearest to `here` where a ship has room to mine, out of a tight
-/// bay, and no sentry the pilot knows of covers it while it does.
+/// bay, `has_room` for whatever it wants there, and no sentry the pilot knows of covers it
+/// while it does.
+#[expect(clippy::too_many_arguments)]
 pub(super) fn safe_surface(
     section: &CrossSection,
     rock: Isometry2d,
     here: Vec2,
     sentries: &[KnownSentry],
+    has_room: impl Fn(&RockSurface) -> bool,
     config: &AiConfig,
     sentry_config: &SentryConfig,
     tick: SimTick,
@@ -1610,6 +1728,7 @@ pub(super) fn safe_surface(
         let station = rock.inverse() * surface.off(config.mining_standoff);
         section.distance(station) >= config.mining_standoff * ROOM
             && surface.is_safe(sentries, config, sentry_config, tick)
+            && has_room(surface)
     };
     let nearest = RockSurface::nearest(section, rock, rock.inverse() * here)?;
     if is_safe(&nearest) {

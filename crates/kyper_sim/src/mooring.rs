@@ -175,27 +175,39 @@ pub(crate) struct MooringRoom<'w, 's> {
 }
 
 impl MooringRoom<'_, '_> {
-    /// Whether the machine at `pose` would have room for its canisters and collectors.
-    pub fn is_free(&self, moorings: &Moorings, pose: Isometry2d) -> bool {
-        self.is_clear(pose, moorings.footprint(&self.canister_config))
+    /// Whether the machine at `pose` would have room for its canisters and collectors, among the
+    /// bodies in `filter`.
+    pub fn is_free(
+        &self,
+        moorings: &Moorings,
+        pose: Isometry2d,
+        filter: &SpatialQueryFilter,
+    ) -> bool {
+        self.is_clear(pose, moorings.footprint(&self.canister_config), filter)
     }
 
     /// Whether nothing solid is where its `body` would be.
-    pub fn is_free_for_body(&self, body: &MachineBody, pose: Isometry2d) -> bool {
+    pub fn is_free_for_body(
+        &self,
+        body: &MachineBody,
+        pose: Isometry2d,
+        filter: &SpatialQueryFilter,
+    ) -> bool {
         self.is_clear(
             pose,
             Rect::from_center_half_size(Vec2::ZERO, body.half_size),
+            filter,
         )
     }
 
-    fn is_clear(&self, pose: Isometry2d, room: Rect) -> bool {
+    fn is_clear(&self, pose: Isometry2d, room: Rect, filter: &SpatialQueryFilter) -> bool {
         !self
             .spatial
             .shape_intersections(
                 &Collider::rectangle(room.width(), room.height()),
                 pose * room.center(),
                 pose.rotation.as_radians(),
-                &SpatialQueryFilter::default(),
+                filter,
             )
             .into_iter()
             .any(|entity| self.in_the_way.contains(entity))

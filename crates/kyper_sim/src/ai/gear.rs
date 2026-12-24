@@ -1,6 +1,6 @@
 //! What an AI ship starts a match with (`docs/PLAN.md` §8, §11.4): a weapon, a fitting of
-//! its own modules and now and then a mining rig or a prospector, rolled at random, most of
-//! it common and a little rare. It is owned, so a kill drops it (§3.3), and better modules make
+//! its own modules, a miner's machines and now and then a mining rig or a prospector, rolled at
+//! random, most of it common and a little rare. It is owned, so a kill drops it (§3.3), and better modules make
 //! a pilot bolder.
 
 use bevy::prelude::*;
@@ -27,7 +27,10 @@ pub struct StartingGearOdds {
     pub jets: Vec<(f32, Jets)>,
     pub cores: Vec<(f32, Core)>,
     pub stern_engines: Vec<(f32, Engine)>,
-    /// The chance (0–1) that it carries a mining rig in its hold.
+    /// The mining rigs a miner starts its operation with, and what it has for it besides.
+    pub miners_rigs: usize,
+    pub miners_support: Vec<(f32, ItemKind)>,
+    /// The chance (0–1) that any other carries a mining rig in its hold.
     pub mining_rig_chance: f64,
     /// Likewise a prospector.
     pub prospector_chance: f64,
@@ -66,7 +69,8 @@ impl Default for StartingGearOdds {
                 (0.03, Core::Fusion),
             ],
             stern_engines: vec![(0.9, Engine::Large), (0.1, Engine::Vectored)],
-            // One ship in a match of four, on average: prospectors twice as often.
+            miners_rigs: 2,
+            miners_support: vec![(0.5, ItemKind::CanisterDepot), (0.5, ItemKind::SentryKit)],
             mining_rig_chance: 0.2,
             prospector_chance: 0.1,
         }
@@ -84,10 +88,11 @@ impl StartingGearOdds {
         match temperament {
             Temperament::Balanced => {}
             // Room for crystals, and the tools to get them.
-            Temperament::Prospector => {
+            Temperament::Miner => {
                 favour(&mut odds.weapons, WeaponKind::MiningLaser, 5.0);
                 favour(&mut odds.shapes, StockFitting::Heavy, 4.0);
-                odds.mining_rig_chance = (odds.mining_rig_chance * 2.0).min(1.0);
+                // It has no mounts for canisters.
+                favour(&mut odds.shapes, StockFitting::Light, 0.0);
                 odds.prospector_chance = (odds.prospector_chance * 4.0).min(1.0);
             }
             // Quick to a spill, and away from it.
@@ -140,15 +145,23 @@ impl StartingGearOdds {
     }
 
     /// The items it carries in its hold.
-    pub fn roll_items(&self, rng: &mut SimRng) -> Vec<ItemKind> {
-        [
-            (self.mining_rig_chance, ItemKind::MiningRig),
-            (self.prospector_chance, ItemKind::Prospector),
-        ]
-        .into_iter()
-        .filter(|(chance, _)| rng.random_bool(chance.clamp(0.0, 1.0)))
-        .map(|(_, kind)| kind)
-        .collect()
+    pub fn roll_items(&self, temperament: Temperament, rng: &mut SimRng) -> Vec<ItemKind> {
+        let mut items = match temperament {
+            Temperament::Miner => std::iter::repeat_n(ItemKind::MiningRig, self.miners_rigs)
+                .chain(pick(&self.miners_support, rng))
+                .collect(),
+            Temperament::Balanced
+            | Temperament::Scavenger
+            | Temperament::Hunter
+            | Temperament::Ghost => {
+                let has_rig = rng.random_bool(self.mining_rig_chance.clamp(0.0, 1.0));
+                Vec::from_iter(has_rig.then_some(ItemKind::MiningRig))
+            }
+        };
+        if rng.random_bool(self.prospector_chance.clamp(0.0, 1.0)) {
+            items.push(ItemKind::Prospector);
+        }
+        items
     }
 }
 
@@ -211,7 +224,7 @@ mod tests {
         assert!((20..200).contains(&rare), "{rare} of 1000 rare");
     }
 
-    /// A hunter mostly brings a better gun than the cannon, a prospector the mining laser and
+    /// A hunter mostly brings a better gun than the cannon, a miner the mining laser and
     /// cargo pods.
     #[test]
     fn starting_gear_suits_the_temperament() {
@@ -234,12 +247,12 @@ mod tests {
             let modules = fitting.spine().modules();
             modules.iter().filter(|&&m| m == Module::CargoPod).count() >= 2
         };
-        let (hunter, prospector) = (Temperament::Hunter, Temperament::Prospector);
+        let (hunter, miner) = (Temperament::Hunter, Temperament::Miner);
         assert!(share(hunter, better_gun) > 0.5);
-        assert!(share(prospector, better_gun) < 0.3);
-        assert!(share(prospector, laser) > 0.4);
+        assert!(share(miner, better_gun) < 0.3);
+        assert!(share(miner, laser) > 0.4);
         assert!(share(hunter, laser) < 0.1);
-        assert!(share(prospector, big_hold) > 2.0 * share(hunter, big_hold));
+        assert!(share(miner, big_hold) > 2.0 * share(hunter, big_hold));
     }
 
     #[test]

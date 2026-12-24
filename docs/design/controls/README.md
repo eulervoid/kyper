@@ -1,0 +1,19 @@
+# Controls screen
+
+What every button and key does, and changing it (`docs/PLAN.md` §3.2,
+`kyper_client/src/controls_screen.rs`; the drawings are in `icons/devices`).
+
+- `controller-xbox.png`, `controller-playstation@2x.png`: a row has the focus, and what it is on
+  lights up in the drawing.
+- `controller-playstation-waiting.png`: a row waits for its button.
+- `controller-switch-swapped.png`: the brake took X from swapping weapons; both are marked.
+- `keyboard-mouse.png`: the keys in use stand out.
+- `in-match-menu.png`, `in-match-split-screen.png`: the menu with its CONTROLS button, and the
+  screen over a split-screen match, for the device that opened the menu.
+
+Screenshots: `KYPER_QUICKSTART=settings KYPER_CONTROLLER=xbox|playstation|switch
+KYPER_PRESS=up,enter,...` (no `KYPER_CONTROLLER` for the keyboard), with a fresh
+`KYPER_PROFILE_DIR`, as changes are saved there; in a match `KYPER_QUICKSTART=1 KYPER_MENU=1
+KYPER_PRESS=down,down,down,down,down,down,enter`. All drawings at once: the `device_sheet` test with
+`KYPER_DEVICE_SHEET=/tmp/sheet.rgba`, then `magick -size 1160x2800 -depth 8 rgba:/tmp/sheet.rgba
+sheet.png`.

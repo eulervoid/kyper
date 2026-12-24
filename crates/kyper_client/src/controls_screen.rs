@@ -64,6 +64,7 @@ pub fn plugin(app: &mut App) {
                 focus_screen,
                 link_items,
                 (
+                    show_viewer,
                     show_controller_type,
                     show_rows,
                     show_reset_all,
@@ -94,7 +95,7 @@ pub struct OpenControls {
     viewer: InputDevice,
     page: ControlsPage,
     capture: Capture,
-    /// What the last press on a row did, until the focus moves on.
+    /// What the last change did, until the focus moves on.
     news: PromptText,
 }
 
@@ -258,6 +259,10 @@ struct NewsLine;
 #[derive(Component)]
 struct KeyHintLine;
 
+/// Names the player who works the screen, and their device.
+#[derive(Component)]
+struct ViewerLine;
+
 /// Keeps the mouse off everything while the screen waits for a press.
 #[derive(Component)]
 struct MouseShield;
@@ -265,6 +270,7 @@ struct MouseShield;
 /// The panel is where the base station's is, and as large.
 const PANEL_SIZE: Vec2 = base_station::PANEL_SIZE;
 const NEWS_HEIGHT: f32 = 30.0;
+const KEY_HINTS_HEIGHT: f32 = 14.0;
 const ROW_HEIGHT: f32 = 20.0;
 const MARK_SIZE: f32 = 5.0;
 
@@ -319,7 +325,6 @@ fn show_screen(
     mut commands: Commands,
     screen: Res<ControlsScreen>,
     font: Res<UiFont>,
-    roster: Res<Roster>,
     state: Res<State<GameState>>,
     device: PageDevice,
     roots: Query<(Entity, &ControlsRoot)>,
@@ -344,10 +349,6 @@ fn show_screen(
         }
         return;
     };
-    let player = roster
-        .local_devices()
-        .position(|device| device == open.viewer)
-        .map_or(1, |index| index + 1);
     let mut root = commands.spawn((
         Name::new("Controls screen"),
         ControlsRoot(open.page),
@@ -370,7 +371,7 @@ fn show_screen(
             node.flex_shrink = 0.0;
         });
         panel.with_children(|panel| {
-            spawn_header(panel, &font, open.page, player);
+            spawn_header(panel, &font, open.page);
             panel.spawn(ui::rule());
             panel
                 .spawn(Node {
@@ -414,6 +415,12 @@ fn show_screen(
                 PromptText::default(),
                 font.text("", TEXT_SIZE, colors::EMPHASIS),
                 TextLayout::no_wrap(),
+                // Kept free while there are none.
+                Node {
+                    height: px(KEY_HINTS_HEIGHT),
+                    flex_shrink: 0.0,
+                    ..default()
+                },
             ));
         });
         if *state.get() != GameState::Match {
@@ -435,12 +442,7 @@ fn show_screen(
     });
 }
 
-fn spawn_header(
-    panel: &mut ChildSpawnerCommands,
-    font: &UiFont,
-    open_page: ControlsPage,
-    player: usize,
-) {
+fn spawn_header(panel: &mut ChildSpawnerCommands, font: &UiFont, open_page: ControlsPage) {
     panel
         .spawn(Node {
             column_gap: px(GAP / 2.0),
@@ -482,7 +484,8 @@ fn spawn_header(
                     .observe(show_clicked_page);
             }
             header.spawn((
-                font.text(format!("P{player}"), TEXT_SIZE, colors::LOCAL_PLAYER),
+                ViewerLine,
+                font.text("", TEXT_SIZE, colors::LOCAL_PLAYER),
                 Node {
                     margin: UiRect::left(auto()),
                     ..default()
@@ -636,6 +639,22 @@ fn show_clicked_page(
     {
         open.page = page;
         open.news = PromptText::default();
+    }
+}
+
+fn show_viewer(
+    screen: Res<ControlsScreen>,
+    roster: Res<Roster>,
+    mut lines: Query<&mut Text, With<ViewerLine>>,
+) {
+    let Some(open) = screen.opened() else { return };
+    let player = roster
+        .local_devices()
+        .position(|device| device == open.viewer)
+        .map_or(1, |index| index + 1);
+    for mut line in &mut lines {
+        let shown = format!("P{player} {}", ui::device_name(open.viewer));
+        ui::set_text(&mut line, shown);
     }
 }
 
@@ -1046,23 +1065,22 @@ fn show_news(
     }
 }
 
-/// Dims RESET ALL while there is nothing to reset. It keeps the focus, so it isn't disabled.
+/// Dims RESET ALL while there is nothing to reset. It can still have the focus, so it isn't
+/// disabled.
 fn show_reset_all(
-    focus: Res<InputFocus>,
-    device: PageDevice,
-    buttons: Query<(Entity, &Children), With<ResetAllButton>>,
     mut commands: Commands,
+    device: PageDevice,
+    buttons: Query<&Children, With<ResetAllButton>>,
+    resting_colors: Query<&ui::RestingColor>,
 ) {
     let Some(set) = device.set() else { return };
-    for (button, children) in &buttons {
-        let color = match device.bindings.of_set(set).has_changes() {
-            true => colors::TEXT,
-            false => colors::SECONDARY_TEXT,
-        };
-        if focus.is_changed() || device.screen.is_changed() || focus.get() != Some(button) {
-            for &child in children {
-                commands.entity(child).insert(ui::RestingColor(color));
-            }
+    let color = match device.bindings.of_set(set).has_changes() {
+        true => colors::TEXT,
+        false => colors::SECONDARY_TEXT,
+    };
+    for &caption in buttons.iter().flatten() {
+        if resting_colors.get(caption).map(|resting| resting.0) != Ok(color) {
+            commands.entity(caption).insert(ui::RestingColor(color));
         }
     }
 }

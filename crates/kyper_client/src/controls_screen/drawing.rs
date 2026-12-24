@@ -1,6 +1,7 @@
 //! The drawing of the page's device, with what each part does in flight at its leaders. What the
 //! focused row is on lights up.
 
+use bevy::image::TRANSPARENT_IMAGE_HANDLE;
 use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
 
@@ -66,7 +67,7 @@ pub(super) fn spawn_drawing(column: &mut ChildSpawnerCommands) {
                 drawing.spawn((
                     kind,
                     DrawingLayer::default(),
-                    ImageNode::default().with_color(color),
+                    ImageNode::new(TRANSPARENT_IMAGE_HANDLE).with_color(color),
                     Node {
                         position_type: PositionType::Absolute,
                         width: percent(100),
@@ -146,7 +147,8 @@ pub(super) fn draw_device(
                 ui_scale,
             } => part.map(|part| device.draw_lit(part, *ui_scale)),
         };
-        image.image = drawn.map_or(Handle::default(), |drawn| images.add(drawn));
+        // The default image is white.
+        image.image = drawn.map_or(TRANSPARENT_IMAGE_HANDLE, |drawn| images.add(drawn));
         *layer = wanted;
     }
 }

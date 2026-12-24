@@ -19,6 +19,7 @@ use bevy::window::PrimaryWindow;
 use bevy_enhanced_input::prelude::EnhancedInputPlugin;
 
 use super::*;
+use crate::base_station::click::click;
 use crate::bindings::{BoundInput, ShipAction, ShipBindings};
 use crate::device_takeover;
 use crate::match_menu::MatchMenu;
@@ -348,6 +349,51 @@ fn keys_and_mouse_buttons_take_actions() {
     let brake = input(&app, BindingSet::KeyboardMouse, ShipAction::Brake);
     assert_eq!(brake, Some(BoundInput::Mouse(MouseButton::Back)));
     assert_eq!(opened(&app).capture, Capture::Off);
+}
+
+/// With the mouse alone: a click on a row, a click as its new input, and one on RESET. The shield
+/// keeps the second one off the row under it.
+#[test]
+fn the_mouse_changes_and_resets() {
+    let mut app = app();
+    open(&mut app, KEYBOARD);
+    focus_on(&mut app, ShipAction::Brake);
+    let row = app.world().resource::<InputFocus>().get().unwrap();
+    let shield = |app: &mut App| {
+        let world = app.world_mut();
+        let mut shields = world.query_filtered::<&Node, With<MouseShield>>();
+        shields.single(world).unwrap().display
+    };
+    assert_eq!(shield(&mut app), Display::None);
+    click(&mut app, row);
+    app.update();
+    assert!(waits(&app));
+    assert_eq!(shield(&mut app), Display::Flex);
+    for (state, display) in [
+        (ButtonState::Pressed, Display::Flex),
+        (ButtonState::Released, Display::None),
+    ] {
+        app.world_mut().write_message(MouseButtonInput {
+            button: MouseButton::Left,
+            state,
+            window: Entity::PLACEHOLDER,
+        });
+        app.update();
+        assert_eq!(shield(&mut app), display);
+    }
+    let keyboard = BindingSet::KeyboardMouse;
+    let left = BoundInput::Mouse(MouseButton::Left);
+    assert_eq!(input(&app, keyboard, ShipAction::Brake), Some(left));
+
+    let children = app.world().get::<Children>(row).unwrap();
+    let reset = children
+        .iter()
+        .find(|&part| app.world().get::<RowPart>(part) == Some(&RowPart::Reset))
+        .unwrap();
+    click(&mut app, reset);
+    app.update();
+    assert!(!waits(&app));
+    assert!(is_default(&app, keyboard));
 }
 
 /// Fixed rows have the focus, but nothing to change.

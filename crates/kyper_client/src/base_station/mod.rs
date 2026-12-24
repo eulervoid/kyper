@@ -27,7 +27,7 @@
 
 mod catalog;
 #[cfg(test)]
-mod click;
+pub(crate) mod click;
 mod color_swatches;
 mod exterior;
 mod fitting_stats;

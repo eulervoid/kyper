@@ -1,4 +1,4 @@
-//! Mouse clicks for the tests of the tabs.
+//! Mouse clicks for the tests of the menus.
 
 use std::time::Duration;
 
@@ -8,7 +8,7 @@ use bevy::picking::pointer::{Location, PointerButton, PointerId};
 use bevy::prelude::*;
 
 /// Presses, clicks and releases the mouse on `target`, in the order a real click does.
-pub(super) fn click(app: &mut App, target: Entity) {
+pub(crate) fn click(app: &mut App, target: Entity) {
     let location = Location {
         target: NormalizedRenderTarget::None {
             width: 1,

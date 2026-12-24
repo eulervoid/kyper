@@ -477,7 +477,7 @@ mod tests {
     }
 
     /// The menu open in a match for a player on a gamepad, whose confirm button is pressed on
-    /// the CONTROLLER row: it changes the type in the same frame. Returns the app and the pad.
+    /// a row that changes the type of their controller in the same frame. Returns the app and the pad.
     fn app_with_open_menu(bound: ButtonLayout, chosen: ButtonLayout) -> (App, Entity) {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, StatesPlugin, InputPlugin))

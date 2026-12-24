@@ -730,6 +730,52 @@ mod tests {
         }
     }
 
+    /// A rock slow enough to fall asleep on the server rests on the client too, which would
+    /// otherwise carry it on by its last velocity.
+    #[test]
+    fn a_rock_asleep_on_the_server_rests_on_the_client() {
+        use kyper_sim::asteroid::{AsteroidFieldConfig, AsteroidShape, asteroid_bundle};
+        use kyper_sim::procedural_rock::RockFamily;
+
+        let (mut server, mut client, _) = joined_match();
+        let world = server.world_mut();
+        let field = world.resource::<AsteroidFieldConfig>().clone();
+        let shape = AsteroidShape::procedural(RockFamily::Boulder, 1, 2.0);
+        let rock = world
+            .spawn((
+                asteroid_bundle(shape, &field, Vec2::new(20.0, 0.0), 0.0),
+                LinearVelocity(Vec2::X * 0.1),
+                AngularVelocity(0.1),
+            ))
+            .id();
+        update_until(
+            &mut server,
+            &mut client,
+            "the rock to sleep",
+            |server, client| {
+                server.get::<Sleeping>(rock).is_some()
+                    && server.get::<AngularVelocity>(rock) == Some(&AngularVelocity::ZERO)
+                    && on_client(client, rock).is_some()
+            },
+        );
+        let asleep_since = Instant::now();
+        update_until(&mut server, &mut client, "a while", |_, _| {
+            asleep_since.elapsed() > Duration::from_secs(2)
+        });
+        assert!(server.world().get::<Sleeping>(rock).is_some());
+        let copy = on_client(client.world(), rock).unwrap();
+        let there = server.world().get::<Position>(rock).unwrap().0;
+        let (_, here) = client
+            .world()
+            .get::<ConfirmedHistory<Position>>(copy)
+            .and_then(ConfirmedHistory::newest_present)
+            .unwrap();
+        assert!(
+            here.distance(there) < 0.05,
+            "{here:?} on the client, {there} on the server"
+        );
+    }
+
     /// Everything the server sends that has a `Position` there has the same one on the client:
     /// the bodies of a match, and what marks a spot without being a body.
     #[test]

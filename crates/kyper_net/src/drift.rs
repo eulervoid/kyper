@@ -230,7 +230,7 @@ fn carry_drift_forward(
             let at_sent = velocity.0 * angular.remaining(sent - velocity_sent);
             rotations.insert_present(
                 confirmed,
-                rotation * Rotation::radians(at_sent * angular.travel_secs(confirmed - sent)),
+                turned_on(rotation, at_sent * angular.travel_secs(confirmed - sent)),
             );
             if confirmed - velocity_sent > 0 {
                 angular_velocities.insert_present(
@@ -320,6 +320,12 @@ fn carry_moored_forward(
     }
 }
 
+/// `rotation` turned on by `angle` (rad). Normalized, as a body that isn't sent for long is carried
+/// on from where it was carried before, and the rounding errors of many products would add up.
+fn turned_on(rotation: Rotation, angle: f32) -> Rotation {
+    (rotation * Rotation::radians(angle)).fast_renormalize()
+}
+
 /// How a drifting body slows down.
 struct Damping {
     /// What is left of a velocity after one tick.
@@ -358,6 +364,15 @@ fn damped(coefficient: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rotation_carried_on_for_long_stays_valid() {
+        let mut rotation = Rotation::radians(1.0);
+        for _ in 0..50_000 {
+            rotation = turned_on(rotation, 0.1 / TICK_HZ as f32);
+        }
+        assert!((rotation.length_squared() - 1.0).abs() < 1e-6);
+    }
 
     /// A body that starts at 3 m/s, tick by tick for a second, against the closed form.
     #[test]

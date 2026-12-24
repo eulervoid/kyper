@@ -303,6 +303,19 @@ fn run_ticks_on_one_thread(app: &mut App) {
     on_one_thread(app, FixedLast);
 }
 
+/// Avian stops a slow body where it is when it puts it to sleep, but leaves it its velocity, by
+/// which network clients would carry it on for as long as it sleeps. So it loses that too. (The
+/// change wakes it once more; at rest it soon sleeps again.)
+fn stop_sleeping_bodies(
+    trigger: On<Add<Sleeping>>,
+    mut bodies: Query<(&mut LinearVelocity, &mut AngularVelocity)>,
+) {
+    if let Ok((mut linear, mut angular)) = bodies.get_mut(trigger.entity) {
+        linear.set_if_neq(LinearVelocity::ZERO);
+        angular.set_if_neq(AngularVelocity::ZERO);
+    }
+}
+
 impl Plugin for SimPlugin {
     fn build(&self, app: &mut App) {
         if !app.is_plugin_added::<StatesPlugin>() {
@@ -327,6 +340,7 @@ impl Plugin for SimPlugin {
         run_ticks_on_one_thread(app);
         app.insert_resource(self.role)
             .insert_resource(Gravity(Vec2::ZERO))
+            .add_observer(stop_sleeping_bodies.run_if(is_authoritative))
             .insert_resource(Time::<Fixed>::from_hz(TICK_HZ))
             .configure_sets(
                 FixedUpdate,

@@ -2316,7 +2316,7 @@ mod tests {
         );
         overlay.step(&controls(), 0.0, &full);
         overlay.step(&down, 0.0, &full);
-        let no_crystals = listing(&hold_with(480_000, Crystals::NONE, &[rocket, laser]), &[]);
+        let no_crystals = listing(&hold_with(480_000, Crystals::NONE, &[rocket, laser]), None);
         assert_eq!(
             overlay.step(&confirm, 0.0, &no_crystals),
             OverlayCommand::Press(InventoryAction::Equip(WeaponKind::MiningLaser))

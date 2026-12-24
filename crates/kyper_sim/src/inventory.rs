@@ -35,6 +35,9 @@ use crate::ship_stats::ShipStats;
 use crate::weapon::Weapons;
 use crate::{SimRole, SimSet, SimTick, is_authoritative};
 
+/// Things thrown out keep this angle (rad) from the ship's beam.
+const THROW_CLEARANCE: f32 = std::f32::consts::FRAC_PI_4;
+
 #[derive(Resource, Reflect, Debug, Clone)]
 #[reflect(Resource)]
 pub struct InventoryConfig {
@@ -281,6 +284,23 @@ fn take_loot(hold: &mut Hold, loot: Loot, config: &HoldConfig) -> Option<Loot> {
     }
 }
 
+/// Which way (world space, a unit vector) things thrown out go from a ship turned by `rotation`
+/// whose beam holds something `to_held` away: out of the back, or past what the beam holds if
+/// that lies there, so they neither cut the beam nor block a pickup it takes in. Making room for
+/// a pickup behind the ship would lose it otherwise.
+fn throw_direction(rotation: Rotation, to_held: Option<Vec2>) -> Vec2 {
+    let backwards = rotation * Vec2::NEG_Y;
+    let Some(to_held) = to_held.and_then(Vec2::try_normalize) else {
+        return backwards;
+    };
+    let angle = to_held.angle_to(backwards);
+    if angle.abs() >= THROW_CLEARANCE {
+        backwards
+    } else {
+        Vec2::from_angle(THROW_CLEARANCE.copysign(angle)).rotate(to_held)
+    }
+}
+
 /// A press of [`InventoryAction::Drop`] throws things out of the back, crystals in canisters
 /// and anything else as pickups, and [`InventoryAction::DropCanister`] releases a canister off
 /// its mount, with the ship's velocity and `throw_speed` backwards. The free ship's cannon, if it is the
@@ -303,9 +323,11 @@ pub(crate) fn throw_out_things(
             &Loadout,
             &mut Hold,
             &mut CanisterMounts,
+            &TractorBeam,
         ),
         (With<Ship>, Without<ShipInactive>),
     >,
+    positions: Query<&Position>,
 ) {
     for (
         input,
@@ -318,10 +340,12 @@ pub(crate) fn throw_out_things(
         loadout,
         mut hold,
         mut mounts,
+        beam,
     ) in &mut ships
     {
-        let backwards = *rotation * Vec2::NEG_Y;
-        let throw_velocity = velocity.0 + backwards * config.throw_speed;
+        let held = beam.target().and_then(|held| positions.get(held).ok());
+        let outwards = throw_direction(*rotation, held.map(|held| held.0 - position.0));
+        let throw_velocity = velocity.0 + outwards * config.throw_speed;
         match input.pressed_inventory(previous) {
             Some(InventoryAction::Drop {
                 thing: Thing::Crystal(kind),
@@ -342,7 +366,7 @@ pub(crate) fn throw_out_things(
                         &mut commands,
                         &canister_config,
                         load,
-                        position.0 + backwards * distance,
+                        position.0 + outwards * distance,
                         Rot2::from(*rotation),
                         throw_velocity,
                     );
@@ -368,7 +392,7 @@ pub(crate) fn throw_out_things(
                         &mut commands,
                         &pickup_config,
                         Pickup::from(thing),
-                        position.0 + backwards * distance,
+                        position.0 + outwards * distance,
                         throw_velocity,
                     );
                 }
@@ -385,7 +409,7 @@ pub(crate) fn throw_out_things(
                     &mut commands,
                     &canister_config,
                     canister,
-                    position.0 + backwards * reach,
+                    position.0 + outwards * reach,
                     Rot2::from(*rotation),
                     throw_velocity,
                 );

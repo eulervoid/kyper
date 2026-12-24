@@ -18,7 +18,7 @@
 //!
 //! A ship taking a pickup on its beam into the hold pulls it in instead of roping it
 //! ([`BeamPull::TakeIn`], driven by [`crate::inventory`]); from the press on, that needs
-//! neither the beam button nor the take button. So does one docking with its transport, which
+//! neither the beam button nor the one that takes. So does one docking with its transport, which
 //! reels it in ([`BeamPull::Dock`], [`crate::docking`]).
 
 use std::f32::consts::TAU;
@@ -301,11 +301,8 @@ fn drive_ship_beams(
 /// way or it takes too long; the pickup then drops to the reel speed, so it doesn't shoot on.
 /// Any other beam's rope on that pickup breaks, or it would hold it back.
 ///
-/// Docking goes on without the input too, until something gets in the way.
-///
-/// Loose cargo (pickups and canisters) doesn't cut a beam that is on: what a ship throws out to
-/// make room for the pickup its beam holds may drift in between, and a transport draws canisters
-/// in past the ship that docks.
+/// Docking goes on without the input too, until something gets in the way: not a canister, as
+/// the transport draws those in past the ship.
 pub(crate) fn update_beam_state(
     config: Res<BeamConfig>,
     time: Res<Time>,
@@ -342,6 +339,7 @@ pub(crate) fn update_beam_state(
         .collect();
     for (holder, input, mut beam, holder_pos, inactive, holder_layers) in &mut holders {
         let taking_in = beam.taking_in();
+        let docks = beam.docks_with().is_some();
         let holds_by_itself = matches!(
             *beam,
             TractorBeam::Attached { pull, .. } if pull.holds_by_itself()
@@ -406,7 +404,7 @@ pub(crate) fn update_beam_state(
                         let to_anchor = anchor - holder_pos.0;
                         let distance = to_anchor.length();
                         // Line of sight: anything other than the target in between breaks the
-                        // beam, but for loose cargo and what the holder doesn't collide with either.
+                        // beam, but for what the holder doesn't collide with either.
                         let passes_by = |entity: Entity| {
                             layers
                                 .get(entity)
@@ -422,8 +420,7 @@ pub(crate) fn update_beam_state(
                                 &|entity| {
                                     intact(entity)
                                         && !passes_by(entity)
-                                        && !pickup_states.contains(entity)
-                                        && !canisters.contains(entity)
+                                        && !(docks && canisters.contains(entity))
                                 },
                             )
                         });

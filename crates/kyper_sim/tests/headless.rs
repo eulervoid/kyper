@@ -12192,14 +12192,20 @@ fn beam_pickup(app: &mut App, ship: Entity, pickup: Entity) {
         .entity_mut(ship)
         .insert(ShipInput::default());
     app.update();
-    let aim = pos(app, pickup) - pos(app, ship);
-    app.world_mut().entity_mut(ship).insert(ShipInput {
-        beam: true,
-        aim,
-        ..default()
-    });
-    run_until(app, 64, |app| beam_target(app, ship) == Some(pickup));
-    assert_eq!(beam_target(app, ship), Some(pickup));
+    // It may drift.
+    for _ in 0..64 {
+        if beam_target(app, ship) == Some(pickup) {
+            return;
+        }
+        let aim = pos(app, pickup) - pos(app, ship);
+        app.world_mut().entity_mut(ship).insert(ShipInput {
+            beam: true,
+            aim,
+            ..default()
+        });
+        app.update();
+    }
+    panic!("the beam holds {:?}", beam_target(app, ship));
 }
 
 fn beam_target(app: &App, ship: Entity) -> Option<Entity> {
@@ -12494,7 +12500,7 @@ fn a_found_weapon_goes_into_the_hold_swaps_in_and_drops_on_death() {
     let at = pos(&app, cannon);
     app.world_mut()
         .entity_mut(rival)
-        .insert(avian2d::prelude::Position(at + Vec2::Y * 3.0));
+        .insert(avian2d::prelude::Position(at + at.normalize() * 3.0));
     beam_pickup(&mut app, rival, cannon);
     press_inventory(&mut app, rival, InventoryAction::Take(cannon));
     assert!(spare_weapons(&app, rival).contains(&WeaponKind::ChargeCannon));
@@ -16523,7 +16529,7 @@ fn a_destroyed_ship_drops_the_modules_it_found_for_others() {
     let at = pos(&app, pod);
     app.world_mut()
         .entity_mut(rival)
-        .insert(avian2d::prelude::Position(at + Vec2::Y * 3.0));
+        .insert(avian2d::prelude::Position(at + at.normalize() * 3.0));
     beam_pickup(&mut app, rival, pod);
     press_inventory(&mut app, rival, InventoryAction::Take(pod));
     assert!(app.world().get_entity(pod).is_err());
@@ -17534,8 +17540,8 @@ fn taking_needs_the_beam() {
     }
 }
 
-/// Making room for a pickup that the beam holds behind the ship: what goes out of the back comes
-/// between the two, but doesn't cut the beam.
+/// Making room for a pickup that the beam holds behind the ship: what goes out of the back flies
+/// past it, so it neither cuts the beam nor blocks the way in.
 #[test]
 fn throwing_out_to_make_room_keeps_the_pickup_on_the_beam() {
     let spare = Thing::Item(ItemKind::ShieldCharge);

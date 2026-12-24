@@ -1633,8 +1633,8 @@ mod tests {
         mouse::MouseButtonInput,
     };
 
-    use avian2d::prelude::{Collider, PhysicsPlugins, Position, RigidBody};
     use bevy::time::TimeUpdateStrategy;
+    use kyper_sim::clamp::Clamp;
     use kyper_sim::salvage::{HatchPart, Loot, SalvageSpot, Stowage};
 
     use super::*;

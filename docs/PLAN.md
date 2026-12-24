@@ -14,7 +14,8 @@ It is still a prototype: mechanics, physics and controls come first. It plays al
 - Cargo is banked by calling an **evac transport**: a big ship that warps in along a lane you must keep clear, picks you up and flies out again. Others can block its lane or intercept it.
 - **Risk:** drilling ties a ship to its rock, which its engines move only slowly, and letting go takes a moment; rigs, their canisters and dropped cargo can be stolen by other players and AI. Ships can **hide in asteroid shadows**.
 - **The Guards** (§9.4): the arena is the imperium's territory. Some time into a match their squads and scouts start arriving from the edge, more and more as the match goes on, so staying longer pays more and risks more: extract before they close in.
-- Matches last 5–10 minutes. PvPvE: human players plus AI ships, and the Guards.
+- Matches are to last 15 minutes (planned, §12; the default is still 5). PvPvE: human players plus AI ships, and the Guards. There are no teams, but nobody has to fight: mining in peace and standing together against the Guards should be the easiest way out.
+- **Where it is going** (§12): players set up whole mining operations or hunt those who do, and what they bring home builds up a space station of their own, which they never lose.
 
 ---
 
@@ -1095,7 +1096,7 @@ The sim owns the match (`kyper_sim/src/match_loop.rs`); the client's screens onl
 
 ## 11. Progression & ship building (draft)
 
-**Status: draft.** Direction agreed, details open. The steering prototype (§11.6), the meta loop (§11.7, phase 2), the first modules and fitting them to the ship at the base station (phase 3, §11.4) are built; next are multiple turrets.
+**Status: draft.** Direction agreed, details open. The steering prototype (§11.6), the meta loop (§11.7, phase 2), the first modules and fitting them to the ship at the base station (phase 3, §11.4) are built; next is §12 (loot, the station, mining operations), then multiple turrets.
 
 Between matches, players keep what they extracted, refine and craft it at the **base station**, and build the ship for their next raid from modules. In a raid, everything fitted or carried is at risk.
 
@@ -1128,7 +1129,7 @@ A ship has no hull health: under the shield are its **parts** (§3.3), the modul
   - **Scrap alloy, electronics:** from derelicts (§6.7).
   - **Drone cores:** from destroyed seekers, sentries and scavenger nests.
 - The hold counts each resource within one capacity. Each resource has its own **density**, so rare ones are heavy and slow the ship (§6.3). Pods show each resource's colour.
-- **Refining happens at the base station only:** raw resources → refined materials. **Crafting:** refined materials plus components → modules and consumables. Recipes are a data table in `kyper_profile` (numbers to balance, not behaviour).
+- **Crafting** happens at the base station: crystals and materials → modules, weapons, items and machines, with blueprints and fabricators (§12.4). Machines set up in a match can make crystals more compact (§12.5); a ship itself refines nothing. Recipes are a data table in `kyper_profile` (numbers to balance, not behaviour).
 - Crystals go into the stash and are sold there by hand, like everything else (exact economy open). Prices (`kyper_profile::price`) are set against a full hold: a medium hold of commons (150 units) sells for 150 credits, a mining laser or half a mining rig.
 
 ### 11.4 Modular ships
@@ -1175,7 +1176,7 @@ A ship has no hull health: under the shield are its **parts** (§3.3), the modul
 
 ### 11.5 Item ideas
 - **Weapons:** rocket pod (dumbfire salvo, narrow arc); guided missile (locks only onto a ship you see, §7.3); flak; mining laser (strong on crystals, weak on shields); point defence (shoots seekers and rockets on its own); mine layer; torpedo (slow, heavy, towable); harpoon (rigid tether).
-- **Utility modules:** beam variants (strong, long, twin); smoke launcher, flare launcher and decoy bay (racks of the items, §3.4); heat sink (less exposure from thrust and fire); sensor array; shield generators (capacity vs slow regen); armour plates; afterburner; inertial damper (stronger brake); collector magnet; drone bay (own scavenger or grappler); canister rack; better extractor; refinery is *not* one (refining is base-only).
+- **Utility modules:** beam variants (strong, long, twin); smoke launcher, flare launcher and decoy bay (racks of the items, §3.4); heat sink (less exposure from thrust and fire); sensor array; shield generators (capacity vs slow regen); armour plates; afterburner; inertial damper (stronger brake); collector magnet; drone bay (own scavenger or grappler); canister rack; better extractor. A refinery is *not* one: refining in a match takes a machine set up in the belt (§12.5).
 - **Rare:** personal warp beacon (one-shot evac without a lane); secure vault (keeps N units on death); smuggler compartment (hidden from scans); beam jammer, flash mine, limpet launcher (§9.3) as player items.
 - **Valuables:** black boxes and data cores from wrecks, rare crystal variants, artifacts.
 
@@ -1196,7 +1197,7 @@ Modular ships make heading matter (turret arcs, engine layout, long ships), so s
 2. **Meta loop:** `Profile`, `Stash`, `Loadout`, `Haul` with today's items and weapons; base station screen; file persistence. *Built* (§11.8), joiners' profiles on the server too.
 3. **Modules:** spine, core, frame segments, cargo pods, engines; `ShipStats` derived from the fitting. *Built* (§11.4, "As built"), with modules owned in the stash and the LOADOUT tab at the base station; until crafting, modules are also loot (wrecks, destroyed ships).
 4. **Multiple turrets:** hardpoints with arcs, fire groups. Extra turrets draw power (§11.4), which gives the better cores more to do.
-5. **Resources and crafting:** new resources in the world, refining and recipes at the base station.
+5. **Resources and crafting,** with rarity, wrecks, mining operations and hunting: §12, next.
 6. **Parts that break one by one.** *Built* (§3.3): engines, jets and cargo pods, with conditions that last from match to match and repairs for credits (§11.8); turrets come with phase 4.
 7. **More content:** guided missiles, utility modules, more cores. (Rockets came as items, §3.4, the fusion core with phase 3.)
 
@@ -1232,3 +1233,91 @@ Phase 2, with today's items and weapons; modules joined in phase 3 (§11.4).
   - **Settling on the server:** when the match starts, each player's ship takes their loadout (fitted) out of their stash into `MatchSettings::loadouts` under its name and its colour into `MatchSettings::ship_colors`, and the profile is saved. The end banks each ship's haul from `MatchResults` and refits the loadout like a local game does (`Profile::settle`). A match that ends without results (the server shutting down: Ctrl+C or SIGTERM, which `TerminalCtrlCHandlerPlugin` turns into `AppExit`) gives the loadouts back. A player who leaves mid-match loses what they took in: their ship becomes a derelict and isn't in the results.
   - Players of a local game keep the local profiles as above. Hosting from the MATCH tab joins a child `kyper_server` (§2.3), so the host's players use profiles on it too, kept in `child_server_profiles` in the game's profile directory (`--profiles`, next to its key).
 - **Not yet:** taking spare modules into a match (a loadout's hold carries items and weapons only), and refitting a ship mid-match from modules it carries.
+
+---
+
+## 12. Mining, hunting and the station (planned)
+
+**Status: planned (2026-12-24), nothing built yet.** Numbers are starting values to tune. Once a part is built, describe it where it belongs (§3–§11) and leave a pointer here.
+
+**The idea:** miners build something worth raiding, and hunters decide how carefully to take it. Players progress by what they *can* build, which they never lose; what they *have* built stays at risk in every match.
+
+### 12.1 Principles
+- **Solo, but not forced to fight.** There are no teams or crews for now (matches with teams of three maybe later). Players may leave each other alone, mine side by side and shoot at the Guards together, and that should be the easiest way to get out with something. So nothing a player sets up attacks a ship that did it no harm (§12.6).
+- **Mining pays slightly more than hunting on average, if done smartly;** otherwise there is nobody to hunt. Hunting pays in what credits buy less easily: weapons, modules, data cores.
+- **Unlocks widen the choice, they don't add strength for free.** Each copy still has to be made and can be lost. No levels, no bonuses to stats.
+- **One rule for everyone:** AI ships use the same machines and leave the same wrecks.
+- **Matches last 15 minutes** (they were 5), so that an operation has time to pay off. The Guards' stages stretch with them (§9.4).
+
+### 12.2 Rarity
+- Everything a ship can carry (`Thing`) has a `Rarity`: `Common`, `Rare`, `Exotic`, `Legendary`. It follows from the kind of thing; there are no random stats, so the stash goes on counting by kind.
+- **One scale and one set of colours** for all: the crystals' teal, amber and violet, and a fourth for legendary that is neither the red of a loss nor the green of a success. The colour marks the thing's name and its frame in lists, callouts and hatches; its icon keeps its shape.
+- **Discovery:** opening a hatch with something rare or better in it plays a sound, richer the rarer it is, for the player who opened it only. Nothing gives a sealed hatch away beforehand.
+- **Valuables** (`Thing::Valuable`) are good for nothing in a match: a **relic** is worth a lot of credits, a **data core** holds a blueprint (§12.4).
+- **Special abilities:** a few exotic and legendary items do what nothing else does. First the **warp beacon** (one use: leaves on the spot, without zone, lane or transport), later others from §11.5.
+
+### 12.3 Wrecks and explosions
+- A ship that is destroyed either **explodes** or is left as a **wreck**: a derelict ship (§6.7), like the one a leaving player leaves, with everything it carried and its unbroken modules behind its hatches.
+- **What brings it down decides, by a rule players can learn, not by a dice roll.** The last hit counts: an explosion (grenade, rocket, mine) or a single hit of 40 damage or more (a well charged charge cannon, a hard ram) blows it up; bolts and the mining laser leave a wreck. Rockets and mines aboard lower that limit, as they go off with it.
+- **Exploding** destroys a good part: each thing survives with a chance of 40 %, and so does that share of the crystals. What survives flies out as pickups and canisters, as all of it does today.
+- **The trade:** an explosion leaves less, but it is quick to grab. A wreck keeps everything, but searching it takes seconds per hatch, exposed and with the beam busy. A heavy weapon for the shield and a light one for the end is the skilled way (swapping takes 1 s, §4).
+- Guard ships follow the same rule. A ship destroyed aboard its transport goes with the explosion.
+
+### 12.4 The station
+- **The base station is a real space station** with a 3D model, seen behind the panels of the base station screen, slowly turning in the starlight. It belongs to the profile and is **never at risk**: it is what lasts.
+- **Blueprints** say *what* a player can make. A new profile knows the common things. The others are learnt for good: by bringing one out for the first time, or from a **data core**, which is decoded at the station into a blueprint of its rarity that the player doesn't know yet (with none left, it can only be sold).
+- **Fabricators** say how *complex* it may be. There are three, for **ship parts**, **weapons** and **equipment** (items and machines), each with levels 1 to 3: common and rare things, exotic ones, legendary ones. Building one and raising its level costs credits and materials.
+- **Making** takes credits, crystals and materials, and is done at once: no timers to wait for.
+- **Materials** (`Thing::Material`): **scrap** and **electronics** from derelicts and wrecks, **drone cores** from destroyed hazards and Guard scouts, **fused crystal** from a synthesizer (§12.5) for the best things. More kinds tied to places (§11.3) later.
+- **TRADE** buys everything, but sells only common things and what has no recipe. So credits alone no longer buy a vectored engine.
+- **The first steps:** own modules can take the place of single parts of the free ship, so the first engine a player gets makes a difference in the next match. The free parts stay free: never stashed, sold or dropped.
+- **How it grows (later, not part of the first version):** the model shows what the player has built, and gets nicer over time.
+  1. *Outpost:* a small core with one dock, bare trusses, a few lamps, patched plates.
+  2. *Workshop:* each fabricator is a module of its own at a fixed place on the ring, bigger with each level, with moving parts (arms, a crane, welding sparks) while something is made.
+  3. *Shipyard:* solar wings, tanks and storage racks that fill with the stash's worth, more lights, small drones flying between the modules, the player's own ship in the dock in its livery.
+  4. *Free port:* a closed ring, big windows, signs, traffic of other ships, relics on display.
+  
+  So the model is built from the start as a core with named mounting places for modules, and the camera leaves room around it.
+- **Later:** public servers that host the players' profiles, probably with Steam accounts, so that a player has one station everywhere. Until then each server keeps its own (§11.8).
+
+### 12.5 Mining operations
+Players set up machines in the belt, get more out than a ship could drill, and have to protect it and carry it off.
+- **Rocks with crystals don't run dry.** A deposit has a **richness**, how many units a second it can yield at most, in place of a reserve: what a player gets out is a matter of time. All drills and rigs on a rock share its richness, and fragments share it by their area, so neither more rigs nor splitting a rock makes crystals out of nothing. This also does away with the rock that suddenly goes dark.
+  - Rates per kind keep the value in check: a ship's drill gets about 1.25 common, 0.4 rare or 0.17 exotic units a second, a basic rig 0.4 times that. So a basic rig (300 credits) earns its price in about one long match on a good rock.
+  - One or two **motherlodes** per match: big rocks rich enough for several rigs, known to all, and so the place to fight over.
+  - Shooting still knocks some crystals out, always worse than drilling.
+- **Machines** are items set up in the match. Each is loud and lit while it works, can be shot, and can be **packed up**: a ship holding it on its beam takes it back into its hold after 6 s, exposed. "Save the rig or run?" is the question when the Guards close in. Another ship can pack it up too: that is theft, and takes twice as long.
+  - **Canister depot:** collector drones fetch the full canisters of rigs around it (about 60 m) and moor them at the depot, so they lie in one place, ready for a transport or the ship. The drones work like scavengers' (§6.6). They take only what their owner's machines pushed out.
+  - **Compressing rig:** a better rig that turns the commons it drills into **condensed crystal**.
+  - **Synthesizer:** a station of its own with collector drones, which combines two or more resources from the canisters they bring into **fused crystal**, and pushes that out in canisters. The richest and most exposed thing in the belt.
+  - **Prospector:** a drone that flies from rock to rock and marks **hidden veins**, rich rocks that look like bare stone until they are prospected or cut open. (Not "seeker": that is the homing mine.)
+- **Making it compact costs value and saves weight,** so it only pays if carrying is the bottleneck, and it makes a small, valuable prize for raiders. All weigh the same per unit:
+
+| Crystal | Made from | Worth of what goes in | Worth |
+|---|---|---|---|
+| Condensed | 8 common | 8 | 6 |
+| Fused | 6 common + 2 rare | 14 | 10 |
+
+- **Carrying it off needs room.** A transport takes loose canisters only until its containers are full (204 units). What the ship that docks has in its hold and on its mounts always goes along on top. So a big haul takes a big ship or several transports, and each call shows everyone where you are.
+- **Connecting rocks** (cables or struts, to build cover or hold a rock in place): only after a prototype shows that joined heavy bodies predict well over the network.
+
+### 12.6 Defending an operation
+- **Sentry kit:** a sentry (§6.6) of the player's own, set on a rock like a rig. It fires at Guards and hazards on sight, and at a ship only once that ship has harmed its owner, one of the owner's machines or itself, or is packing one up or towing off a canister its drones or rigs own. So peaceful neighbours can work side by side.
+- It can't be set in an extraction zone, nor where its range reaches into one.
+
+### 12.7 Hunting
+- **Tools:** a **scanner bow** shows roughly what the ship aimed at carries, its rarest thing and its worth; a **salvage bow** opens hatches twice as fast; the **ion cannon** is strong against shields, briefly slows a ship's engines and hardly hurts parts, so it never blows a ship up. All three take a place that something else could have, so a hunter's ship looks like one.
+- **Guards carry loot from Search on:** squads of Search and Lockdown have a chance of a data core aboard, better in Lockdown. So staying longer is a way to make progress, too.
+
+### 12.8 AI ships
+- **Miners** among the AI ships run real operations (rigs, depot, sentry, packing up), so hunters have prey in solo matches. They don't attack ships that leave them alone.
+- They choose what to finish a rival with by what it is likely to carry (§12.3).
+
+### 12.9 To check by playing
+- Is an operation fun with 15 minutes, or is it waiting? Does setting it up pay against simply drilling?
+- After losing a ship, do players still feel further along than an hour before?
+- Do players understand why a ship exploded or didn't?
+- Do peaceful players stay peaceful, or does everyone shoot first?
+
+### 12.10 Open
+- Optional contracts before a match, and a tracked goal on the results screen: maybe later.

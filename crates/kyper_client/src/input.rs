@@ -2070,6 +2070,7 @@ mod tests {
         .init_resource::<InventoryConfig>()
         .init_resource::<HoldConfig>()
         .init_resource::<CanisterConfig>()
+        .init_resource::<SynthesizerConfig>()
         .init_resource::<avian2d::collider_tree::ColliderTrees>();
         app
     }

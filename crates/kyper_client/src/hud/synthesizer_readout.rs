@@ -91,11 +91,13 @@ fn state_text(synthesizer: &Synthesizer, tick: SimTick, config: &SynthesizerConf
             format!("MAKING {} {percent:02.0}%", crystal_word(recipe.product))
         }
         SynthesisCore::Idle(IdleCore::LacksIngredients) => {
-            let lacking: Vec<String> = synthesizer
+            let mut lacking: Vec<String> = synthesizer
                 .lacking(config)
                 .kinds()
                 .map(|(kind, units)| format!("{units} {}", crystal_word(kind)))
                 .collect();
+            // The commonest first, like the store's.
+            lacking.reverse();
             format!("LACKS {}", lacking.join(" + "))
         }
         SynthesisCore::Idle(IdleCore::LacksCanister) => {
@@ -193,7 +195,7 @@ mod tests {
         let mut synthesizer = Synthesizer::default();
         let state =
             |synthesizer: &Synthesizer, tick| state_text(synthesizer, SimTick(tick), &config);
-        assert_eq!(state(&synthesizer, 0), "LACKS 2 RARE + 6 COMMON");
+        assert_eq!(state(&synthesizer, 0), "LACKS 6 COMMON + 2 RARE");
         assert_eq!(
             store_text(&synthesizer, &config),
             "COMMON 00/96  RARE 00/32"

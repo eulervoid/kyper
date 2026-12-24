@@ -14,7 +14,7 @@ use kyper_sim::prelude::*;
 use crate::GameState;
 use crate::depot::shown_if;
 use crate::hud::HudNotice;
-use crate::input::ItemUsed;
+use crate::input::{ItemUsed, WriteShipInput};
 use crate::lighting::{LightPool, SYNTHESIZER_LIGHT_COLOR};
 use crate::models::{Model, ModelLamp, Models, SYNTHESIZER_CORE_AT};
 use crate::ui::colors;
@@ -33,12 +33,13 @@ pub fn plugin(app: &mut App) {
     app.add_message::<CrystalFused>()
         .add_observer(add_synthesizer_visuals)
         .add_systems(
-            Update,
-            (
-                explain_refused_synthesizers.run_if(in_state(GameState::Match)),
-                run_synthesizer_looks,
-            ),
-        );
+            PreUpdate,
+            // Before the fixed update takes it out of the hold.
+            explain_refused_synthesizers
+                .after(WriteShipInput)
+                .run_if(in_state(GameState::Match)),
+        )
+        .add_systems(Update, run_synthesizer_looks);
 }
 
 /// A synthesizer's core has finished a unit of crystal: its sound (`audio`).

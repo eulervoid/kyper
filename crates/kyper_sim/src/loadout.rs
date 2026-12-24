@@ -337,7 +337,7 @@ pub(crate) fn plugin(app: &mut App) {
 /// built from its fitting; ships not listed keep the loadout they were spawned with (AI
 /// ships roll theirs, `ai::spawn_ai_ships`), and own a fitting other than the free one, with
 /// the weapon fitted to it. Either way, the loadout's gear is what they took in.
-fn outfit_ships(
+pub(crate) fn outfit_ships(
     settings: Res<MatchSettings>,
     mut ships: Query<
         (

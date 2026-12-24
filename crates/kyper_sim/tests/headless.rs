@@ -742,6 +742,8 @@ fn ai_pilots_fly_on_in_a_permadeath_match_while_there_is_time() {
             .expect("destroyed")
             .respawn_tick()
     };
+    // A miner brings machines for another operation.
+    temper(&mut app, pilot, Temperament::Miner);
     destroy_ship(&mut app, player);
     destroy_ship(&mut app, pilot);
     assert_eq!(respawn_tick(&app, player), None);
@@ -752,6 +754,8 @@ fn ai_pilots_fly_on_in_a_permadeath_match_while_there_is_time() {
     assert!(app.world().get::<ShipInactive>(pilot).is_none());
     assert!(app.world().get::<ShipInactive>(player).is_some());
     assert!(pos(&app, pilot).distance(pos(&app, other)) > 40.0);
+    app.update();
+    assert_eq!(item_count(&app, pilot, ItemKind::MiningRig), 2);
 
     // Too late for another one.
     let end_tick = app.world().resource::<RunningMatch>().end_tick();

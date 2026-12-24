@@ -71,13 +71,13 @@ use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::hold::Hold;
 use crate::input::CarriedCanister;
 use crate::loadout::{Gear, Loadout, LoadoutFitting};
-use crate::machine::MachineKind;
+use crate::machine::{Machine, MachineKind};
 use crate::match_loop::MatchSettings;
 use crate::megastructure::MegastructureFootprint;
 use crate::mine::Mine;
 use crate::rng::SimRng;
 use crate::seeker::Seeker;
-use crate::ship::{Ship, ShipConfig, nearest_distance, spawn_ship};
+use crate::ship::{Ship, ShipConfig, ShipInactive, nearest_distance, spawn_ship};
 use crate::weapon::{WeaponKind, Weapons};
 use crate::{SimSet, is_authoritative};
 pub(crate) use combat::fight_trigger;
@@ -428,12 +428,43 @@ pub(crate) fn plugin(app: &mut App) {
         .init_resource::<AiConfig>()
         .add_systems(
             FixedUpdate,
-            (choose_goals, fly_to_goals, use_items)
+            (
+                equip_miners_for_next_run.after(crate::loadout::outfit_ships),
+                choose_goals,
+                fly_to_goals,
+                use_items,
+            )
                 .chain()
                 .in_set(SimSet::Input)
                 .before(crate::input::sanitize_inputs)
                 .run_if(is_authoritative),
         );
+}
+
+/// Hands a miner that comes back for another run ([`AiConfig::next_run`]) machines for another
+/// operation: the first is over early in the match, and the others would have nothing to come
+/// across after that. If some of its last one still stand, it goes on with those.
+fn equip_miners_for_next_run(
+    config: Res<AiConfig>,
+    mut rng: ResMut<SimRng>,
+    mut back_in_play: RemovedComponents<ShipInactive>,
+    machines: Query<&Machine>,
+    mut pilots: Query<(&Name, &AiPilot, &mut Hold), Without<ShipInactive>>,
+) {
+    for ship in back_in_play.read() {
+        let Ok((name, pilot, mut hold)) = pilots.get_mut(ship) else {
+            continue;
+        };
+        if pilot.temperament != Temperament::Miner
+            || machines.iter().any(|machine| machine.owner.is(name))
+        {
+            continue;
+        }
+        hold.put_gear(&Gear {
+            items: config.starting_gear.roll_operation(&mut rng),
+            ..default()
+        });
+    }
 }
 
 pub fn spawn_ai_ship(commands: &mut Commands, config: &ShipConfig, position: Vec2) -> Entity {

@@ -147,9 +147,7 @@ impl StartingGearOdds {
     /// The items it carries in its hold.
     pub fn roll_items(&self, temperament: Temperament, rng: &mut SimRng) -> Vec<ItemKind> {
         let mut items = match temperament {
-            Temperament::Miner => std::iter::repeat_n(ItemKind::MiningRig, self.miners_rigs)
-                .chain(pick(&self.miners_support, rng))
-                .collect(),
+            Temperament::Miner => self.roll_operation(rng),
             Temperament::Balanced
             | Temperament::Scavenger
             | Temperament::Hunter
@@ -162,6 +160,13 @@ impl StartingGearOdds {
             items.push(ItemKind::Prospector);
         }
         items
+    }
+
+    /// The machines of a miner's operation.
+    pub fn roll_operation(&self, rng: &mut SimRng) -> Vec<ItemKind> {
+        std::iter::repeat_n(ItemKind::MiningRig, self.miners_rigs)
+            .chain(pick(&self.miners_support, rng))
+            .collect()
     }
 }
 

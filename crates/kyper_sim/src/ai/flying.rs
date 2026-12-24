@@ -1257,7 +1257,7 @@ fn pack_machine(
         body,
         target,
         rotation,
-        &berths_taken(machine, &world.canisters),
+        &berths_taken(machine, world.canisters),
         cockpit.here,
         config,
     );

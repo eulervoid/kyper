@@ -994,6 +994,111 @@ mod tests {
         assert_ne!(output, &stats.whole);
     }
 
+    /// Two wrecks alike but for what is in them look the same to a client while they are sealed,
+    /// and open in the same time. Once its ship has opened a hatch, the client learns what is in it
+    /// while it can still tell that it was its ship (`discovery.rs` in the client).
+    #[test]
+    fn a_sealed_hatch_gives_nothing_away() {
+        use kyper_sim::rarity::Rarity;
+        use kyper_sim::salvage::{DerelictLoot, Loot, derelict_bundle};
+        use kyper_sim::valuable::Valuable;
+        use lightyear::prelude::input::native::ActionState;
+
+        let latency = LinkConditionerConfig {
+            incoming_latency: Duration::from_millis(100),
+            ..default()
+        };
+        let (mut server, mut client, ship) = joined_match_with(Some(latency));
+        let core = Loot::Valuable(Valuable::DataCore(Rarity::Legendary));
+        let world = server.world_mut();
+        let salvage = world.resource::<SalvageConfig>().clone();
+        let modules = world.resource::<ModuleConfig>().clone();
+        let [rich, empty] = [(12.0, core), (-12.0, Loot::Nothing)].map(|(x, loot)| {
+            let mut rng = SimRng::from_seed(1);
+            let position = Vec2::new(x, 0.0);
+            let wreck = DerelictKind::Wreck;
+            let bundle = derelict_bundle(&mut rng, &salvage, &modules, wreck, position, 0.0);
+            let wreck = world.spawn(bundle).id();
+            world
+                .get_mut::<DerelictLoot>(wreck)
+                .expect("its loot")
+                .0
+                .fill(loot);
+            wreck
+        });
+        update_until(&mut server, &mut client, "the wrecks", |_, client| {
+            on_client(client, ship)
+                .is_some_and(|ship| client.get::<ActionState<ShipInput>>(ship).is_some())
+                && [rich, empty].iter().all(|&wreck| {
+                    on_client(client, wreck)
+                        .is_some_and(|copy| client.get::<HatchContents>(copy).is_some())
+                })
+        });
+        let own = on_client(client.world(), ship).unwrap();
+        let copies = [rich, empty].map(|wreck| on_client(client.world(), wreck).unwrap());
+        let seen = copies.map(|copy| {
+            let copy = client.world().entity(copy);
+            assert!(!copy.contains::<DerelictLoot>());
+            let contents = copy.get::<HatchContents>().unwrap().clone();
+            assert!(contents.0.iter().all(Option::is_none), "{contents:?}");
+            (copy.get::<Derelict>().unwrap().clone(), contents)
+        });
+        assert_eq!(seen[0], seen[1]);
+
+        let mut opening_ticks = Vec::new();
+        for (wreck, copy, aim, loot) in [
+            (rich, copies[0], Vec2::X, core),
+            (empty, copies[1], Vec2::NEG_X, Loot::Nothing),
+        ] {
+            let press = |client: &mut World, beam: bool| {
+                client.get_mut::<ActionState<ShipInput>>(own).unwrap().0 = ShipInput {
+                    aim,
+                    beam,
+                    ..default()
+                };
+            };
+            press(client.world_mut(), true);
+            update_until(&mut server, &mut client, "the salvage", |server, client| {
+                let salvage = server.get::<Salvage>(ship).unwrap();
+                if let Salvage::Working {
+                    body, done_tick, ..
+                } = *salvage
+                    && body == wreck
+                {
+                    let ticks = done_tick - server.resource::<SimTick>().0;
+                    opening_ticks.push(ticks);
+                    return true;
+                }
+                press(client, true);
+                false
+            });
+            let mut last_worked = None;
+            update_until(&mut server, &mut client, "the contents", |_, client| {
+                let confirmed = client.get::<ConfirmedHistory<Salvage>>(own);
+                let confirmed = confirmed.and_then(|confirmed| confirmed.newest_present());
+                if confirmed.and_then(|(_, salvage)| salvage.hatch()) == Some((copy, 0)) {
+                    last_worked = Some(Instant::now());
+                }
+                let contents = client.get::<HatchContents>(copy).unwrap();
+                contents.revealed(0).is_some()
+            });
+            let contents = client.world().get::<HatchContents>(copy).unwrap();
+            assert_eq!(contents.revealed(0), Some(loot));
+            assert_eq!(contents.revealed(1), None, "the next one is still sealed");
+            let late_by = last_worked.expect("the ship opened it").elapsed();
+            assert!(late_by < Duration::from_millis(1000), "{late_by:?}");
+            press(client.world_mut(), false);
+            update_until(&mut server, &mut client, "the beam's end", |server, _| {
+                *server.get::<Salvage>(ship).unwrap() == Salvage::Idle
+                    && *server.get::<TractorBeam>(ship).unwrap() == TractorBeam::Idle
+            });
+        }
+        let [with_core, with_nothing] = opening_ticks[..] else {
+            panic!("two openings: {opening_ticks:?}");
+        };
+        assert!(with_core.abs_diff(with_nothing) <= 8, "{opening_ticks:?}");
+    }
+
     /// A beamed pickup a client takes flies in smoothly on its own screen, over a slow link,
     /// is gone there when it reaches the ship, and ends up once in the hold on both sides.
     #[test]

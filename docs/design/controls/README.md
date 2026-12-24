@@ -8,7 +8,10 @@ What every button and key does, and changing it (`docs/PLAN.md` §3.2,
 - `controller-playstation-waiting.png`: a row waits for its button.
 - `controller-switch-swapped.png`: the brake took X from swapping weapons; both are marked.
 - `keyboard-mouse.png`: the keys in use stand out.
-- `in-match-menu.png`, `in-match-split-screen.png`: the menu with its CONTROLS button, and the
+- `letting-go.png`: clamped onto a rock, the back button is beside the drill's icon
+  (`KYPER_QUICKSTART=1 KYPER_SEED=7 KYPER_NO_AI=1 KYPER_AIM=-1,0
+  KYPER_HOLD=beam@1-3,interact@2-2.1`, `KYPER_SCREENSHOT_SECS=14`).
+- `in-match-menu.png`, `in-match-split-screen.png`: the menu, where E and Q confirm and close, and the
   screen over a split-screen match, for the device that opened the menu.
 
 Screenshots: `KYPER_QUICKSTART=settings KYPER_CONTROLLER=xbox|playstation|switch

@@ -1319,7 +1319,7 @@ impl HintButtons {
         };
         match device {
             InputDevice::KeyboardMouse => Self {
-                confirm: ButtonCap::Mouse(MouseCap::Button(MouseButton::Left)),
+                confirm: caps.action(device, ShipAction::Interact),
                 throw: ButtonCap::Mouse(MouseCap::Button(MouseButton::Right)),
                 back: caps.action(device, ShipAction::Back),
 

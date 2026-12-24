@@ -27,11 +27,12 @@ use kyper_sim::prelude::*;
 
 use crate::GameState;
 use crate::bindings::{ShipAction, ShipBindings};
-use crate::button_labels::ButtonLabels;
+use crate::button_labels::{ButtonCap, ButtonCaps};
 use crate::camera::{PlayerView, ViewUi};
 use crate::icons::{Icon, IconNode, accent_color};
 use crate::input::{ControlledShip, InventoryWorld};
 use crate::inventory_overlay::{InventoryOverlay, OverlayNodes};
+use crate::prompt::{PromptText, prompt};
 use crate::render::{CRYSTAL_COLOR, LOOSE_MODULE_COLOR, LocalSight, crystal_color};
 use crate::roster::InputDevice;
 use crate::ui::{self, UiFont, colors};
@@ -102,7 +103,7 @@ struct Description {
     icon: Option<Icon>,
     color: Color,
     name: Cow<'static, str>,
-    detail: String,
+    detail: PromptText,
     room: Room,
 }
 
@@ -130,22 +131,22 @@ struct Callout {
 #[derive(Component)]
 struct CalloutPart;
 /// What the callout on a pickup says, `None` for crystals (they get none). `take` is the
-/// label of the button that would take it, if one would.
+/// button that would take it, if one would.
 fn describe_pickup(
     pickup: &Pickup,
     hold: &Hold,
     config: &HoldConfig,
-    take: Option<&str>,
+    take: Option<ButtonCap>,
 ) -> Option<Description> {
     let thing = pickup.thing()?;
     let name = ui::thing_name(thing);
     let weight = units::mass(kilograms(config.grams(thing)));
     let (detail, room) = if let Some(button) = take {
-        (format!("{weight}  [{button}] TAKE"), Room::Fits)
+        (prompt![weight, "  ", button, " TAKE"], Room::Fits)
     } else if pickup.fits(hold, config) {
-        (weight, Room::Fits)
+        (prompt![weight], Room::Fits)
     } else {
-        (format!("{weight}  NO ROOM"), Room::NoRoom)
+        (prompt![weight, "  NO ROOM"], Room::NoRoom)
     };
     Some(Description {
         icon: Some(Icon::Thing(thing)),
@@ -165,7 +166,11 @@ fn describe_canister(canister: &Canister, config: &CanisterConfig) -> Descriptio
         icon: None,
         color,
         name: "CANISTER".into(),
-        detail: format!("{} / {} UNITS", canister.crystals.units(), config.capacity),
+        detail: prompt![format!(
+            "{} / {} UNITS",
+            canister.crystals.units(),
+            config.capacity
+        )],
         room: Room::Fits,
     }
 }
@@ -249,7 +254,7 @@ struct Placed {
 /// A pickup that a press of a button takes, and the button's label.
 struct TakeOffer {
     pickup: Entity,
-    button: String,
+    button: ButtonCap,
 }
 
 /// What it takes to say which pickups a view's player can take, and with which button.
@@ -267,7 +272,7 @@ struct TakePrompt<'w, 's> {
             &'static InventoryOverlay,
         ),
     >,
-    labels: ButtonLabels<'w, 's>,
+    caps: ButtonCaps<'w, 's>,
 }
 
 impl TakePrompt<'_, '_> {
@@ -300,7 +305,7 @@ impl TakePrompt<'_, '_> {
             .flatten()
             .map(|pickup| TakeOffer {
                 pickup,
-                button: self.labels.action(device, ShipAction::Attach),
+                button: self.caps.action(device, ShipAction::Attach),
             });
         let by_take = works(ShipAction::Take)
             .then(|| {
@@ -310,7 +315,7 @@ impl TakePrompt<'_, '_> {
             .flatten()
             .map(|pickup| TakeOffer {
                 pickup,
-                button: self.labels.action(device, ShipAction::Take),
+                button: self.caps.action(device, ShipAction::Take),
             });
         [by_attach, by_take]
     }
@@ -342,7 +347,7 @@ fn update_callouts(
         ),
         (With<CalloutPart>, Without<Callout>),
     >,
-    mut texts: Query<(&mut Text, &mut TextColor)>,
+    mut texts: Query<(Option<&mut PromptText>, &mut TextColor)>,
     mut icons: Query<&mut ImageNode>,
 ) {
     let fade_step = time.delta_secs() / FADE_SECS;
@@ -387,7 +392,7 @@ fn update_callouts(
                 .iter()
                 .flatten()
                 .find(|offer| offer.pickup == entity)
-                .map(|offer| offer.button.as_str());
+                .map(|offer| offer.button);
             pickups
                 .get(entity)
                 .ok()
@@ -534,7 +539,7 @@ fn colour(
         ),
         (With<CalloutPart>, Without<Callout>),
     >,
-    texts: &mut Query<(&mut Text, &mut TextColor)>,
+    texts: &mut Query<(Option<&mut PromptText>, &mut TextColor)>,
     icons: &mut Query<&mut ImageNode>,
 ) {
     let ink = callout.shown
@@ -555,9 +560,9 @@ fn colour(
     if let Ok((_, mut color)) = texts.get_mut(callout.name) {
         color.set_if_neq(TextColor(colors::HUD_HIGHLIGHT.with_alpha(ink)));
     }
-    if let Ok((mut text, mut color)) = texts.get_mut(callout.detail) {
-        if text.0 != description.detail {
-            text.0.clone_from(&description.detail);
+    if let Ok((prompt, mut color)) = texts.get_mut(callout.detail) {
+        if let Some(mut prompt) = prompt {
+            prompt.set_if_neq(description.detail.clone());
         }
         color.set_if_neq(TextColor(
             colors::HUD_TEXT.with_alpha(colors::HUD_TEXT.alpha() * ink),
@@ -704,7 +709,7 @@ fn spawn_callout(
         ))
         .add_children(&icon.into_iter().chain([name]).collect::<Vec<_>>())
         .id();
-    let detail = commands.spawn(text(&description.detail)).id();
+    let detail = commands.spawn((description.detail.clone(), text(""))).id();
     let detail_row = commands
         .spawn((
             part(),
@@ -854,7 +859,7 @@ mod tests {
             .find(|callout| callout.target == target)
             .unwrap()
             .detail;
-        app.world().get::<Text>(detail).unwrap().0.clone()
+        app.world().get::<PromptText>(detail).unwrap().to_string()
     }
 
     /// On a gamepad the pickup on the beam names confirm, the nearest other one the left

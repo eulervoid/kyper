@@ -4,10 +4,11 @@
 use bevy::prelude::*;
 
 use crate::bindings::{ControllerTypes, ShipAction, ShipBindings};
-use crate::button_labels::{ButtonLabels, ButtonLayouts, LayoutChoice, PadButton};
+use crate::button_labels::{ButtonCaps, ButtonLayouts, LayoutChoice, PadButton};
 use crate::graphics::{GraphicsMode, RenderScale};
 use crate::input::{Control, ControlGroup, ShipControls, SteeringByDevice, SteeringScheme};
-use crate::match_menu::{MENU_BUTTON, MENU_KEY_LABEL};
+use crate::match_menu::{MENU_BUTTON, MENU_KEY};
+use crate::prompt::{PromptText, prompt};
 use crate::roster::InputDevice;
 use crate::ui::{self, GAP, Step, TEXT_SIZE, UiFont, colors};
 
@@ -108,41 +109,43 @@ impl Preference {
         steering: SteeringByDevice,
         graphics: GraphicsMode,
         render_scale: RenderScale,
-        labels: &ButtonLabels,
-    ) -> String {
+        caps: &ButtonCaps,
+    ) -> PromptText {
         match self {
             Preference::KeyboardSteering => {
-                let key = labels.action(InputDevice::KeyboardMouse, ShipAction::HoldHeading);
-                scheme_explanation(steering.keyboard_mouse, &key)
+                let key = caps.action(InputDevice::KeyboardMouse, ShipAction::HoldHeading);
+                scheme_explanation(steering.keyboard_mouse, prompt![key])
             }
-            Preference::GamepadSteering => {
-                scheme_explanation(steering.gamepad, &labels.connected_action(ShipAction::HoldHeading))
-            }
+            Preference::GamepadSteering => scheme_explanation(
+                steering.gamepad,
+                caps.connected_action(ShipAction::HoldHeading),
+            ),
             Preference::ControllerType(InputDevice::KeyboardMouse) => {
-                "PICK UP A CONTROLLER TO SET ITS TYPE.".into()
+                prompt!["PICK UP A CONTROLLER TO SET ITS TYPE."]
             }
             Preference::ControllerType(InputDevice::Gamepad(gamepad)) => {
-                let layout = labels.bindings.layouts.of_gamepad(gamepad);
-                let label = |button| layout.label(layout.position(button));
-                let detected = match labels.bindings.layouts.choice(gamepad) {
+                let layout = caps.bindings.layouts.of_gamepad(gamepad);
+                let detected = match caps.bindings.layouts.choice(gamepad) {
                     LayoutChoice::Detected => "AUTO, DETECTED AS ",
                     LayoutChoice::Chosen(_) => "",
                 };
-                format!(
-                    "{detected}{}: {} CONFIRMS, {} CANCELS. PICK THE TYPE WHOSE BUTTONS LOOK LIKE YOURS.",
+                prompt![
+                    detected,
                     layout.name(),
-                    label(PadButton::Confirm),
-                    label(PadButton::Cancel)
-                )
+                    ": ",
+                    caps.pad(gamepad, PadButton::Confirm),
+                    " CONFIRMS, ",
+                    caps.pad(gamepad, PadButton::Cancel),
+                    " CANCELS. PICK THE TYPE WHOSE BUTTONS LOOK LIKE YOURS."
+                ]
             }
-            Preference::Graphics => match graphics {
+            Preference::Graphics => prompt![match graphics {
                 GraphicsMode::Full => "FULL: EVERYTHING IS DRAWN.",
                 GraphicsMode::Eco => {
                     "ECO, FOR WEAKER DEVICES: HARDER SHADOWS AND COARSER FOG. YOU SEE AS MUCH AS WITH FULL."
                 }
-            }
-            .into(),
-            Preference::RenderScale => match render_scale {
+            }],
+            Preference::RenderScale => prompt![match render_scale {
                 RenderScale::Full => "100 %: THE WORLD IS DRAWN AS SHARP AS THE SCREEN.",
                 RenderScale::ThreeQuarters => {
                     "75 %: THE WORLD IS A LITTLE SOFTER, FOR A SMOOTHER GAME ON DENSE SCREENS. THE HUD STAYS SHARP."
@@ -150,8 +153,7 @@ impl Preference {
                 RenderScale::Half => {
                     "50 %: THE WORLD IS SOFT, FOR THE SMOOTHEST GAME ON DENSE SCREENS. THE HUD STAYS SHARP."
                 }
-            }
-            .into(),
+            }],
         }
     }
 }
@@ -165,17 +167,21 @@ fn scheme_name(scheme: SteeringScheme) -> &'static str {
 }
 
 /// What a scheme means, for a player who holds the heading with `hold_heading`.
-fn scheme_explanation(scheme: SteeringScheme, hold_heading: &str) -> String {
+fn scheme_explanation(scheme: SteeringScheme, hold_heading: PromptText) -> PromptText {
     match scheme {
         SteeringScheme::Absolute => {
-            "TWIN-STICK: THE SHIP THRUSTS THE WAY YOU PUSH, WHEREVER IT POINTS.".into()
+            prompt!["TWIN-STICK: THE SHIP THRUSTS THE WAY YOU PUSH, WHEREVER IT POINTS."]
         }
-        SteeringScheme::Relative => format!(
-            "ROTATE: LEFT AND RIGHT TURN THE SHIP, UP THRUSTS THE WAY IT POINTS. HOLD {hold_heading} TO STRAFE INSTEAD OF TURNING."
-        ),
-        SteeringScheme::Point => format!(
-            "POINT: THE SHIP TURNS THE WAY YOU PUSH AND BURNS ITS ENGINES. HOLD {hold_heading} TO STRAFE INSTEAD OF TURNING."
-        ),
+        SteeringScheme::Relative => prompt![
+            "ROTATE: LEFT AND RIGHT TURN THE SHIP, UP THRUSTS THE WAY IT POINTS. HOLD ",
+            hold_heading,
+            " TO STRAFE INSTEAD OF TURNING."
+        ],
+        SteeringScheme::Point => prompt![
+            "POINT: THE SHIP TURNS THE WAY YOU PUSH AND BURNS ITS ENGINES. HOLD ",
+            hold_heading,
+            " TO STRAFE INSTEAD OF TURNING."
+        ],
     }
 }
 
@@ -300,7 +306,7 @@ fn fill_control_lists(
     mut commands: Commands,
     font: Res<UiFont>,
     controls: ShipControls,
-    labels: ButtonLabels,
+    caps: ButtonCaps,
     steering: Res<SteeringByDevice>,
     controllers: Query<(&InputDevice, Ref<ShipBindings>)>,
     lists: Query<(Entity, &ControlList, Has<Children>)>,
@@ -319,7 +325,7 @@ fn fill_control_lists(
         controls.push(Control {
             group: ControlGroup::Leave,
             name: "MENU",
-            input: labels.label(device, MENU_KEY_LABEL, MENU_BUTTON).into(),
+            input: prompt![caps.fixed(device, MENU_KEY, MENU_BUTTON)],
         });
         let mut list = commands.entity(list);
         list.despawn_related::<Children>();
@@ -365,7 +371,10 @@ fn spawn_control_group<'a>(
                     },
                     children![
                         font.text(control.name, TEXT_SIZE, colors::TEXT),
-                        font.text(control.input.clone(), TEXT_SIZE, colors::EMPHASIS),
+                        (
+                            control.input.clone(),
+                            font.text("", TEXT_SIZE, colors::EMPHASIS),
+                        ),
                     ],
                 ));
             }
@@ -411,18 +420,30 @@ mod tests {
                 gamepad: scheme,
             };
             world
-                .run_system_once(move |labels: ButtonLabels| {
-                    preference.explanation(steering, GraphicsMode::Full, RenderScale::Full, &labels)
+                .run_system_once(move |caps: ButtonCaps| {
+                    preference.explanation(steering, GraphicsMode::Full, RenderScale::Full, &caps)
                 })
                 .unwrap()
         };
         for (preference, hold) in [
-            (Preference::KeyboardSteering, "HOLD SHIFT"),
-            (Preference::GamepadSteering, "HOLD (B)"),
+            (Preference::KeyboardSteering, "HOLD [SHIFT]"),
+            (Preference::GamepadSteering, "HOLD [B]"),
         ] {
-            assert!(explain(&mut world, preference, SteeringScheme::Relative).contains(hold));
-            assert!(explain(&mut world, preference, SteeringScheme::Point).contains(hold));
-            assert!(!explain(&mut world, preference, SteeringScheme::Absolute).contains("HOLD"));
+            assert!(
+                explain(&mut world, preference, SteeringScheme::Relative)
+                    .to_string()
+                    .contains(hold)
+            );
+            assert!(
+                explain(&mut world, preference, SteeringScheme::Point)
+                    .to_string()
+                    .contains(hold)
+            );
+            assert!(
+                !explain(&mut world, preference, SteeringScheme::Absolute)
+                    .to_string()
+                    .contains("HOLD")
+            );
         }
     }
 

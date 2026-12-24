@@ -49,7 +49,7 @@ use kyper_sim::prelude::*;
 use lightyear::prelude::{LocalId, MessageSender};
 
 use crate::bindings::{DeviceBindings, ShipAction, ShipBindings};
-use crate::button_labels::ButtonLabels;
+use crate::button_labels::ButtonCaps;
 use crate::child_server::ChildServer;
 use crate::graphics::{GraphicsMode, RenderScale};
 use crate::headline::{HeadlineKind, HeadlineSize, headline};
@@ -58,6 +58,7 @@ use crate::input::{SteeringByDevice, spawn_listed_controls};
 use crate::key_hints::{KeyHint, hint_line};
 use crate::net::{own_seat, server_match_status};
 use crate::preferences::{ControlList, Preference, spawn_preference_rows};
+use crate::prompt::{PromptText, prompt};
 use crate::roster::{InputDevice, Roster};
 use crate::ui::{self, DefaultFocus, GAP, TEXT_SIZE, UiFont, colors};
 use crate::units;
@@ -386,6 +387,7 @@ fn spawn_base_station(
                                 .with_children(|details| spawn_details(details, font));
                                 left.spawn((
                                     KeyHintLine,
+                                    PromptText::default(),
                                     font.text("", TEXT_SIZE, colors::EMPHASIS),
                                     TextLayout::no_wrap(),
                                     Node {
@@ -492,7 +494,7 @@ fn spawn_details(footer: &mut ChildSpawnerCommands, font: &UiFont) {
                 (DetailsText::Usage, colors::SECONDARY_TEXT),
                 (DetailsText::Facts, colors::SECONDARY_TEXT),
             ] {
-                lines.spawn((line, font.text("", TEXT_SIZE, color)));
+                lines.spawn((line, PromptText::default(), font.text("", TEXT_SIZE, color)));
             }
         });
 }
@@ -1028,7 +1030,7 @@ fn show_players(
 fn show_key_hints(
     focus: Res<InputFocus>,
     tab: Res<Tab>,
-    labels: ButtonLabels,
+    caps: ButtonCaps,
     roster: Res<Roster>,
     player: Res<ShownPlayer>,
     loadout: loadout_tab::LoadoutView,
@@ -1038,7 +1040,7 @@ fn show_key_hints(
         Query<&PlayerButton>,
     ),
     (steppers, code_fields): (Query<&ui::Stepper>, Query<(), With<match_tab::CodeField>>),
-    mut line: Single<&mut Text, With<KeyHintLine>>,
+    mut line: Single<&mut PromptText, With<KeyHintLine>>,
 ) {
     let device = shown_device(&roster, player.0);
     let hints_for = |focused: Entity| {
@@ -1070,7 +1072,7 @@ fn show_key_hints(
         }
     };
     let hints = focus.get().map_or(Vec::new(), hints_for);
-    ui::set_text(&mut line, hint_line(hints, device, &labels));
+    line.set_if_neq(hint_line(hints, device, &caps));
 }
 
 fn show_credits(
@@ -1096,7 +1098,7 @@ fn show_details(
     player: Res<ShownPlayer>,
     profiles: Profiles,
     roster: Res<Roster>,
-    labels: ButtonLabels,
+    caps: ButtonCaps,
     steering: Res<SteeringByDevice>,
     (graphics, render_scale): (Res<GraphicsMode>, Res<RenderScale>),
     (impact, rockets, mines, rigs): (
@@ -1109,7 +1111,7 @@ fn show_details(
     (things, descriptions): (Query<&RowThing>, Query<&Description>),
     (preferences, rules): (Query<&Preference>, Query<&MatchRule>),
     mut details_icons: Query<(&mut IconNode, &mut ImageNode, &mut Node), With<DetailsIcon>>,
-    mut lines: Query<(&DetailsText, &mut Text)>,
+    mut lines: Query<(&DetailsText, &mut PromptText)>,
 ) {
     let focused = focus.get();
     let thing = focused
@@ -1136,32 +1138,29 @@ fn show_details(
         let preference = preferences.get(focused).ok();
         let rule = rules.get(focused).ok();
         preference
-            .map(|preference| preference.explanation(*steering, *graphics, *render_scale, &labels))
-            .or_else(|| rule.map(|rule| rule.explanation().into()))
-            .or_else(|| description.map(|description| description.text.into()))
+            .map(|preference| preference.explanation(*steering, *graphics, *render_scale, &caps))
+            .or_else(|| rule.map(|rule| prompt![rule.explanation()]))
+            .or_else(|| description.map(|description| prompt![description.text]))
     });
     let device = shown_device(&roster, player.0);
-    let label = |action| labels.action(device, action);
+    let cap = |action| caps.action(device, action);
     let buttons = catalog::UseButtons {
-        item: label(ShipAction::ItemButton),
-        fire: label(ShipAction::Fire),
-        swap_weapon: label(ShipAction::SwapWeapon),
+        item: cap(ShipAction::ItemButton),
+        fire: cap(ShipAction::Fire),
+        swap_weapon: cap(ShipAction::SwapWeapon),
     };
     let credits = profiles
         .get(player.0)
         .map_or(0, |profile| profile.stash.credits());
     for (line, mut text) in &mut lines {
         let shown = match (thing, line) {
-            (None, DetailsText::Description) => explanation
-                .as_deref()
-                .unwrap_or("WHAT YOU TAKE IN IS LOST IF YOUR SHIP IS. LEAVE ON A TRANSPORT TO KEEP IT AND WHAT YOU FOUND.")
-                .to_string(),
+            (None, DetailsText::Description) => explanation.clone().unwrap_or_else(|| prompt!["WHAT YOU TAKE IN IS LOST IF YOUR SHIP IS. LEAVE ON A TRANSPORT TO KEEP IT AND WHAT YOU FOUND."]),
             (None, DetailsText::Name) => {
-                description.map_or("", |description| description.name).into()
+                prompt![description.map_or("", |description| description.name)]
             }
-            (None, DetailsText::Usage | DetailsText::Facts) => String::new(),
-            (Some(thing), DetailsText::Name) => ui::thing_name(thing).to_string(),
-            (Some(thing), DetailsText::Description) => catalog::description(thing, &rockets, &mines).into_owned(),
+            (None, DetailsText::Usage | DetailsText::Facts) => PromptText::default(),
+            (Some(thing), DetailsText::Name) => prompt![ui::thing_name(thing)],
+            (Some(thing), DetailsText::Description) => prompt![catalog::description(thing, &rockets, &mines)],
             (Some(thing), DetailsText::Usage) => catalog::usage(thing, &buttons, &profiles.modules, &impact, &rigs),
             (Some(Thing::DamagedPart(part)), DetailsText::Facts) => {
                 let (cost, sell) = (repair_cost(part), sell_price(Thing::DamagedPart(part)));
@@ -1170,7 +1169,7 @@ fn show_details(
                     false => String::new(),
                 };
                 let whole = sell_price(Thing::Module(part.module));
-                format!("REPAIRED FOR {cost} CR{short}   SELLS FOR {sell} CR, WHOLE FOR {whole} CR")
+                prompt![format!("REPAIRED FOR {cost} CR{short}   SELLS FOR {sell} CR, WHOLE FOR {whole} CR")]
             }
             (Some(thing), DetailsText::Facts) => {
                 let (buy, sell) = (price(thing), sell_price(thing));
@@ -1185,14 +1184,14 @@ fn show_details(
                 // A module weighs more fitted than in a hold, and next to the ship's stats
                 // that would look like a mistake.
                 if *tab == Tab::Loadout && thing.as_module().is_some() {
-                    trade
+                    prompt![trade]
                 } else {
                     let weight = units::mass(kilograms(profiles.hold_config.grams(thing)));
-                    format!("{trade}   WEIGHS {weight}")
+                    prompt![trade, "   WEIGHS ", weight]
                 }
             }
         };
-        ui::set_text(&mut text, shown);
+        text.set_if_neq(shown);
     }
 }
 

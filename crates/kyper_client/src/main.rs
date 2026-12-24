@@ -47,6 +47,7 @@ mod models;
 mod net;
 mod part_damage;
 mod preferences;
+mod prompt;
 mod ram;
 mod render;
 mod results;
@@ -111,7 +112,7 @@ fn main() -> AppExit {
         .insert_resource(AsteroidModels::load_dir(&asset_root.join("asteroids")))
         // The sim, on lightyear's timeline.
         .add_plugins((net::plugin, child_server::plugin))
-        .add_plugins((dualsense::plugin, icons::plugin))
+        .add_plugins((dualsense::plugin, icons::plugin, prompt::plugin))
         .init_state::<GameState>()
         .init_resource::<LocalShips>()
         .init_resource::<LocalPilots>()

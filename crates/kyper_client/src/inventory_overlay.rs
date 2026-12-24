@@ -33,12 +33,13 @@ use kyper_sim::salvage::{HatchContents, Loot};
 
 use crate::GameState;
 use crate::bindings::{BoundInput, ShipAction};
-use crate::button_labels::{ButtonLabels, PadButton};
+use crate::button_labels::{ButtonCap, ButtonCaps, MouseCap, PadButton};
 use crate::camera::{PlayerView, ViewArea, ViewUi};
 use crate::hud;
 use crate::icons::{Icon, IconNode, accent_color};
 use crate::input::{BeamLock, ControlledShip, InventoryWorld};
 use crate::livery;
+use crate::prompt::{PromptText, prompt};
 use crate::render::crystal_color;
 use crate::roster::InputDevice;
 use crate::scroll_list::{SCROLLBAR_SPACE, spawn_scroll_list};
@@ -1063,7 +1064,7 @@ struct PanelLook {
     runs: Vec<(Color, f32)>,
     hold: Vec<Line>,
     nearby: Vec<Line>,
-    hints: String,
+    hints: PromptText,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1164,47 +1165,54 @@ fn row_look(row: &Row, listing: &Listing, open: &OpenOverlay, livery: Color) -> 
     }
 }
 
-/// The buttons the hints name, for the player's device.
+/// The buttons the hints show, for the player's device.
 pub struct HintButtons {
-    pub confirm: String,
-    pub throw: String,
+    pub confirm: ButtonCap,
+    pub throw: ButtonCap,
     /// Stops making room; `None` if only moving the focus away does.
-    pub back: Option<String>,
-    pub close: String,
+    pub back: Option<ButtonCap>,
+    pub close: ButtonCap,
     /// Lets go of what the locked beam holds, and closes; `None` if the overlay takes the beam's
     /// button.
-    pub let_go: Option<String>,
+    pub let_go: Option<LetGo>,
+}
+
+/// Where the button that lets go works.
+pub enum LetGo {
+    Anywhere(ButtonCap),
+    /// Only off the panel, on which it is the panel's.
+    OutsidePanel(ButtonCap),
 }
 
 impl HintButtons {
-    pub fn new(device: InputDevice, labels: &ButtonLabels) -> Self {
-        let bindings = labels.bindings.of_device(device);
-        let beam = labels.action(device, ShipAction::Beam);
+    pub fn new(device: InputDevice, caps: &ButtonCaps) -> Self {
+        let bindings = caps.bindings.of_device(device);
+        let beam = caps.action(device, ShipAction::Beam);
         let let_go = match bindings.input(ShipAction::Beam) {
             _ if bindings.overlay_takes(ShipAction::Beam) => None,
             // On the panel they are the panel's.
             Some(BoundInput::Mouse(MouseButton::Left | MouseButton::Right)) => {
-                Some(format!("{beam} OUTSIDE"))
+                Some(LetGo::OutsidePanel(beam))
             }
             Some(BoundInput::Mouse(_) | BoundInput::Key(_) | BoundInput::Pad(_)) | None => {
-                Some(beam)
+                Some(LetGo::Anywhere(beam))
             }
         };
         match device {
             InputDevice::KeyboardMouse => Self {
-                confirm: "CLICK".into(),
-                throw: "RIGHT CLICK".into(),
+                confirm: ButtonCap::Mouse(MouseCap::Button(MouseButton::Left)),
+                throw: ButtonCap::Mouse(MouseCap::Button(MouseButton::Right)),
                 back: None,
-                close: labels.action(device, ShipAction::ToggleInventory),
+                close: caps.action(device, ShipAction::ToggleInventory),
                 let_go,
             },
-            InputDevice::Gamepad(_) => {
-                let cancel = labels.label(device, "", PadButton::Cancel);
+            InputDevice::Gamepad(gamepad) => {
+                let cancel = caps.pad(gamepad, PadButton::Cancel);
                 Self {
-                    confirm: labels.label(device, "", PadButton::Confirm).into(),
-                    throw: labels.action(device, ShipAction::InventoryThrow),
-                    back: Some(cancel.into()),
-                    close: cancel.into(),
+                    confirm: caps.pad(gamepad, PadButton::Confirm),
+                    throw: caps.action(device, ShipAction::InventoryThrow),
+                    back: Some(cancel),
+                    close: cancel,
                     let_go,
                 }
             }
@@ -1218,8 +1226,8 @@ fn hints(
     open: &OpenOverlay,
     beam_lock: BeamLock,
     buttons: &HintButtons,
-) -> String {
-    let (confirm, throw) = (&buttons.confirm, &buttons.throw);
+) -> PromptText {
+    let (confirm, throw) = (buttons.confirm, buttons.throw);
     let mut hints = Vec::new();
     if let Some(row) = open.focus.and_then(|key| listing.row(key)) {
         if let Some(action) = open.confirm_action(listing, row) {
@@ -1232,7 +1240,7 @@ fn hints(
                 ConfirmAction::ToHold => "TAKE IN (HOLD)",
                 ConfirmAction::IntoCanister => "FILL CANISTER (HOLD)",
             };
-            hints.push(format!("[{confirm}] {what}"));
+            hints.push(prompt![confirm, " ", what]);
         }
         match (row.key, row.contents) {
             (
@@ -1241,36 +1249,31 @@ fn hints(
                     thing: Thing::Crystal(_),
                     ..
                 },
-            ) => hints.push(format!(
-                "[{throw}] THROW OUT {} (HOLD: ALL)",
-                listing.batch_units
-            )),
-            (RowKey::Hold(_), Contents::Things { .. }) => {
-                hints.push(format!("[{throw}] THROW OUT"))
-            }
+            ) => hints.push(prompt![
+                throw,
+                format!(" THROW OUT {} (HOLD: ALL)", listing.batch_units)
+            ]),
+            (RowKey::Hold(_), Contents::Things { .. }) => hints.push(prompt![throw, " THROW OUT"]),
             (_, Contents::Unsearched(_)) => {}
-            (RowKey::Hold(_), Contents::Canister { .. }) => {
-                hints.push(format!("[{throw}] RELEASE"))
-            }
+            (RowKey::Hold(_), Contents::Canister { .. }) => hints.push(prompt![throw, " RELEASE"]),
             (RowKey::Nearby(_), _) => {}
         }
     }
     hints.push(
-        match buttons
-            .back
-            .as_ref()
-            .filter(|_| open.making_room_for.is_some())
-        {
-            Some(back) => format!("[{back}] BACK"),
-            None => format!("[{}] CLOSE", buttons.close),
+        match buttons.back.filter(|_| open.making_room_for.is_some()) {
+            Some(back) => prompt![back, " BACK"],
+            None => prompt![buttons.close, " CLOSE"],
         },
     );
     if beam_lock.is_locked()
         && let Some(let_go) = &buttons.let_go
     {
-        hints.push(format!("[{let_go}] LET GO"));
+        hints.push(match *let_go {
+            LetGo::Anywhere(button) => prompt![button, " LET GO"],
+            LetGo::OutsidePanel(button) => prompt![button, " LET GO (OFF THE PANEL)"],
+        });
     }
-    hints.join("   ")
+    PromptText::joined(hints, "   ")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1394,7 +1397,7 @@ fn update_panels(
     mut commands: Commands,
     font: Res<UiFont>,
     hold_config: Res<HoldConfig>,
-    labels: ButtonLabels,
+    caps: ButtonCaps,
     world: InventoryWorld,
     views: Query<(&PlayerView, &ViewArea)>,
     controllers: Query<(&InputDevice, &ControlledShip, &InventoryOverlay, &BeamLock)>,
@@ -1434,7 +1437,7 @@ fn update_panels(
                 // The cursor put it there, so it shows, and scrolling would move it away.
                 under_cursor: open.pointed == Some(row),
             });
-            let buttons = HintButtons::new(*device, &labels);
+            let buttons = HintButtons::new(*device, &caps);
             Some(panel_look(
                 ColumnLayout::in_view(area.0.width()),
                 *device == InputDevice::KeyboardMouse,
@@ -1617,6 +1620,7 @@ fn spawn_frame(commands: &mut Commands, font: &UiFont) -> (Entity, PanelParts) {
         .id();
     let hints = commands
         .spawn((
+            PromptText::default(),
             font.text("", ui::TEXT_SIZE, colors::HUD_TEXT),
             Node::default(),
         ))
@@ -1713,9 +1717,7 @@ fn show_look(
             .insert(Text::new(look.weight.clone()));
     }
     if shown.is_none_or(|shown| shown.hints != look.hints) {
-        commands
-            .entity(parts.hints)
-            .insert(Text::new(look.hints.clone()));
+        commands.entity(parts.hints).insert(look.hints.clone());
     }
     if shown.is_none_or(|shown| shown.runs != look.runs) {
         let mut gauge = commands.entity(parts.gauge);
@@ -1900,6 +1902,7 @@ fn spawn_row(commands: &mut Commands, font: &UiFont, row: &RowLook) -> Entity {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::button_labels::FaceCap;
 
     const BATCH: u32 = 10;
     const CAPACITY: u32 = 80;
@@ -2028,22 +2031,24 @@ mod tests {
             panic!("open");
         };
         assert_eq!(open.making_room_for, Some(NearbyRow::Pickup(pickup)));
+        let letter = |letter| ButtonCap::Face(FaceCap::Letter(letter));
         // Only the gamepad has a button that goes back; a keyboard moves the focus.
         for (back, expected) in [
             (
-                Some("B"),
+                Some(letter('B')),
                 "[A] SWAP   [X] THROW OUT 10 (HOLD: ALL)   [B] BACK",
             ),
             (None, "[A] SWAP   [X] THROW OUT 10 (HOLD: ALL)   [I] CLOSE"),
         ] {
             let buttons = HintButtons {
-                confirm: "A".into(),
-                throw: "X".into(),
-                back: back.map(String::from),
-                close: "I".into(),
-                let_go: Some("LT".into()),
+                confirm: letter('A'),
+                throw: letter('X'),
+                back,
+                close: ButtonCap::Key(KeyCode::KeyI),
+                let_go: Some(LetGo::Anywhere(ButtonCap::Trigger("LT"))),
             };
-            assert_eq!(hints(&listing, &open, BeamLock::Free, &buttons), expected);
+            let hints = hints(&listing, &open, BeamLock::Free, &buttons);
+            assert_eq!(hints.to_string(), expected);
         }
         assert_eq!(
             open.focus,

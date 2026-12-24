@@ -32,13 +32,16 @@ use lightyear::prelude::input::native::ActionState;
 use crate::bindings::{
     BoundInput, DeviceBindings, SavedControls, ShipAction, ShipBindings, TakeButton,
 };
-use crate::button_labels::{ButtonLabels, ButtonLayout, PadButton};
+use crate::button_labels::{
+    ButtonCap, ButtonCaps, ButtonLayout, DPadCap, FaceCap, MouseCap, PadButton, StickSide,
+};
 use crate::camera::ViewArea;
 use crate::device_takeover::DeviceTakeover;
 use crate::inventory_overlay::{
     Beamed, CursorOver, InventoryOverlay, Listing, OverlayCommand, OverlayControls, OverlayNodes,
 };
 use crate::item_menu::{ItemMenu, MenuControls, ReadyItem};
+use crate::prompt::PromptText;
 use crate::roster::{InputDevice, LocalPlayers, Roster};
 
 #[derive(Component, Default, Clone)]
@@ -186,7 +189,7 @@ pub struct Control {
     pub group: ControlGroup,
     pub name: &'static str,
     /// Alternatives split by `/`.
-    pub input: String,
+    pub input: PromptText,
 }
 
 /// Marks the aim action: keyboard & mouse players aim with the cursor, which is no
@@ -1842,7 +1845,7 @@ pub struct ShipControls<'w, 's> {
     >,
     steering: Res<'w, SteeringByDevice>,
     bindings: Query<'w, 's, &'static Binding>,
-    labels: ButtonLabels<'w, 's>,
+    caps: ButtonCaps<'w, 's>,
 }
 
 impl ShipControls<'_, '_> {
@@ -1858,7 +1861,7 @@ impl ShipControls<'_, '_> {
         };
         let layout = match device {
             InputDevice::KeyboardMouse => None,
-            InputDevice::Gamepad(gamepad) => Some(self.labels.bindings.layouts.of_gamepad(gamepad)),
+            InputDevice::Gamepad(gamepad) => Some(self.caps.bindings.layouts.of_gamepad(gamepad)),
         };
         let scheme = self.steering.scheme(device);
         self.actions
@@ -1868,26 +1871,26 @@ impl ShipControls<'_, '_> {
                 schemes.is_none_or(|OnlyInSchemes(schemes)| schemes.contains(&scheme))
             })
             .map(|(name, bindings, cursor_aim, _)| {
-                let mut labels = Vec::new();
+                let mut inputs = Vec::new();
                 if cursor_aim && layout.is_none() {
-                    labels.push("MOUSE".to_string());
+                    inputs.push(ButtonCap::Mouse(MouseCap::Move));
                 }
                 for binding in self
                     .bindings
                     .iter_many(bindings.into_iter().flatten())
                     .filter_map(Result::ok)
                 {
-                    if let Some(label) = binding_label(*binding, layout)
-                        && !labels.contains(&label)
+                    if let Some(cap) = binding_cap(*binding, layout)
+                        && !inputs.contains(&cap)
                     {
-                        labels.push(label);
+                        inputs.push(cap);
                     }
                 }
                 let ControlName(group, name) = *name;
                 Control {
                     group,
                     name,
-                    input: join_labels(labels),
+                    input: join_inputs(inputs),
                 }
             })
             // Not on this device (strafing on a gamepad, for now).
@@ -1896,21 +1899,23 @@ impl ShipControls<'_, '_> {
     }
 }
 
-/// What a binding is called for a keyboard & mouse player (`layout` is `None`) or a
+/// What a binding looks like for a keyboard & mouse player (`layout` is `None`) or a
 /// gamepad player; `None` if it isn't on their device.
-pub fn binding_label(binding: Binding, layout: Option<ButtonLayout>) -> Option<String> {
-    let label = match (binding, layout) {
-        (Binding::Keyboard { key, .. }, None) => key_label(key),
-        (Binding::MouseButton { button, .. }, None) => mouse_label(button),
-        (Binding::MouseMotion { .. }, None) => "MOUSE".into(),
-        (Binding::MouseWheel { .. }, None) => "WHEEL".into(),
-        (Binding::GamepadButton(button), Some(layout)) => layout.label(button).into(),
+fn binding_cap(binding: Binding, layout: Option<ButtonLayout>) -> Option<ButtonCap> {
+    let cap = match (binding, layout) {
+        (Binding::Keyboard { key, .. }, None) => ButtonCap::Key(key),
+        (Binding::MouseButton { button, .. }, None) => ButtonCap::Mouse(MouseCap::Button(button)),
+        (Binding::MouseMotion { .. }, None) => ButtonCap::Mouse(MouseCap::Move),
+        (Binding::MouseWheel { .. }, None) => ButtonCap::Mouse(MouseCap::Wheel),
+        (Binding::GamepadButton(button), Some(layout)) => layout.cap(button),
         (Binding::GamepadAxis(axis), Some(layout)) => match axis {
-            GamepadAxis::LeftStickX | GamepadAxis::LeftStickY => "LEFT STICK".into(),
-            GamepadAxis::RightStickX | GamepadAxis::RightStickY => "RIGHT STICK".into(),
-            GamepadAxis::LeftZ => layout.label(GamepadButton::LeftTrigger2).into(),
-            GamepadAxis::RightZ => layout.label(GamepadButton::RightTrigger2).into(),
-            GamepadAxis::Other(_) => "?".into(),
+            GamepadAxis::LeftStickX | GamepadAxis::LeftStickY => ButtonCap::Stick(StickSide::Left),
+            GamepadAxis::RightStickX | GamepadAxis::RightStickY => {
+                ButtonCap::Stick(StickSide::Right)
+            }
+            GamepadAxis::LeftZ => layout.cap(GamepadButton::LeftTrigger2),
+            GamepadAxis::RightZ => layout.cap(GamepadButton::RightTrigger2),
+            GamepadAxis::Other(_) => ButtonCap::Face(FaceCap::Letter('?')),
         },
         (
             Binding::Keyboard { .. }
@@ -1922,7 +1927,7 @@ pub fn binding_label(binding: Binding, layout: Option<ButtonLayout>) -> Option<S
         | (Binding::GamepadButton(_) | Binding::GamepadAxis(_), None)
         | (Binding::AnyKey | Binding::Custom(_) | Binding::None, _) => return None,
     };
-    Some(label)
+    Some(cap)
 }
 
 pub fn mouse_label(button: MouseButton) -> String {
@@ -1974,24 +1979,33 @@ pub fn key_label(key: KeyCode) -> String {
 }
 
 /// Alternatives split by `/`, except the keys of the four directions, which read as one.
-fn join_labels(mut labels: Vec<String>) -> String {
-    for (keys, name) in [
-        (["W", "A", "S", "D"], "WASD"),
+fn join_inputs(mut inputs: Vec<ButtonCap>) -> PromptText {
+    for (directions, whole) in [
         (
-            ["UP ARROW", "LEFT ARROW", "DOWN ARROW", "RIGHT ARROW"],
-            "ARROWS",
+            [KeyCode::KeyW, KeyCode::KeyA, KeyCode::KeyS, KeyCode::KeyD].map(ButtonCap::Key),
+            ButtonCap::Keys("WASD"),
         ),
-        (["UP", "LEFT", "DOWN", "RIGHT"], "D-PAD"),
+        (
+            [
+                KeyCode::ArrowUp,
+                KeyCode::ArrowLeft,
+                KeyCode::ArrowDown,
+                KeyCode::ArrowRight,
+            ]
+            .map(ButtonCap::Key),
+            ButtonCap::Keys("ARROWS"),
+        ),
+        (
+            [DPadCap::Up, DPadCap::Left, DPadCap::Down, DPadCap::Right].map(ButtonCap::DPad),
+            ButtonCap::DPad(DPadCap::Whole),
+        ),
     ] {
-        if keys
-            .iter()
-            .all(|key| labels.iter().any(|label| label == key))
-        {
-            labels.retain(|label| !keys.contains(&label.as_str()));
-            labels.insert(0, name.into());
+        if directions.iter().all(|cap| inputs.contains(cap)) {
+            inputs.retain(|cap| !directions.contains(cap));
+            inputs.insert(0, whole);
         }
     }
-    labels.join(" / ")
+    PromptText::joined(inputs, " / ")
 }
 
 /// Where the ray through the cursor (in the window) hits the game plane (z = 0).
@@ -2828,11 +2842,11 @@ mod tests {
         }
     }
 
-    fn input_of<'a>(controls: &'a [Control], name: &str) -> Option<&'a str> {
+    fn input_of(controls: &[Control], name: &str) -> Option<String> {
         controls
             .iter()
             .find(|control| control.name == name)
-            .map(|control| control.input.as_str())
+            .map(|control| control.input.to_string())
     }
 
     #[test]
@@ -2842,24 +2856,24 @@ mod tests {
             .world_mut()
             .run_system_once(|controls: ShipControls| controls.rows(InputDevice::KeyboardMouse))
             .unwrap();
-        assert!(input_of(&rows, "THRUST / TURN") == Some("WASD"));
-        assert!(input_of(&rows, "AIM") == Some("MOUSE"));
-        assert!(input_of(&rows, "TAKE") == Some("E"));
+        assert!(input_of(&rows, "THRUST / TURN") == Some("[WASD]".into()));
+        assert!(input_of(&rows, "AIM") == Some("[MOUSE]".into()));
+        assert!(input_of(&rows, "TAKE") == Some("[E]".into()));
         let (mut app, _) = app_with_player(|_| InputDevice::Gamepad(Entity::PLACEHOLDER));
         let pad = InputDevice::Gamepad(Entity::PLACEHOLDER);
         let rows = app
             .world_mut()
             .run_system_once(move |controls: ShipControls| controls.rows(pad))
             .unwrap();
-        assert!(input_of(&rows, "BRAKE") == Some("LS"));
-        assert!(input_of(&rows, "THRUST / TURN") == Some("LEFT STICK"));
+        assert!(input_of(&rows, "BRAKE") == Some("[LEFT STICK CLICK]".into()));
+        assert!(input_of(&rows, "THRUST / TURN") == Some("[LEFT STICK]".into()));
     }
 
     #[test]
     fn hold_heading_is_listed_only_where_it_does_something() {
         for (device, button) in [
-            (InputDevice::KeyboardMouse, "SHIFT"),
-            (InputDevice::Gamepad(Entity::PLACEHOLDER), "B"),
+            (InputDevice::KeyboardMouse, "[SHIFT]"),
+            (InputDevice::Gamepad(Entity::PLACEHOLDER), "[B]"),
         ] {
             let (mut app, _) = app_with_player(|_| device);
             for (scheme, listed) in [
@@ -2877,7 +2891,7 @@ mod tests {
                     .unwrap();
                 assert_eq!(
                     input_of(&rows, "HOLD HEADING TO STRAFE"),
-                    listed,
+                    listed.map(String::from),
                     "{scheme:?}"
                 );
             }
@@ -3219,7 +3233,8 @@ mod tests {
             .world_mut()
             .run_system_once(|controls: ShipControls| controls.rows(InputDevice::KeyboardMouse))
             .unwrap();
-        assert_eq!(input_of(&rows, "THRUST / TURN"), Some("T / A / S / D"));
+        let thrust = input_of(&rows, "THRUST / TURN");
+        assert_eq!(thrust.as_deref(), Some("[T] / [A] / [S] / [D]"));
     }
 
     const XBOX: BindingSet = BindingSet::Gamepad(ButtonLayout::Xbox);

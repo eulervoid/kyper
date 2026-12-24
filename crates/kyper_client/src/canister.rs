@@ -12,12 +12,13 @@ use kyper_sim::prelude::*;
 
 use crate::GameState;
 use crate::bindings::ShipAction;
-use crate::button_labels::ButtonLabels;
+use crate::button_labels::ButtonCaps;
 use crate::camera::{PlayerView, ViewUi};
 use crate::hud::HudPrompts;
 use crate::input::ControlledShip;
 use crate::lighting::SceneMaterial;
 use crate::models::{CanisterSignal, Model, ModelLamp, Models};
+use crate::prompt::{PromptText, prompt};
 use crate::render::CRYSTAL_COLOR;
 use crate::roster::InputDevice;
 use crate::ship_model::ShipModelPart;
@@ -132,6 +133,7 @@ fn spawn_prompts(
     for slot in &slots {
         commands.spawn((
             CanisterPrompt,
+            PromptText::default(),
             font.text("", ui::TEXT_SIZE, CRYSTAL_COLOR),
             ChildOf(slot),
         ));
@@ -145,19 +147,19 @@ fn spawn_prompts(
 fn update_prompt(
     config: Res<CanisterConfig>,
     hold_config: Res<HoldConfig>,
-    labels: ButtonLabels,
+    caps: ButtonCaps,
     views: Query<&PlayerView>,
     controllers: Query<(&InputDevice, &ControlledShip)>,
     ships: Query<(Entity, &ShipInput, &TractorBeam, &Hold, &CanisterMounts), Without<ShipInactive>>,
     canisters: Query<&Canister>,
-    mut prompts: Query<(&mut Text, &ViewUi), With<CanisterPrompt>>,
+    mut prompts: Query<(&mut PromptText, &ViewUi), With<CanisterPrompt>>,
 ) {
     for (mut text, camera) in &mut prompts {
         let view = views.get(camera.0).ok();
         let ship = view.and_then(|view| ships.get(view.ship).ok());
         let content =
             match ship.and_then(|ship| Some((ship, canisters.get(ship.2.target()?).ok()?))) {
-                None => String::new(),
+                None => PromptText::default(),
                 Some(((entity, input, beam, hold, mounts), canister)) => {
                     let level = format!(
                         "CANISTER {:02}/{:02}",
@@ -171,7 +173,7 @@ fn update_prompt(
                         .iter()
                         .find(|(_, controlled)| controlled.0 == entity)
                         .map_or(InputDevice::KeyboardMouse, |(device, _)| *device);
-                    let inventory = labels.action(device, ShipAction::ToggleInventory);
+                    let inventory = caps.action(device, ShipAction::ToggleInventory);
                     let carry = if mounts.has_free_mount() {
                         "REEL IN TO MOUNT"
                     } else {
@@ -186,17 +188,19 @@ fn update_prompt(
                         can_fill,
                         can_empty,
                     ) {
-                        (Some(CanisterTransfer::Fill), true, _) => format!("{level} / FILLING"),
-                        (Some(CanisterTransfer::Empty), _, true) => format!("{level} / EMPTYING"),
-                        (_, true, true) => format!("{level} / {inventory} TO FILL OR EMPTY"),
-                        (_, true, false) => format!("{level} / {inventory} TO FILL"),
-                        (_, false, true) => format!("{level} / {inventory} TO EMPTY / {carry}"),
-                        (_, false, false) => format!("{level} / {carry}"),
+                        (Some(CanisterTransfer::Fill), true, _) => prompt![level, " / FILLING"],
+                        (Some(CanisterTransfer::Empty), _, true) => prompt![level, " / EMPTYING"],
+                        (_, true, true) => {
+                            prompt![level, " / ", inventory, " TO FILL OR EMPTY"]
+                        }
+                        (_, true, false) => prompt![level, " / ", inventory, " TO FILL"],
+                        (_, false, true) => {
+                            prompt![level, " / ", inventory, " TO EMPTY / ", carry]
+                        }
+                        (_, false, false) => prompt![level, " / ", carry],
                     }
                 }
             };
-        if text.0 != content {
-            text.0 = content;
-        }
+        text.set_if_neq(content);
     }
 }

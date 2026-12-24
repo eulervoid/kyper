@@ -5757,6 +5757,7 @@ dependencies = [
  "rand_chacha 0.10.0",
  "ron",
  "serde",
+ "skrifa",
  "tiny-skia",
  "uuid",
 ]

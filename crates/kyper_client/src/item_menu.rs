@@ -17,10 +17,11 @@ use kyper_sim::prelude::*;
 
 use crate::GameState;
 use crate::bindings::ShipAction;
-use crate::button_labels::ButtonLabels;
+use crate::button_labels::ButtonCaps;
 use crate::camera::{PlayerView, ViewUi};
 use crate::hud::{item_color, item_name};
 use crate::input::{ControlledShip, PlayerController};
+use crate::prompt::{PromptText, prompt};
 use crate::roster::InputDevice;
 use crate::ui::{self, UiFont, colors};
 
@@ -237,7 +238,10 @@ fn spawn_menus(mut commands: Commands, font: Res<UiFont>, views: Query<Entity, W
                 },
                 BorderColor::all(Color::NONE),
                 BackgroundColor(Color::NONE),
-                children![font.text("", ui::TEXT_SIZE, colors::SECONDARY_TEXT)],
+                children![(
+                    PromptText::default(),
+                    font.text("", ui::TEXT_SIZE, colors::SECONDARY_TEXT)
+                )],
             ));
         }
         commands.spawn((
@@ -251,7 +255,10 @@ fn spawn_menus(mut commands: Commands, font: Res<UiFont>, views: Query<Entity, W
                 justify_content: JustifyContent::Center,
                 ..default()
             },
-            children![font.text("", ui::TEXT_SIZE, colors::SECONDARY_TEXT)],
+            children![(
+                PromptText::default(),
+                font.text("", ui::TEXT_SIZE, colors::SECONDARY_TEXT)
+            )],
         ));
     }
 }
@@ -261,7 +268,7 @@ fn update_menus(
     views: Query<(&PlayerView, &Camera, &GlobalTransform)>,
     controllers: Query<(&ControlledShip, &InputDevice, &ItemMenu), With<PlayerController>>,
     ships: Query<(&Hold, &GlobalTransform)>,
-    labels: ButtonLabels,
+    caps: ButtonCaps,
     mut overlays: Query<(&mut Node, &ViewUi, &Children), With<MenuOverlay>>,
     mut slices: Query<
         (
@@ -274,6 +281,7 @@ fn update_menus(
     >,
     hints: Query<&Children, With<MenuHint>>,
     mut texts: Query<(&mut Text, &mut TextColor)>,
+    mut prompts: Query<&mut PromptText>,
 ) {
     for (mut node, camera, children) in &mut overlays {
         let Some((view, view_camera, camera_transform)) = views.get(camera.0).ok() else {
@@ -328,14 +336,15 @@ fn update_menus(
                     InputDevice::KeyboardMouse => ShipAction::Fire,
                     InputDevice::Gamepad(_) => ShipAction::Attach,
                 };
-                let use_label = labels.action(device, use_action);
-                let release = labels.action(device, ShipAction::ItemButton);
-                let content = format!("[{use_label}] USE   RELEASE {release}: READY");
+                let content = prompt![
+                    caps.action(device, use_action),
+                    " USE   RELEASE ",
+                    caps.action(device, ShipAction::ItemButton),
+                    ": READY"
+                ];
                 for &text_entity in hint_children {
-                    if let Ok((mut text, _)) = texts.get_mut(text_entity)
-                        && text.0 != content
-                    {
-                        text.0 = content.clone();
+                    if let Ok(mut prompt) = prompts.get_mut(text_entity) {
+                        prompt.set_if_neq(content.clone());
                     }
                 }
             }

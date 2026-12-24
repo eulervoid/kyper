@@ -1,13 +1,14 @@
 //! The key hints of the menus: one line in the bottom left corner of the window, like
-//! `ENTER SELL   X SELL ALL`.
+//! `[ENTER] SELL   [X] SELL ALL`, with the buttons drawn.
 //!
 //! They name only what the buttons do right now with what has the focus, in a word or two. How
 //! to move the focus is never among them, and what a thing is belongs into its details.
 
 use bevy::prelude::*;
 
-use crate::button_labels::{ButtonLabels, PadButton};
-use crate::match_menu::{BACK_BUTTON, MENU_KEY_LABEL};
+use crate::button_labels::{ButtonCaps, PadButton};
+use crate::match_menu::{BACK_BUTTON, MENU_KEY};
+use crate::prompt::{PromptText, prompt};
 use crate::roster::InputDevice;
 use crate::ui::{self, Stepper};
 
@@ -22,23 +23,23 @@ pub enum KeyHint {
     Back(&'static str),
 }
 
-/// The hints as the line that shows them, named for the player on `device`.
+/// The hints as the line that shows them, with the buttons of the player on `device`.
 pub fn hint_line(
     hints: impl IntoIterator<Item = KeyHint>,
     device: InputDevice,
-    labels: &ButtonLabels,
-) -> String {
+    caps: &ButtonCaps,
+) -> PromptText {
     let hints = hints.into_iter().map(|hint| {
         let (key, button, action) = match hint {
-            KeyHint::Confirm(action) => ("ENTER", PadButton::Confirm, action),
+            KeyHint::Confirm(action) => (KeyCode::Enter, PadButton::Confirm, action),
             KeyHint::QuickMove(action) => {
                 (ui::QUICK_MOVE_KEY, ui::QUICK_MOVE_BUTTON.into(), action)
             }
-            KeyHint::Back(action) => (MENU_KEY_LABEL, BACK_BUTTON, action),
+            KeyHint::Back(action) => (MENU_KEY, BACK_BUTTON, action),
         };
-        format!("{} {action}", labels.label(device, key, button))
+        prompt![caps.fixed(device, key, button), " ", action]
     });
-    hints.collect::<Vec<_>>().join("   ")
+    PromptText::joined(hints, "   ")
 }
 
 impl Stepper {
@@ -67,21 +68,24 @@ mod tests {
         let mut line = |device, hints: &'static [KeyHint]| {
             let hints = hints.iter().copied();
             world
-                .run_system_once(move |labels: ButtonLabels| {
-                    hint_line(hints.clone(), device, &labels)
+                .run_system_once(move |caps: ButtonCaps| {
+                    hint_line(hints.clone(), device, &caps).to_string()
                 })
                 .unwrap()
         };
         const HINTS: &[KeyHint] = &[KeyHint::Confirm("SELL"), KeyHint::QuickMove("SELL ALL")];
         let keyboard = InputDevice::KeyboardMouse;
-        assert_eq!(line(keyboard, HINTS), "ENTER SELL   X SELL ALL");
+        assert_eq!(line(keyboard, HINTS), "[ENTER] SELL   [X] SELL ALL");
         assert_eq!(
             line(InputDevice::Gamepad(pad), HINTS),
-            "A SELL   Y SELL ALL"
+            "[A] SELL   [Y] SELL ALL"
         );
-        assert_eq!(line(keyboard, &[KeyHint::Back("CONTINUE")]), "ESC CONTINUE");
+        assert_eq!(
+            line(keyboard, &[KeyHint::Back("CONTINUE")]),
+            "[ESC] CONTINUE"
+        );
         let back = line(InputDevice::Gamepad(pad), &[KeyHint::Back("CONTINUE")]);
-        assert_eq!(back, "B CONTINUE");
+        assert_eq!(back, "[B] CONTINUE");
         assert_eq!(line(keyboard, &[]), "");
     }
 }

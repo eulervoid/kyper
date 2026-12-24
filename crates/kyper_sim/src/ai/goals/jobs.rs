@@ -16,7 +16,6 @@ use crate::crystal::CrystalKind;
 use crate::drill::Drill;
 use crate::fitting::Module;
 use crate::hold::Thing;
-use crate::pickup::Pickup;
 use crate::salvage::{Derelict, HatchContents, Loot, Salvage, SpotState};
 use crate::ship_end::ShipEnd;
 use crate::weapon::HitSurface;
@@ -421,17 +420,7 @@ fn collections(situation: &Situation, world: &GoalWorld) -> impl Iterator<Item =
                 <= reach(world.config.collect_range, situation.leanings.salvaging)
         })
         .filter_map(|(entity, position, pickup)| {
-            let credits = match *pickup {
-                Pickup::Crystals { kind, units } => {
-                    situation.sense.gain_from(Loot::Crystals { kind, units })
-                }
-                Pickup::Item(_)
-                | Pickup::Weapon(_)
-                | Pickup::Module(_)
-                | Pickup::DamagedPart(_)
-                | Pickup::Valuable(_)
-                | Pickup::Material(_) => situation.sense.gain_of(pickup.thing()?),
-            };
+            let credits = situation.sense.gain_from_pickup(pickup);
             (credits > 0.0).then(|| Job {
                 goal: AiGoal::Collect { pickup: entity },
                 site: position.0,

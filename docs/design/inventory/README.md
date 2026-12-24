@@ -22,6 +22,12 @@ match (`KYPER_QUICKSTART=1 KYPER_SEED=7 KYPER_NO_AI=1`, quantised to 256 colours
 - `take.png`, `pickup.png`: the beam on one of `KYPER_DROP`'s pickups (`KYPER_CONTROLLER=xbox
   KYPER_AIM=-0.5,1 KYPER_HOLD=beam@1`): its callout names the button that takes it, the others
   only what they are; and with the overlay open (`inventory@3-3.1`), the pickup in NEARBY.
+- `crystals_take.png`, `crystals_nearby.png`, `crystals_split.png`: the beam on one of
+  `KYPER_DROP`'s chunks of crystals (`KYPER_CONTROLLER=xbox KYPER_AIM=1,0 KYPER_HOLD=beam@1`), of
+  6, 3, 1 and 30 units per kind: its callout says units, weight and the button; with the overlay
+  open (`inventory@3-3.1`), its row in NEARBY; and in split-screen.
+- `crystals_spill.png`: a canister shot open (`KYPER_AIM=-1,0.2 KYPER_HOLD=fire@0.5-3.5`): its 40
+  units, on the left, lie about in a few chunks of different sizes.
 - `split.png`: split-screen (`KYPER_QUICKSTART_PLAYERS=2`): the left view's overlay on its
   left edge, the columns stacked to keep clear of the ship.
 - `mounted.png`: `KYPER_DROP`'s canister reeled onto the hull (`KYPER_SEED=3 KYPER_AIM=-1,0.2

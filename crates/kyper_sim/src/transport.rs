@@ -657,7 +657,7 @@ pub(crate) fn plugin(app: &mut App) {
             )
                 .chain()
                 .in_set(SimSet::Gameplay)
-                .after(crate::pickup::collect_pickups),
+                .after(crate::canister::transfer_canisters),
         )
         .add_systems(
             FixedUpdate,

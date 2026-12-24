@@ -1164,8 +1164,7 @@ pub struct MiningLaserBeam {
 
 impl MiningLaserBeam {
     /// The beam of `shooter`'s laser, its ship at `position` with its turret along `barrel`.
-    /// It passes through pickups, so the crystals it knocks off don't block it on their way
-    /// to the ship.
+    /// It passes through pickups, so the crystals it knocks off don't block it.
     pub fn cast(
         spatial: &SpatialQuery,
         config: &MiningLaserConfig,

@@ -1361,10 +1361,11 @@ mod tests {
         let (hold, modules) = (HoldConfig::default(), ModuleConfig::default());
         let double = Module::Engine(Engine::Double);
         let mut profile = Profile::default();
-        let level = FabricatorLevel::One;
-        profile.stash.credits = fabricator_cost(level).credits;
-        profile.stash.put(&fabricator_cost(level).gear());
-        assert!(profile.raise_fabricator(FabricatorKind::ShipParts, level));
+        let (kind, level) = (FabricatorKind::ShipParts, FabricatorLevel::One);
+        let cost = fabricator_cost(kind, level);
+        profile.stash.credits = cost.credits;
+        profile.stash.put(&cost.gear());
+        assert!(profile.raise_fabricator(kind, level));
 
         profile.stash.put_things(CHARGE_CANNON, 1);
         profile.loadout.own_weapon = Some(WeaponKind::ChargeCannon);

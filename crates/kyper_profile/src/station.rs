@@ -300,24 +300,47 @@ fn module_cost(module: Module) -> Cost {
     }
 }
 
-/// What building a fabricator (level one) or raising it to `level` costs, whichever it is. Set
-/// against what a match pays on average, about 380 credits' worth (`tests/balance.rs`): the first
-/// fabricator is there after about three good ones, as its scrap takes longest, all of them at
-/// their highest level after some 25.
-pub fn fabricator_cost(level: FabricatorLevel) -> Cost {
+/// What building a fabricator (level one) or raising it to `level` costs. Each kind takes a material
+/// and a substance that no other takes, so what the player goes after decides which one comes
+/// first. A level is worth about the same for each kind, set against what a match pays on average,
+/// about 380 credits' worth (`tests/balance.rs`): the first fabricator is there after about three
+/// good ones, whichever it is, all of them at their highest level after some 25.
+pub fn fabricator_cost(kind: FabricatorKind, level: FabricatorLevel) -> Cost {
+    use FabricatorLevel::{One, Three, Two};
     use MaterialKind::{DroneCore, Electronics, Scrap};
-    match level {
-        FabricatorLevel::One => Cost::credits(450)
-            .material(Scrap, 15)
-            .material(Electronics, 6),
-        FabricatorLevel::Two => Cost::credits(500)
-            .material(Scrap, 20)
-            .material(Electronics, 12)
-            .material(DroneCore, 3),
-        FabricatorLevel::Three => Cost::credits(800)
-            .material(Scrap, 30)
-            .material(Electronics, 20)
-            .material(DroneCore, 5),
+    use SubstanceKind::{Brack, Halcene, Morvane};
+    match kind {
+        FabricatorKind::ShipParts => {
+            let (credits, scrap, brack) = match level {
+                One => (450, 15, 90),
+                Two => (500, 30, 280),
+                Three => (800, 50, 450),
+            };
+            Cost::credits(credits)
+                .material(Scrap, scrap)
+                .substance(Brack, brack)
+        }
+        FabricatorKind::Weapons => {
+            let (credits, drone_cores, halcene) = match level {
+                One => (450, 2, 15),
+                Two => (500, 5, 45),
+                Three => (800, 8, 75),
+            };
+            Cost::credits(credits)
+                .material(DroneCore, drone_cores)
+                .substance(Halcene, halcene)
+        }
+        // Only a little Morvane, so more credits.
+        FabricatorKind::Equipment => {
+            let (credits, electronics, morvane) = match level {
+                One => (450, 6, 5),
+                Two => (600, 14, 10),
+                Three => (900, 24, 20),
+            };
+            Cost::credits(credits)
+                .material(Electronics, electronics)
+                .substance(Morvane, morvane)
+        }
     }
 }
 
@@ -431,7 +454,7 @@ impl Profile {
     /// whether that was the next level and its cost was covered.
     pub fn raise_fabricator(&mut self, kind: FabricatorKind, level: FabricatorLevel) -> bool {
         let next = FabricatorLevel::after(self.station.fabricator(kind));
-        if next != Some(level) || !self.pay(&fabricator_cost(level)) {
+        if next != Some(level) || !self.pay(&fabricator_cost(kind, level)) {
             return false;
         }
         self.station.fabricators.insert(kind, level);
@@ -534,21 +557,44 @@ mod tests {
     #[test]
     fn fabricators_take_a_few_good_matches_and_all_of_them_a_few_dozen() {
         const MATCH: u64 = 380;
-        let first = worth(&fabricator_cost(FabricatorLevel::One));
-        assert!((MATCH..=3 * MATCH).contains(&first), "{first}");
-        let one_kind: u64 = FabricatorLevel::ALL
-            .map(|level| worth(&fabricator_cost(level)))
-            .iter()
-            .sum();
-        let all = one_kind * FabricatorKind::ALL.len() as u64;
+        let mut all = 0;
+        for level in FabricatorLevel::ALL {
+            let worths = FabricatorKind::ALL.map(|kind| worth(&fabricator_cost(kind, level)));
+            let (least, most) = (worths.iter().min().unwrap(), worths.iter().max().unwrap());
+            assert!(most * 100 <= least * 105, "{level:?}: {worths:?}");
+            if level == FabricatorLevel::One {
+                assert!(*least >= MATCH && *most <= 3 * MATCH, "{worths:?}");
+            }
+            all += worths.iter().sum::<u64>();
+        }
         assert!((20 * MATCH..=36 * MATCH).contains(&all), "{all}");
+    }
+
+    /// The same two things at every level, more of them each time.
+    #[test]
+    fn each_fabricator_takes_a_material_and_a_substance_of_its_own() {
+        let mut taken = BTreeSet::new();
+        for kind in FabricatorKind::ALL {
+            let [first, second, third] = FabricatorLevel::ALL.map(|level| {
+                let cost = fabricator_cost(kind, level);
+                assert_eq!(cost.materials.kinds().count(), 1, "{kind:?} {level:?}");
+                assert_eq!(cost.substances.kinds().count(), 1, "{kind:?} {level:?}");
+                cost.gear().entries().collect::<BTreeMap<_, _>>()
+            });
+            assert!(first.keys().eq(second.keys()) && first.keys().eq(third.keys()));
+            for (thing, count) in &first {
+                assert!(*count < second[thing] && second[thing] < third[thing]);
+                assert!(taken.insert(*thing), "{thing:?} is taken by two");
+            }
+        }
     }
 
     #[test]
     fn making_takes_the_blueprint_the_fabricator_and_the_cost() {
         let recipe = recipe(VECTORED_ENGINE);
         assert_eq!(recipe.level, FabricatorLevel::Two);
-        let levels = [FabricatorLevel::One, FabricatorLevel::Two].map(fabricator_cost);
+        let levels = [FabricatorLevel::One, FabricatorLevel::Two]
+            .map(|level| fabricator_cost(FabricatorKind::ShipParts, level));
         let mut profile = profile_with(levels.iter().chain([&recipe.cost]));
 
         assert!(!profile.make(VECTORED_ENGINE), "nothing built");
@@ -602,7 +648,7 @@ mod tests {
     #[test]
     fn a_fabricator_is_built_and_raised_level_by_level() {
         let kind = FabricatorKind::Weapons;
-        let costs = FabricatorLevel::ALL.map(fabricator_cost);
+        let costs = FabricatorLevel::ALL.map(|level| fabricator_cost(kind, level));
         let mut profile = profile_with(&costs);
         for level in FabricatorLevel::ALL {
             for other in FabricatorLevel::ALL {

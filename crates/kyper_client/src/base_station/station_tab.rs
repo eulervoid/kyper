@@ -131,7 +131,7 @@ impl StationRow {
             StationRow::Fabricator(kind) => {
                 match FabricatorLevel::after(station.fabricator(kind)) {
                     Some(level) => paid(
-                        fabricator_cost(level),
+                        fabricator_cost(kind, level),
                         ProfileRequest::RaiseFabricator { kind, level },
                     ),
                     None => Vec::new(),
@@ -373,9 +373,9 @@ enum DrawingText {
 const SIDE_WIDTH: f32 = 290.0;
 const ACTION_WIDTH: f32 = 52.0;
 const LEVEL_WIDTH: f32 = 64.0;
-/// Wide enough for `EXOTIC SUBSTANCES`, `10000 / 25` and `450 SHORT`.
-const COST_WIDTH: f32 = 274.0;
-const SHORT_WIDTH: f32 = 63.0;
+/// Wide enough for `ELECTRONICS`, `10000 / 450` and `450 SHORT`, with a gap between them.
+const COST_WIDTH: f32 = 283.0;
+const SHORT_WIDTH: f32 = 72.0;
 const DRAWING_SIZE: f32 = 84.0;
 /// How long (s) a drawing takes to print.
 const PRINT_SECS: f32 = 0.7;
@@ -966,7 +966,7 @@ fn row_cost(row: StationRow, profile: &Profile, draft: &LoadoutDraft) -> Option<
             let level = FabricatorLevel::after(station.fabricator(kind))?;
             Some(RowCost {
                 caption: format!("{} COSTS", level_name(level)),
-                parts: cost_parts(&fabricator_cost(level), profile, draft),
+                parts: cost_parts(&fabricator_cost(kind, level), profile, draft),
                 refusal: None,
             })
         }

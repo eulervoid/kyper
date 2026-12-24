@@ -296,7 +296,7 @@ mod tests {
     use bevy::time::TimeUpdateStrategy;
     use kyper_net::iroh::{EndpointId, RemoteEndpointId, SecretKey};
     use kyper_net::protocol::{Readiness, ServerMatch, ServerRoster, ServerSettings};
-    use kyper_profile::{FabricatorKind, FabricatorLevel};
+    use kyper_profile::{FabricatorKind, FabricatorLevel, fabricator_cost};
     use kyper_sim::fitting::{Core, Engine};
     use kyper_sim::match_loop::{ShipFate, ShipResult};
 
@@ -515,6 +515,12 @@ mod tests {
         assert_eq!(profile, Profile::default());
 
         earn(&mut profile, 100_000);
+        let for_weapons = fabricator_cost(FabricatorKind::Weapons, FabricatorLevel::One);
+        profile.stash.put(&for_weapons.gear());
+        let before = profile.clone();
+        request(&mut profile, raise(FabricatorLevel::One));
+        assert_eq!(profile, before, "ship parts take other things");
+
         let mut goods = Gear::default();
         for kind in MaterialKind::BY_WORTH {
             goods.add(Thing::Material(kind), 1000);

@@ -26,7 +26,7 @@ pub(crate) fn plugin(app: &mut App) {
         FixedUpdate,
         leave_with_warp_beacons
             .in_set(SimSet::Gameplay)
-            .after(crate::pickup::collect_pickups)
+            .after(crate::canister::transfer_canisters)
             // A transport that is taking the ship in, or on its way to it, sees it gone.
             .before(crate::transport::warp_in_transports)
             .run_if(is_authoritative),

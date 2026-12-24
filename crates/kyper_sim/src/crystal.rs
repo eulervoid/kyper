@@ -7,8 +7,8 @@
 //!
 //! Shooting chips off a rock or breaking it knocks a little out as [`Pickup`]s, and takes the
 //! share of its richness that turned to dust with it. Its fragments share the rest by area, so
-//! splitting a rock never makes it yield more. Ships collect pickups into their hold (see
-//! [`crate::pickup`]).
+//! splitting a rock never makes it yield more. Spilled crystals lie about in chunks of several
+//! units, which ships take into their hold like any other pickup ([`crate::inventory`]).
 //!
 //! Some rich deposits are [`HiddenVein`]s: the rock looks bare until it is cut open or a
 //! prospector finds what is in it ([`crate::survey`]).
@@ -26,7 +26,7 @@ use crate::arena::{ArenaConfig, ArenaPart};
 use crate::asteroid::Asteroid;
 use crate::drill::DrillConfig;
 use crate::health::Destroyed;
-use crate::pickup::{Pickup, PickupConfig, pickup_physics};
+use crate::pickup::{Pickup, PickupConfig, spawn_pickup};
 use crate::rng::SimRng;
 use crate::{SimSet, is_authoritative};
 
@@ -258,8 +258,11 @@ pub struct CrystalConfig {
     pub blasted_secs: f32,
     /// Speed (m/s) at which spilled crystals fly off.
     pub spill_speed: f32,
-    /// Maximum units per pickup; larger amounts are split into several.
-    pub units_per_pickup: u32,
+    /// Units in a chunk of spilled crystals, both inclusive. What a shot knocks off a rock is a
+    /// chunk like that or nothing.
+    pub chunk_units: RangeInclusive<u32>,
+    /// A bigger spill has bigger chunks: it comes in about this many at most, of each kind.
+    pub chunks_per_spill: u32,
 }
 
 impl Default for CrystalConfig {
@@ -286,7 +289,8 @@ impl Default for CrystalConfig {
             break_release: 0.15,
             blasted_secs: 2.5,
             spill_speed: 3.0,
-            units_per_pickup: 5,
+            chunk_units: 2..=6,
+            chunks_per_spill: 8,
         }
     }
 }
@@ -369,11 +373,13 @@ impl CrystalDeposit {
         }
     }
 
-    /// The crystals that spill as this much of a rock is blasted to dust, rounded with `rng`
-    /// so that they are exact on average.
+    /// The crystals that spill as this much of a rock is blasted to dust: whole chunks of a
+    /// random size, their number rounded with `rng` so that the units are exact on average. So
+    /// most shots knock nothing off, and now and then one a chunk worth taking.
     pub(crate) fn blasted(&self, rng: &mut SimRng, config: &CrystalConfig) -> Crystals {
-        let units = whole_units(rng, self.richness * config.blasted_secs);
-        Crystals::of(self.kind.crystal(), units)
+        let chunk = rng.random_range(config.chunk_units.clone()).max(1);
+        let chunks = whole_number(rng, self.richness * config.blasted_secs / chunk as f32);
+        Crystals::of(self.kind.crystal(), chunks * chunk)
     }
 
     /// What of a broken rock's deposit is blasted out, and what its fragments share by area.
@@ -421,9 +427,9 @@ pub(crate) struct BrokenDeposit {
     pub kept: CrystalDeposit,
 }
 
-/// Rounds `amount` to whole units, up with the probability of its fraction: small shares
+/// Rounds `amount` to a whole number, up with the probability of its fraction: small shares
 /// come to nothing most of the time, but on average every share is exact.
-fn whole_units(rng: &mut SimRng, amount: f32) -> u32 {
+fn whole_number(rng: &mut SimRng, amount: f32) -> u32 {
     let amount = amount.max(0.0);
     amount.floor() as u32 + u32::from(rng.random_range(0.0..1.0f32) < amount.fract())
 }
@@ -488,7 +494,26 @@ pub(crate) struct Spill {
     pub direction: Vec2,
 }
 
-/// Spawn a spill as pickups of one kind and at most `units_per_pickup` each.
+/// Splits `units` of one kind into chunks of random sizes ([`CrystalConfig::chunk_units`], and
+/// more in a big spill), the last one of what is left.
+fn chunks_of(rng: &mut SimRng, units: u32, config: &CrystalConfig) -> Vec<u32> {
+    let (smallest, biggest) = config.chunk_units.clone().into_inner();
+    let mean_units = (smallest + biggest) as f32 / 2.0;
+    let scale = (units as f32 / (mean_units * config.chunks_per_spill as f32)).max(1.0);
+    let scaled = |units: u32| ((units as f32 * scale).round() as u32).max(1);
+    let (smallest, biggest) = (scaled(smallest), scaled(biggest));
+    let mut left = units;
+    let mut chunks = Vec::new();
+    while left > biggest {
+        let chunk = rng.random_range(smallest..=biggest);
+        chunks.push(chunk);
+        left -= chunk;
+    }
+    chunks.extend((left > 0).then_some(left));
+    chunks
+}
+
+/// Spawns a spill as pickups, each a chunk of one kind.
 pub(crate) fn spawn_crystal_pickups(
     commands: &mut Commands,
     rng: &mut SimRng,
@@ -496,13 +521,12 @@ pub(crate) fn spawn_crystal_pickups(
     config: &CrystalConfig,
     spill: Spill,
 ) {
-    let chunks = spill.crystals.kinds().flat_map(|(kind, units)| {
-        let per_pickup = config.units_per_pickup.max(1);
-        (0..units.div_ceil(per_pickup))
-            .map(move |index| (kind, (units - index * per_pickup).min(per_pickup)))
-    });
-    let chunks: Vec<(CrystalKind, u32)> = chunks.collect();
-    for (kind, chunk) in chunks {
+    let mut chunks: Vec<Pickup> = Vec::new();
+    for (kind, units) in spill.crystals.kinds() {
+        let sizes = chunks_of(rng, units, config).into_iter();
+        chunks.extend(sizes.map(|units| Pickup::Crystals { kind, units }));
+    }
+    for chunk in chunks {
         let heading = if spill.direction == Vec2::ZERO {
             Vec2::from_angle(rng.random_range(0.0..TAU))
         } else {
@@ -511,15 +535,8 @@ pub(crate) fn spawn_crystal_pickups(
         let jitter = Vec2::from_angle(rng.random_range(0.0..TAU)) * rng.random_range(0.0..0.4);
         let position = spill.origin + jitter;
         let speed = config.spill_speed * rng.random_range(0.5..1.0);
-        commands.spawn((
-            Name::new("Crystal"),
-            Pickup::Crystals { kind, units: chunk },
-            pickup_physics(pickup_config),
-            Position(position),
-            Rotation::IDENTITY,
-            Transform::from_translation(position.extend(0.0)),
-            LinearVelocity(spill.velocity + heading * speed),
-        ));
+        let velocity = spill.velocity + heading * speed;
+        spawn_pickup(commands, pickup_config, chunk, position, velocity);
     }
 }
 
@@ -585,6 +602,49 @@ mod tests {
             ]
         );
         assert_eq!(crystals.units(), 11);
+    }
+
+    /// A spill comes in a few chunks of different sizes, however big it is, and loses nothing.
+    #[test]
+    fn a_spill_comes_in_a_few_chunks_of_different_sizes() {
+        let config = CrystalConfig::default();
+        let mut rng = SimRng::from_seed(3);
+        for units in [0, 1, 6, 20, 34, 80, 204] {
+            let chunks = chunks_of(&mut rng, units, &config);
+            assert_eq!(chunks.iter().sum::<u32>(), units);
+            assert!(chunks.len() <= 15, "{units}: {chunks:?}");
+            if units >= 20 {
+                assert!(chunks.len() >= 4, "{units}: {chunks:?}");
+                assert!(chunks.iter().any(|chunk| *chunk != chunks[0]), "{chunks:?}");
+            } else {
+                assert!(chunks.len() <= 1, "{units}: {chunks:?}");
+            }
+        }
+    }
+
+    /// What is blasted out comes in chunks, and as much of it as if it came unit by unit.
+    #[test]
+    fn blasted_crystals_come_in_chunks_and_are_exact_on_average() {
+        let config = CrystalConfig::default();
+        let mut rng = SimRng::from_seed(3);
+        for per_blast in [0.05, 0.4, 2.5] {
+            let deposit = CrystalDeposit {
+                kind: DepositKind::Common,
+                richness: per_blast / config.blasted_secs,
+            };
+            let blasts = 40_000;
+            let mut total = 0;
+            for _ in 0..blasts {
+                let units = deposit.blasted(&mut rng, &config).units();
+                assert!(units == 0 || units >= *config.chunk_units.start());
+                total += units;
+            }
+            let average = total as f32 / blasts as f32;
+            assert!(
+                (average / per_blast - 1.0).abs() < 0.1,
+                "{average} units instead of {per_blast}"
+            );
+        }
     }
 
     /// Drills on a rock get what they can take while it yields enough, and share it when it

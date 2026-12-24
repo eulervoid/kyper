@@ -2,13 +2,12 @@
 //! colour (`render::crystal_color`). In a rock they show all over its surface, in cracks and
 //! flecks the rock shader draws ([`RockMaterials`]), the more and the brighter the richer it is
 //! ([`RockGlow`]). Loose
-//! crystal pickups are small faceted gems, irregular polygons, extruded and bevelled; compact ones
-//! are regular, a square block (condensed) or a six-pointed star (fused), and glow hotter. They
-//! streak as they speed up (when a ship draws them in).
+//! crystal pickups are small faceted gems, irregular polygons, extruded and bevelled, the bigger the
+//! more units they are; compact ones are regular, a square block (condensed) or a six-pointed star
+//! (fused), and glow hotter.
 
 use std::f32::consts::TAU;
 
-use avian2d::prelude::LinearVelocity;
 use bevy::{
     asset::RenderAssetUsages,
     ecs::system::SystemParam,
@@ -30,22 +29,22 @@ use crate::render::crystal_color;
 const GEM_VARIANTS: usize = 8;
 /// Gem outlines have 3 to 6 corners.
 const GEM_CORNERS: std::ops::RangeInclusive<usize> = 3..=6;
-/// Visual radius of a loose crystal pickup (its collider is larger, `PickupConfig::radius`).
+/// Visual radius (m) of a single loose unit of crystal. Its collider is every pickup's
+/// (`PickupConfig::radius`).
 const PICKUP_GEM_RADIUS: f32 = 0.2;
 /// The same for a compact one, a little bigger so that its shape reads.
 const COMPACT_GEM_RADIUS: f32 = 0.25;
-/// A loose gem trails a streak once it moves faster than this (m/s): a ship drawing it in
-/// speeds it up well past the speed crystals are knocked off at.
-const STREAK_MIN_SPEED: f32 = 5.0;
-/// The streak is as long as the gem travels in this long (s) beyond `STREAK_MIN_SPEED`...
-const STREAK_SECS: f32 = 0.08;
-/// ...and as wide as the gem.
-const STREAK_WIDTH: f32 = 2.0 * PICKUP_GEM_RADIUS;
+/// A chunk of several units is this power of their number as big as a single one: a little
+/// more than by volume, so that 2 and 6 units can be told apart...
+const GEM_GROWTH: f32 = 0.4;
+/// ...up to this many times as big (about 30 units).
+const MAX_GEM_SCALE: f32 = 3.9;
 /// The light of the crystals in a rock shines from its middle, this far (m) past its surface.
 /// One per rock: every light costs per pixel. A motherlode's reaches much farther, so it is
 /// told from afar.
 const ROCK_LIGHT_REACH: f32 = 5.0;
 const MOTHERLODE_LIGHT_REACH: f32 = 24.0;
+/// A single loose unit's; a bigger gem's reaches as much further as it is bigger.
 const PICKUP_LIGHT: LightPool = LightPool {
     radius: 1.5,
     brightness: 0.15,
@@ -59,7 +58,7 @@ pub fn plugin(app: &mut App) {
         .init_resource::<RockMaterials>()
         .add_systems(Startup, create_crystal_assets)
         .add_observer(add_pickup_gem)
-        .add_systems(Update, (sync_deposits, stretch_streaks));
+        .add_systems(Update, (sync_deposits, size_gems));
 }
 
 /// How the crystals in rocks look (F2). The rock shader draws them (`crystal_surface` in
@@ -103,17 +102,13 @@ struct KindLook {
 
 #[derive(Resource)]
 struct CrystalAssets {
-    /// At their full size: pickups can't be scaled, their transform scales their collider.
+    /// The size of a single unit.
     pickup_gems: Vec<Handle<Mesh>>,
     /// The gem of a compact kind, always the same: pressed, not grown.
     condensed_gem: Handle<Mesh>,
     fused_gem: Handle<Mesh>,
     /// In the order of [`CrystalKind::BY_WORTH`].
     kinds: [KindLook; CrystalKind::BY_WORTH.len()],
-    /// Unit length behind its base, which sits at the origin across y; tapering to a point.
-    streak: Handle<Mesh>,
-    /// Added like light.
-    streak_glow: Handle<SceneMaterial>,
 }
 
 fn deposit_index(kind: DepositKind) -> usize {
@@ -190,18 +185,6 @@ fn create_crystal_assets(
         condensed_gem,
         fused_gem,
         kinds,
-        streak: meshes.add(Triangle2d::new(
-            Vec2::new(0.0, 0.5),
-            Vec2::new(0.0, -0.5),
-            Vec2::new(-1.0, 0.0),
-        )),
-        streak_glow: add(StandardMaterial {
-            base_color: LinearRgba::rgb(0.25, 0.9, 0.6).into(),
-            unlit: true,
-            alpha_mode: AlphaMode::Add,
-            cull_mode: None,
-            ..default()
-        }),
     });
 }
 
@@ -224,26 +207,17 @@ fn add_pickup_gem(
             let look = assets.look(*kind);
             commands
                 .entity(add.entity)
-                .insert((
+                .insert_if_new(Visibility::default())
+                .with_child((
+                    Name::new("Crystal gem"),
+                    CrystalGem,
                     Mesh3d(assets.gem(*kind, add.entity.to_bits())),
                     MeshMaterial3d(look.glowing.clone()),
-                ))
-                .with_child((
-                    Name::new("Crystal light"),
                     LightPool {
                         color: look.light,
                         ..PICKUP_LIGHT
                     },
                 ));
-            commands.spawn((
-                Name::new("Crystal streak"),
-                CrystalStreak,
-                Mesh3d(assets.streak.clone()),
-                MeshMaterial3d(assets.streak_glow.clone()),
-                Transform::default(),
-                Visibility::Hidden,
-                ChildOf(add.entity),
-            ));
         }
         // Everything else gets its look in `render`.
         Pickup::Item(_)
@@ -255,34 +229,29 @@ fn add_pickup_gem(
     }
 }
 
-/// The streak behind a loose gem, a child of its pickup.
+/// The gem of a loose chunk of crystals, a child of its pickup, whose own transform would scale
+/// its collider too.
 #[derive(Component)]
-struct CrystalStreak;
+struct CrystalGem;
 
-/// Points each streak back along its gem's velocity, longer the faster it goes; hidden
-/// while the gem drifts.
-fn stretch_streaks(
-    pickups: Query<(&LinearVelocity, &Transform), With<Pickup>>,
-    mut streaks: Query<
-        (&ChildOf, &mut Transform, &mut Visibility),
-        (With<CrystalStreak>, Without<Pickup>),
-    >,
+/// How many times as big as a single unit's the gem of `units` is.
+fn gem_scale(units: u32) -> f32 {
+    (units.max(1) as f32).powf(GEM_GROWTH).min(MAX_GEM_SCALE)
+}
+
+/// Each gem is as big as its chunk, which shrinks when a ship takes a part of it.
+fn size_gems(
+    pickups: Query<(&Pickup, &Children), Changed<Pickup>>,
+    mut gems: Query<(&mut Transform, &mut LightPool), With<CrystalGem>>,
 ) {
-    for (child_of, mut transform, mut visibility) in &mut streaks {
-        let Ok((velocity, pickup_transform)) = pickups.get(child_of.parent()) else {
-            continue;
-        };
-        let speed = velocity.length();
-        if speed < STREAK_MIN_SPEED {
-            visibility.set_if_neq(Visibility::Hidden);
-            continue;
+    for (pickup, children) in &pickups {
+        let scale = gem_scale(pickup.units());
+        for child in children {
+            if let Ok((mut transform, mut light)) = gems.get_mut(*child) {
+                transform.scale = Vec3::splat(scale);
+                light.radius = PICKUP_LIGHT.radius * scale;
+            }
         }
-        visibility.set_if_neq(Visibility::Inherited);
-        // The gem spins; the streak keeps to the world's direction of travel.
-        transform.rotation =
-            pickup_transform.rotation.inverse() * Quat::from_rotation_z(velocity.to_angle());
-        let length = (speed - STREAK_MIN_SPEED) * STREAK_SECS;
-        transform.scale = Vec3::new(length, STREAK_WIDTH, 1.0);
     }
 }
 

@@ -793,9 +793,11 @@ fn shoot_scavenger(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
                 // A rival's machine, not a thief.
                 TugKind::Collector { .. } => return None,
             };
-            let worth_having = world.pickups.get(loot).is_ok_and(|(.., pickup)| {
-                pickup.thing().is_none() && pickup.fits(situation.hold, &world.hold_config)
-            });
+            // Of what loose things there are, scavengers take only crystals.
+            let worth_having = world
+                .pickups
+                .get(loot)
+                .is_ok_and(|(.., pickup)| pickup.fits(situation.hold, &world.hold_config));
             (worth_having && !situation.is_covered(world, position.0))
                 .then_some((entity, position.0))
         }),

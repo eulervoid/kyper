@@ -1,11 +1,10 @@
 //! Choosing what to carry during the raid (`docs/PLAN.md` §6.9). Everything goes through
 //! [`ShipInput::inventory`] ([`InventoryAction`]), so it is predicted like any other input:
 //!
-//! - **Taking:** items, weapons and modules don't go into the hold on contact. The pickup the
-//!   ship's beam holds goes in on a press, if it fits ([`can_take`]): at once within
-//!   `stow_radius`; one further off is pulled in first and goes in when it reaches the hull
-//!   ([`BeamPull::TakeIn`]). Loose crystals are drawn in and collected on contact
-//!   ([`crate::pickup`]).
+//! - **Taking:** nothing goes into the hold on contact. The pickup the ship's beam holds goes in
+//!   on a press, if it fits ([`can_take`]): at once within `stow_radius`; one further off is
+//!   pulled in first and goes in when it reaches the hull ([`BeamPull::TakeIn`]). Of a chunk of
+//!   crystals as many units go in as fit, and the rest stays loose.
 //! - **Salvage:** an open hatch keeps what it holds ([`HatchContents`]); while the beam holds
 //!   the derelict, a ship takes from it what it wants, and the rest stays for anyone.
 //! - **Throwing out the back:** an item, weapon or module goes out as a pickup, crystals by
@@ -93,8 +92,8 @@ pub(crate) fn plugin(app: &mut App) {
         );
 }
 
-/// Whether a ship with this beam and hold can take `pickup` now: an item, weapon or module that
-/// its beam holds and that fits. One the beam is already taking in needs no other press.
+/// Whether a ship with this beam and hold can take `pickup` now: one that
+/// its beam holds and that fits, at least in part. One the beam is already taking in needs no other press.
 pub fn can_take(
     hold_config: &HoldConfig,
     beam: &TractorBeam,
@@ -104,20 +103,41 @@ pub fn can_take(
 ) -> bool {
     beam.target() == Some(entity)
         && beam.taking_in() != Some(entity)
-        && pickup
-            .thing()
-            .is_some_and(|thing| hold.fits(thing, hold_config))
+        && pickup.fits(hold, hold_config)
+}
+
+/// Puts as many units of `pickup` into `hold` as fit, and marks it stowed if that is all of it;
+/// returns whether any did. Only the authoritative instance takes them off what stays loose, as
+/// the pickup itself isn't predicted; clients predict the hold.
+fn stow(
+    pickup: &mut Mut<Pickup>,
+    state: &mut PickupState,
+    hold: &mut Hold,
+    config: &HoldConfig,
+    role: &SimRole,
+) -> bool {
+    let taken = hold.add_up_to(pickup.thing(), pickup.units(), config);
+    if taken == pickup.units() {
+        *state = PickupState::Stowed;
+    } else if taken > 0
+        && role.is_authoritative()
+        && let Pickup::Crystals { units, .. } = &mut **pickup
+    {
+        *units -= taken;
+    }
+    taken > 0
 }
 
 /// A press of [`InventoryAction::Take`] puts the pickup it names into the hold, if the ship
 /// [`can_take`] it: at once within `stow_radius`. One further off is taken in: it flies to the
 /// ship and goes into the hold when it reaches the hull, or stays beside it if there is no room
-/// by then. Loose crystals aren't taken this way: they are collected on contact.
+/// by then. What doesn't fit of a chunk of crystals stays there too.
 ///
 /// A pickup goes to the first ship that presses: while one ship's beam takes it in, no other's
 /// can.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(crate) fn take_pickups(
+    role: Res<SimRole>,
     tick: Res<SimTick>,
     time: Res<Time>,
     config: Res<InventoryConfig>,
@@ -136,7 +156,7 @@ pub(crate) fn take_pickups(
         ),
         (With<Ship>, Without<ShipInactive>),
     >,
-    mut pickups: Query<(&Pickup, &Position, &mut PickupState)>,
+    mut pickups: Query<(&mut Pickup, &Position, &mut PickupState)>,
     mut velocities: Query<&mut LinearVelocity>,
 ) {
     let dt = time.delta_secs();
@@ -146,15 +166,13 @@ pub(crate) fn take_pickups(
         .collect();
     for (ship, input, previous, position, rotation, collider, mut beam, mut hold) in &mut ships {
         if let Some(InventoryAction::Take(pickup)) = input.pressed_inventory(previous)
-            && let Ok((contents, pickup_position, mut state)) = pickups.get_mut(pickup)
+            && let Ok((mut contents, pickup_position, mut state)) = pickups.get_mut(pickup)
             && *state == PickupState::Loose
-            && let Some(thing) = contents.thing()
             && !taken_in.contains(&pickup)
-            && can_take(&hold_config, &beam, &hold, pickup, contents)
+            && can_take(&hold_config, &beam, &hold, pickup, &contents)
         {
             if position.distance(pickup_position.0) <= config.stow_radius {
-                if hold.add(thing, &hold_config) {
-                    *state = PickupState::Stowed;
+                if stow(&mut contents, &mut state, &mut hold, &hold_config, &role) {
                     *beam = TractorBeam::Broken;
                 }
             } else if let TractorBeam::Attached { pull, .. } = &mut *beam {
@@ -168,7 +186,7 @@ pub(crate) fn take_pickups(
         let Some(pickup) = beam.taking_in() else {
             continue;
         };
-        let Ok((contents, pickup_position, mut state)) = pickups.get_mut(pickup) else {
+        let Ok((mut contents, pickup_position, mut state)) = pickups.get_mut(pickup) else {
             continue; // gone: the beam breaks on its next update
         };
         if *state == PickupState::Stowed {
@@ -177,12 +195,7 @@ pub(crate) fn take_pickups(
         let gap = collider.distance_to_point(position.0, *rotation, pickup_position.0, true)
             - pickup_config.radius;
         if gap <= config.take_in_gap {
-            if contents
-                .thing()
-                .is_some_and(|thing| hold.add(thing, &hold_config))
-            {
-                *state = PickupState::Stowed;
-            }
+            stow(&mut contents, &mut state, &mut hold, &hold_config, &role);
             // Beside the ship it neither shoves it nor flies past, also where it stays: on a
             // client until the server despawns it, or for lack of room.
             slow_down_beside(&mut velocities, pickup, ship, 0.0);

@@ -1431,8 +1431,7 @@ fn bank(
     }
 }
 
-/// Fly at the pickup. Crystals come in on contact; anything else it beams on the way and takes,
-/// once it has made room for it. While its beam takes the pickup in, it needs no other press.
+/// Fly at the pickup, beam it on the way and take it, once it has made room for it. While its beam takes the pickup in, it needs no other press.
 fn collect(
     cockpit: &Cockpit,
     world: &FlightWorld,
@@ -1444,7 +1443,7 @@ fn collect(
         return FlightCourse::STOP;
     };
     next.aim = target.0 - cockpit.here;
-    if let Some(thing) = world.pickups.get(pickup).ok().and_then(Pickup::thing) {
+    if let Ok(contents) = world.pickups.get(pickup) {
         next.beam = beam_onto(
             cockpit.beam,
             pickup,
@@ -1456,7 +1455,7 @@ fn collect(
         if cockpit.beam.target() == Some(pickup) && cockpit.beam.taking_in().is_none() {
             next.inventory = cockpit.press_for(
                 world,
-                cockpit.sense.room_for(thing),
+                cockpit.sense.room_for(contents.thing()),
                 InventoryAction::Take(pickup),
             );
         }

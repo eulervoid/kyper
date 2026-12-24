@@ -1522,7 +1522,7 @@ impl InventoryWorld<'_, '_> {
     ) -> Listing {
         let target = beam.target();
         let beamed = Beamed {
-            pickup: target.and_then(|target| Some((target, self.loose_pickup(target)?.thing()?))),
+            pickup: target.and_then(|target| Some((target, self.loose_pickup(target)?))),
             derelict: target.and_then(|target| {
                 let (body, contents) = self.derelicts.get(target).ok()?;
                 Some((target, body, contents))

@@ -2,8 +2,8 @@
 //! a dot on the thing, a hairline leader at a fixed angle up to an elbow, and a shelf
 //! with what it is above (its icon in its colour, its name in its class's, PLAN §12.2) and its
 //! weight below, or
-//! `NO ROOM` and dimmed when the hold can't take it (PLAN §3.4). Item, weapon and module
-//! pickups get one, and canisters (their units); loose crystals don't, there are too many.
+//! `NO ROOM` and dimmed when the hold can't take any of it (PLAN §3.4). Every pickup gets one,
+//! crystals with their units, and canisters (their units).
 //! Only the pickup on the ship's beam can be taken (PLAN §6.9): it names the button that does,
 //! `[A] TAKE`, and any other one that of the beam while that is free, `[LT] BEAM`, as the view's
 //! player has them.
@@ -151,16 +151,26 @@ enum NextPress {
     Take(ButtonCap),
 }
 
-/// What the callout on a pickup says, `None` for crystals (they get none).
+/// What the callout on a pickup says.
 fn describe_pickup(
     pickup: &Pickup,
     hold: &Hold,
     config: &HoldConfig,
     next_press: Option<NextPress>,
-) -> Option<Description> {
-    let thing = pickup.thing()?;
+) -> Description {
+    let thing = pickup.thing();
     let name = ui::thing_name(thing);
-    let weight = units::mass(kilograms(config.grams(thing)));
+    let weight = units::mass(kilograms(config.grams(thing) * pickup.units()));
+    let weight = match pickup {
+        Pickup::Crystals { units: 1, .. } => format!("1 UNIT  {weight}"),
+        Pickup::Crystals { units, .. } => format!("{units} UNITS  {weight}"),
+        Pickup::Item(_)
+        | Pickup::Weapon(_)
+        | Pickup::Module(_)
+        | Pickup::DamagedPart(_)
+        | Pickup::Valuable(_)
+        | Pickup::Material(_) => weight,
+    };
     let (detail, room) = if pickup.fits(hold, config) {
         let detail = match next_press {
             Some(NextPress::Take(button)) => prompt![weight, "  ", button, " TAKE"],
@@ -171,7 +181,7 @@ fn describe_pickup(
     } else {
         (prompt![weight, "  NO ROOM"], Room::NoRoom)
     };
-    Some(Description {
+    Description {
         icon: Some(Icon::Thing(thing)),
         accent: accent_color(thing, LOOSE_MODULE_COLOR),
         rarity: thing.rarity(),
@@ -179,7 +189,7 @@ fn describe_pickup(
         detail,
         room,
         backing: Color::NONE,
-    })
+    }
 }
 
 fn describe_canister(canister: &Canister, config: &CanisterConfig) -> Description {
@@ -444,7 +454,7 @@ fn update_callouts(
             pickups
                 .get(entity)
                 .ok()
-                .and_then(|(_, pickup, ..)| {
+                .map(|(_, pickup, ..)| {
                     let next_press = take_prompt.next_press(view.ship, beam, hold, entity);
                     describe_pickup(pickup, hold, &take_prompt.hold_config, next_press)
                 })
@@ -465,17 +475,16 @@ fn update_callouts(
                 point.distance(ship)
             }
         };
-        // What the view draws near its ship or on its beam (crystals aside), and how strongly
-        // to call it out.
+        // What the view draws near its ship or on its beam, and how strongly to call it out.
         let mut wanted: Vec<(Entity, f32, f32)> = pickups
             .iter()
-            .filter_map(|(entity, pickup, state, transform)| {
+            .filter_map(|(entity, _, state, transform)| {
                 let point = transform.translation().truncate();
                 let distance = callout_distance(entity, point);
                 if distance >= RANGE {
                     return None;
                 }
-                if matches!(pickup, Pickup::Crystals { .. }) || *state == PickupState::Stowed {
+                if *state == PickupState::Stowed {
                     return None;
                 }
                 let in_sight = take_prompt.inventory.sees_pickup(ship, point);
@@ -1090,15 +1099,29 @@ mod tests {
             .insert(DrawnClarity([1.0; crate::camera::MAX_VIEWS]));
         settle(&mut app);
         assert_eq!(shown(&mut app, canister), Some(1.0));
+    }
 
-        let crystals = Pickup::Crystals {
-            kind: CrystalKind::Rare,
-            units: 5,
+    #[test]
+    fn a_chunk_of_crystals_says_how_many_units_it_is() {
+        let (config, chunk) = (
+            HoldConfig::default(),
+            Pickup::Crystals {
+                kind: CrystalKind::Rare,
+                units: 5,
+            },
+        );
+        let detail = |capacity_units: u32| {
+            let hold = Hold::with_capacity(capacity_units * config.crystal_grams);
+            describe_pickup(&chunk, &hold, &config, None)
         };
-        let crystals = spawn_pickup(&mut app, crystals, 25.0);
-        hold_on_beam(&mut app, ship, crystals, ROPE);
-        settle(&mut app);
-        assert_eq!(shown(&mut app, crystals), None);
+        for (capacity_units, expected) in [
+            (10, prompt!["5 UNITS  16 KG"]),
+            // Some of it fits.
+            (2, prompt!["5 UNITS  16 KG"]),
+            (0, prompt!["5 UNITS  16 KG", "  NO ROOM"]),
+        ] {
+            assert_eq!(detail(capacity_units).detail, expected);
+        }
     }
 
     #[test]

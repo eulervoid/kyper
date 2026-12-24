@@ -7,7 +7,7 @@ use crate::hold::{Hold, HoldConfig, Thing};
 use crate::input::InventoryAction;
 use crate::inventory::InventoryConfig;
 use crate::item::ItemKind;
-use crate::material::MaterialKind;
+use crate::pickup::Pickup;
 use crate::salvage::{DerelictKind, HatchPart, Loot, SalvageConfig, Stowage};
 use crate::weapon::{WeaponKind, Weapons};
 
@@ -82,7 +82,8 @@ impl LootSense<'_> {
         worth(thing).filter(|_| !aboard)
     }
 
-    /// How the pilot gets `thing` into its hold, if it wants it at all.
+    /// How the pilot gets `thing` into its hold, if it wants it at all. For crystals it makes no
+    /// room.
     pub fn room_for(&self, thing: Thing) -> Room {
         let Some(gain) = self.wanted_worth(thing) else {
             return Room::None;
@@ -93,6 +94,9 @@ impl LootSense<'_> {
             .saturating_sub(self.hold.free_grams(self.hold_config));
         if needed == 0 {
             return Room::Fits;
+        }
+        if matches!(thing, Thing::Crystal(_)) {
+            return Room::None;
         }
         // What it would throw out, in turn: gear it can't use, common crystals a batch at a
         // time, then its gear by value, each (press, grams, worth).
@@ -168,10 +172,7 @@ impl LootSense<'_> {
     fn room_for_loot(&self, loot: Loot) -> Room {
         match loot {
             Loot::Nothing => Room::None,
-            Loot::Crystals { .. } if self.hold.room_for_crystals(self.hold_config) > 0 => {
-                Room::Fits
-            }
-            Loot::Crystals { .. } => Room::None,
+            Loot::Crystals { kind, .. } => self.room_for(Thing::Crystal(kind)),
             Loot::Item(_)
             | Loot::Weapon(_)
             | Loot::Module(_)
@@ -206,8 +207,7 @@ impl LootSense<'_> {
         match loot {
             Loot::Nothing => 0.0,
             Loot::Crystals { kind, units } => {
-                let units = units.min(self.hold.room_for_crystals(self.hold_config));
-                (units * kind.credits()) as f32
+                self.gain_from_units(Thing::Crystal(kind), units as f32)
             }
             Loot::Item(_)
             | Loot::Weapon(_)
@@ -217,10 +217,14 @@ impl LootSense<'_> {
         }
     }
 
-    /// What taking `units` of a material brings the pilot (credits): as many as fit, or one if it
+    /// What taking `pickup` brings the pilot (credits).
+    pub fn gain_from_pickup(&self, pickup: &Pickup) -> f32 {
+        self.gain_from_units(pickup.thing(), pickup.units() as f32)
+    }
+
+    /// What taking `units` of `thing` brings the pilot (credits): as many as fit, or one if it
     /// has to make room.
-    fn gain_from_material(&self, kind: MaterialKind, units: f32) -> f32 {
-        let thing = Thing::Material(kind);
+    fn gain_from_units(&self, thing: Thing, units: f32) -> f32 {
         let room = self.hold.room_for(thing, self.hold_config).max(1);
         self.gain_of(thing) * units.min(room as f32)
     }
@@ -229,7 +233,7 @@ impl LootSense<'_> {
     pub fn gain_from_hatch(&self, stowage: Stowage) -> f32 {
         let materials = stowage.materials.kinds();
         let materials: f32 = materials
-            .map(|(kind, units)| self.gain_from_material(kind, units as f32))
+            .map(|(kind, units)| self.gain_from_units(Thing::Material(kind), units as f32))
             .sum();
         self.gain_from(stowage.loot) + materials
     }
@@ -249,7 +253,7 @@ impl LootSense<'_> {
             .into_iter()
             .map(|(kind, odds)| {
                 let units = (odds.min_units + odds.max_units) as f32 / 2.0;
-                odds.chance * self.gain_from_material(kind, units)
+                odds.chance * self.gain_from_units(Thing::Material(kind), units)
             })
             .sum();
         gain / total.max(1e-6) + materials

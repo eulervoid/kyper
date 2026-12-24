@@ -454,7 +454,6 @@ pub(crate) fn plugin(app: &mut App) {
                 (release_machines, light_machines, hold_station)
                     .chain()
                     .in_set(SimSet::Gameplay)
-                    .before(crate::pickup::pull_crystals)
                     .before(crate::arena::soft_boundary),
             ),
         );

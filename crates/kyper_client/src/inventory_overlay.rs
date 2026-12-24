@@ -245,7 +245,7 @@ pub struct Listing {
 
 /// What [`Listing::new`] lists in the NEARBY column: what the ship's beam holds.
 pub struct Beamed<'a> {
-    pub pickup: Option<(Entity, Thing)>,
+    pub pickup: Option<(Entity, &'a Pickup)>,
     pub derelict: Option<(Entity, &'a Derelict, &'a HatchContents)>,
     /// What the ship's beam is searching.
     pub salvage: Salvage,
@@ -300,7 +300,10 @@ impl Listing {
         let mut nearby: Vec<Row> = beamed
             .pickup
             .into_iter()
-            .map(|(pickup, thing)| thing_row(RowKey::Nearby(NearbyRow::Pickup(pickup)), thing, 1))
+            .map(|(entity, pickup)| {
+                let key = RowKey::Nearby(NearbyRow::Pickup(entity));
+                thing_row(key, pickup.thing(), pickup.units())
+            })
             .collect();
         let mut derelict_name = None;
         if let Some((derelict, body, contents)) = beamed.derelict {
@@ -2109,6 +2112,7 @@ mod tests {
     }
 
     fn listing(hold: &Hold, pickup: Option<(Entity, Thing)>) -> Listing {
+        let pickup = pickup.map(|(entity, thing)| (entity, Pickup::from(thing)));
         Listing::new(
             hold,
             &HoldConfig::default(),
@@ -2116,7 +2120,7 @@ mod tests {
             CAPACITY,
             &CanisterMounts::default(),
             Beamed {
-                pickup,
+                pickup: pickup.as_ref().map(|(entity, pickup)| (*entity, pickup)),
                 derelict: None,
                 salvage: Salvage::Idle,
                 store: None,

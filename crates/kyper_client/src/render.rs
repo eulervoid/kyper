@@ -1146,9 +1146,7 @@ fn add_pickup_visuals(
         return;
     };
     // A damaged part looks like a whole one; its callout tells.
-    let Some(thing) = pickup.thing().map(Thing::whole) else {
-        return;
-    };
+    let thing = pickup.thing().whole();
     let Some((_, accent)) = assets.accents.iter().find(|(kind, _)| *kind == thing) else {
         return;
     };

@@ -4279,120 +4279,80 @@ fn a_hit_on_a_small_rock_crumbles_it() {
     }
 }
 
+/// A chunk of crystals is taken like an item: neither drawn in nor collected on contact, but
+/// with a press while the beam holds it, near the ship or far off.
 #[test]
-fn a_ship_draws_in_nearby_crystals() {
-    let mut app = empty_app();
-    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
-    let pickup = spawn_test_pickup(
-        &mut app,
-        Vec2::new(5.0, 3.0),
-        Pickup::Crystals {
-            kind: CrystalKind::Common,
-            units: 4,
-        },
-    );
-    app.update();
-    run_until(&mut app, 64 * 3, |app| {
-        app.world().get_entity(pickup).is_err()
-    });
-    assert_eq!(
-        app.world().get::<Hold>(ship).unwrap().crystals().units(),
-        4,
-        "the crystal should be drawn in"
-    );
-    assert!(
-        pos(&app, ship).length() < 0.5,
-        "the ship shouldn't have to move"
-    );
-}
-
-#[test]
-fn a_full_hold_does_not_draw_in_crystals() {
+fn crystals_are_taken_with_the_beam_only() {
     let mut app = empty_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     let start = Vec2::new(5.0, 3.0);
-    let pickup = spawn_test_pickup(
-        &mut app,
-        start,
-        Pickup::Crystals {
-            kind: CrystalKind::Common,
-            units: 4,
-        },
-    );
-    let capacity = crystal_capacity(&app, ship);
-    app.world_mut()
-        .get_mut::<Hold>(ship)
-        .unwrap()
-        .set_crystals(common(capacity));
-    for _ in 0..64 * 2 {
-        app.update();
+    let far = spawn_test_pickup(&mut app, start, test_crystals(4));
+    let near = spawn_test_pickup(&mut app, Vec2::new(0.0, 1.0), test_crystals(3));
+    run_ticks(&mut app, 64 * 2);
+    assert_eq!(held_crystals(&app, ship), 0, "touching it takes nothing");
+    assert!(pos(&app, far).distance(start) < 0.1, "it isn't drawn in");
+
+    for (pickup, held) in [(near, 3), (far, 7)] {
+        beam_pickup(&mut app, ship, pickup);
+        tap_take(&mut app, ship, pickup);
+        run_until(&mut app, 64, |app| app.world().get_entity(pickup).is_err());
+        assert_eq!(held_crystals(&app, ship), held);
     }
-    assert!(
-        pos(&app, pickup).distance(start) < 0.1,
-        "the crystal should stay put"
-    );
 }
 
-#[test]
-fn crystals_go_to_the_nearest_ship_with_room() {
-    let mut app = empty_app();
-    let near = spawn_test_ship(&mut app, Vec2::new(-3.0, 0.0));
-    let far = spawn_test_ship(&mut app, Vec2::new(5.0, 0.0));
-    let full = spawn_test_ship(&mut app, Vec2::new(0.0, 2.5));
-    let pickup = spawn_test_pickup(
-        &mut app,
-        Vec2::ZERO,
-        Pickup::Crystals {
-            kind: CrystalKind::Common,
-            units: 4,
-        },
-    );
-    let capacity = crystal_capacity(&app, full);
-    app.world_mut()
-        .get_mut::<Hold>(full)
-        .unwrap()
-        .set_crystals(common(capacity));
-    run_until(&mut app, 64 * 3, |app| {
-        app.world().get_entity(pickup).is_err()
-    });
-    assert_eq!(app.world().get::<Hold>(near).unwrap().crystals().units(), 4);
-    assert_eq!(app.world().get::<Hold>(far).unwrap().crystals().units(), 0);
+/// Units in a loose chunk of crystals.
+fn units_in(app: &App, pickup: Entity) -> u32 {
+    app.world().get::<Pickup>(pickup).unwrap().units()
 }
 
+/// As many units of a chunk go in as the hold has room for, close by or pulled in from afar; the
+/// rest stays loose, and a full hold takes none.
 #[test]
-fn a_crystal_on_the_beam_is_not_drawn_in() {
-    let mut app = empty_app();
+fn a_chunk_that_does_not_fit_goes_in_in_part() {
+    for distance in [3.0, 20.0] {
+        let mut app = empty_app();
+        let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+        let chunk = spawn_test_pickup(&mut app, Vec2::new(0.0, distance), test_crystals(10));
+        app.update();
+        let capacity = crystal_capacity(&app, ship);
+        load_crystals(&mut app, ship, capacity - 4);
+        beam_pickup(&mut app, ship, chunk);
+        tap_take(&mut app, ship, chunk);
+        run_ticks(&mut app, 64);
+        assert_eq!(held_crystals(&app, ship), capacity, "from {distance} m");
+        assert_eq!(units_in(&app, chunk), 6, "from {distance} m");
+
+        beam_pickup(&mut app, ship, chunk);
+        tap_take(&mut app, ship, chunk);
+        run_ticks(&mut app, 64);
+        assert_eq!(units_in(&app, chunk), 6, "no room, from {distance} m");
+
+        load_crystals(&mut app, ship, 0);
+        beam_pickup(&mut app, ship, chunk);
+        tap_take(&mut app, ship, chunk);
+        run_ticks(&mut app, 64);
+        assert_eq!(held_crystals(&app, ship), 6, "from {distance} m");
+        assert!(app.world().get_entity(chunk).is_err());
+    }
+}
+
+/// A client predicts what goes into its hold, but leaves the chunk to the server.
+#[test]
+fn a_client_does_not_take_units_off_a_chunk() {
+    let mut app = client_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
-    let pickup = spawn_test_pickup(
-        &mut app,
-        Vec2::new(0.0, 4.0),
-        Pickup::Crystals {
-            kind: CrystalKind::Common,
-            units: 4,
-        },
-    );
+    let chunk = spawn_test_pickup(&mut app, Vec2::new(0.0, 3.0), test_crystals(10));
     app.update();
-    app.world_mut().entity_mut(ship).insert((
-        TractorBeam::Attached {
-            target: pickup,
-            local_anchor: Vec2::ZERO,
-            pull: BeamPull::Rope { length: 4.0 },
-            tension: 0.0,
-        },
-        ShipInput {
-            beam: true,
-            brake: true,
-            ..default()
-        },
-    ));
-    for _ in 0..64 * 2 {
-        app.update();
-    }
-    assert!(
-        app.world().get_entity(pickup).is_ok(),
-        "the beam holds the crystal"
+    let capacity = crystal_capacity(&app, ship);
+    load_crystals(&mut app, ship, capacity - 4);
+    beam_pickup(&mut app, ship, chunk);
+    tap_take(&mut app, ship, chunk);
+    assert_eq!(held_crystals(&app, ship), capacity);
+    assert_eq!(units_in(&app, chunk), 10);
+    assert_eq!(
+        app.world().get::<PickupState>(chunk),
+        Some(&PickupState::Loose)
     );
-    assert_eq!(app.world().get::<Hold>(ship).unwrap().crystals().units(), 0);
 }
 
 /// A destroyed ship's crystals come out in canisters, as many as they fill (the most
@@ -15919,25 +15879,20 @@ fn client_beam_lets_go_of_a_rock_its_prediction_destroyed() {
 /// A client never despawns what it predicts (shots aside, `kyper_net::shots`): a rollback
 /// restores components but not entities, so a despawn the server didn't make would lose the
 /// entity on that client for good. It waits for the server's despawn instead: a pickup it
-/// flies over stays, a mine stays armed past its delay, shot-down drones stay.
+/// takes stays, a mine stays armed past its delay, shot-down drones stay.
 #[test]
 fn client_leaves_despawns_to_the_server() {
     let mut app = client_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
-    let pickup = spawn_test_pickup(
-        &mut app,
-        Vec2::ZERO,
-        Pickup::Crystals {
-            kind: CrystalKind::Common,
-            units: 4,
-        },
-    );
+    let pickup = spawn_test_pickup(&mut app, Vec2::new(0.0, 3.0), test_crystals(4));
     let mine = spawn_test_mine(&mut app, Vec2::new(2.0, 0.0));
     let seeker = spawn_test_seeker(&mut app, Vec2::new(0.0, 40.0));
     let grappler = spawn_test_grappler(&mut app, Vec2::new(0.0, -40.0));
     app.update();
     hit(&mut app, seeker, 1000.0);
     hit(&mut app, grappler, 1000.0);
+    beam_pickup(&mut app, ship, pickup);
+    tap_take(&mut app, ship, pickup);
     let arm_ticks = app.world().resource::<MineConfig>().arm_ticks;
     for _ in 0..arm_ticks + 10 {
         app.update();
@@ -15958,11 +15913,7 @@ fn client_leaves_despawns_to_the_server() {
             "the client despawned the {name}"
         );
     }
-    assert_eq!(
-        app.world().get::<Hold>(ship).unwrap().crystals().units(),
-        0,
-        "collecting is the server's"
-    );
+    assert_eq!(held_crystals(&app, ship), 4, "the client predicts taking");
 }
 
 // --- Loadouts and hauls ------------------------------------------------------------------
@@ -19364,10 +19315,7 @@ fn what_a_ship_leaves_behind_is_as_damaged_as_it_was() {
                 app.update();
             }
             let mut pickups = app.world_mut().query::<&Pickup>();
-            pickups
-                .iter(app.world())
-                .filter_map(Pickup::thing)
-                .collect()
+            pickups.iter(app.world()).map(Pickup::thing).collect()
         } else {
             world.trigger(AbandonShip { entity: ship });
             app.update();

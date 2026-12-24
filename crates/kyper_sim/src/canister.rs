@@ -262,10 +262,8 @@ pub(crate) fn plugin(app: &mut App) {
                     .in_set(SimSet::Destruction)
                     .after(crate::asteroid::split_asteroids)
                     .run_if(is_authoritative),
-                // Before everything else that fills or empties holds. Predicted.
-                transfer_canisters
-                    .in_set(SimSet::Gameplay)
-                    .before(crate::pickup::collect_pickups),
+                // Predicted.
+                transfer_canisters.in_set(SimSet::Gameplay),
             ),
         );
 }

@@ -589,7 +589,7 @@ const ZONE_RIM_DASH: f32 = 1.25;
 const ZONE_RIM_INSET: f32 = 1.5;
 /// Like the evac colour, but quieter: it is always there. Clear against space and lit rocks
 /// alike.
-pub const ZONE_COLOR: Color = Color::srgb(0.78, 0.45, 0.15);
+pub const ZONE_COLOR: Color = Color::srgb(0.88, 0.5, 0.16);
 
 /// Faint coloured noise far behind everything: a hint of nebula.
 fn spawn_nebula(

@@ -190,10 +190,10 @@ fn item_cost(kind: ItemKind) -> Option<Cost> {
         ItemKind::Decoy => Cost::credits(10)
             .material(Scrap, 1)
             .material(Electronics, 2),
-        ItemKind::MiningRig => Cost::credits(100)
-            .crystals(Common, 50)
-            .material(Scrap, 8)
-            .material(Electronics, 3),
+        ItemKind::MiningRig => Cost::credits(80)
+            .crystals(Common, 40)
+            .material(Scrap, 6)
+            .material(Electronics, 2),
         ItemKind::CanisterDepot => Cost::credits(20)
             .material(Scrap, 5)
             .material(Electronics, 1)
@@ -202,11 +202,11 @@ fn item_cost(kind: ItemKind) -> Option<Cost> {
             .crystals(Rare, 20)
             .material(Scrap, 12)
             .material(Electronics, 6),
-        ItemKind::Synthesizer => Cost::credits(50)
-            .crystals(Rare, 20)
-            .material(Scrap, 12)
+        ItemKind::Synthesizer => Cost::credits(40)
+            .crystals(Rare, 15)
+            .material(Scrap, 10)
             .material(Electronics, 4)
-            .material(DroneCore, 3),
+            .material(DroneCore, 2),
         ItemKind::SentryKit => Cost::credits(100)
             .crystals(Rare, 5)
             .material(Scrap, 6)
@@ -233,8 +233,8 @@ fn weapon_cost(kind: WeaponKind) -> Cost {
             .crystals(Exotic, 10)
             .material(Scrap, 4)
             .material(Electronics, 5),
-        WeaponKind::ChargeCannon => Cost::credits(100)
-            .crystals(Exotic, 5)
+        WeaponKind::ChargeCannon => Cost::credits(70)
+            .crystals(Exotic, 3)
             .material(Scrap, 4)
             .material(Electronics, 3),
     }
@@ -245,7 +245,7 @@ fn module_cost(module: Module) -> Cost {
     use MaterialKind::{DroneCore, Electronics, Scrap};
     match module {
         Module::Bow(Bow::Basic) => Cost::credits(15).crystals(Common, 10).material(Scrap, 2),
-        Module::Bow(Bow::Ram) => Cost::credits(60).crystals(Rare, 10).material(Scrap, 10),
+        Module::Bow(Bow::Ram) => Cost::credits(40).crystals(Rare, 8).material(Scrap, 8),
         Module::Bow(Bow::Scanner) => Cost::credits(130)
             .crystals(Exotic, 8)
             .material(Scrap, 4)

@@ -9805,15 +9805,24 @@ fn print_scores_by_temperament(scores: &[MatchScore]) {
     };
     println!("by temperament (± one standard error):");
     row("", &|pilots| format!("{:?}", pilots[0].temperament));
-    row("credits banked", &|pilots| {
+    let mean = |pilots: &[&PilotScore], value: fn(&PilotScore) -> f64| {
         let count = pilots.len() as f64;
-        let mean = pilots.iter().map(|p| p.credits as f64).sum::<f64>() / count;
-        let squares: f64 = pilots
-            .iter()
-            .map(|p| (p.credits as f64 - mean).powi(2))
-            .sum();
+        let mean = pilots.iter().map(|p| value(p)).sum::<f64>() / count;
+        let squares: f64 = pilots.iter().map(|p| (value(p) - mean).powi(2)).sum();
         let error = (squares / (count - 1.0).max(1.0) / count).sqrt();
         format!("{mean:.1} ± {error:.1}")
+    };
+    row("credits banked", &|pilots| {
+        mean(pilots, |p| p.credits as f64)
+    });
+    row("worth taken in", &|pilots| {
+        mean(pilots, |p| p.taken_in as f64)
+    });
+    row("worth brought out", &|pilots| {
+        mean(pilots, |p| p.brought_out as f64)
+    });
+    row("worth gained", &|pilots| {
+        mean(pilots, |p| p.brought_out as f64 - p.taken_in as f64)
     });
     let share = |pilots: &[&PilotScore], counts: &dyn Fn(&ShipFate) -> bool| {
         let share = pilots.iter().filter(|p| counts(&p.fate)).count() as f64 / pilots.len() as f64;
@@ -9875,11 +9884,22 @@ fn print_scores_by_temperament(scores: &[MatchScore]) {
     }
 }
 
+/// What all of `gear` sells for.
+fn gear_worth(gear: &kyper_sim::loadout::Gear) -> u64 {
+    gear.entries()
+        .map(|(thing, count)| kyper_sim::price::sell_price(thing) * u64::from(count))
+        .sum()
+}
+
 /// How one pilot did in a scored match.
 #[derive(Debug)]
 struct PilotScore {
     temperament: Temperament,
     credits: u32,
+    /// What everything it took in and brought out sells for, crystals included. The difference
+    /// is what the run gained or lost it, as `kyper_profile::MatchBalance` tells a player.
+    taken_in: u64,
+    brought_out: u64,
     fate: ShipFate,
     kills: u32,
     goal_ticks: std::collections::BTreeMap<&'static str, u32>,
@@ -10533,6 +10553,8 @@ fn play_scored_match(seed: u64) -> MatchScore {
         score.by_pilot.push(PilotScore {
             temperament,
             credits: ship.haul.extracted.crystals.credits(),
+            taken_in: gear_worth(&ship.taken_in),
+            brought_out: gear_worth(&ship.haul.extracted),
             fate: ship.fate.clone(),
             kills: ship.kills,
             goal_ticks,

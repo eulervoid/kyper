@@ -68,7 +68,7 @@ impl Default for RigConfig {
     fn default() -> Self {
         Self {
             mining: RigSpec {
-                speed: 0.4,
+                speed: 0.5,
                 body: MachineBody {
                     half_size: Vec2::new(1.2, 1.0),
                     density: 750.0,
@@ -82,7 +82,7 @@ impl Default for RigConfig {
                 },
             },
             compressing: RigSpec {
-                speed: 0.5,
+                speed: 0.6,
                 body: MachineBody {
                     half_size: Vec2::new(1.4, 1.2),
                     density: 800.0,
@@ -95,11 +95,11 @@ impl Default for RigConfig {
                 },
             },
             // About 80 s each.
-            common_canister_units: 40,
-            rare_canister_units: 13,
-            exotic_canister_units: 6,
-            // About 130 s, worth half as much again as a mining rig's of commons.
-            condensed_canister_units: 10,
+            common_canister_units: 50,
+            rare_canister_units: 12,
+            exotic_canister_units: 5,
+            // About 130 s, worth nearly half as much again as a mining rig's of commons.
+            condensed_canister_units: 12,
             commons_per_condensed: 8,
         }
     }

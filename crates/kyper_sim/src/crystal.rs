@@ -76,7 +76,7 @@ impl CrystalKind {
             CrystalKind::Common => 1,
             CrystalKind::Rare => 4,
             CrystalKind::Condensed => 6,
-            CrystalKind::Fused => 10,
+            CrystalKind::Fused => 16,
             CrystalKind::Exotic => 12,
         }
     }
@@ -246,7 +246,8 @@ pub struct CrystalConfig {
     pub drills_fed: RangeInclusive<f32>,
     pub drills_fed_by_motherlode: RangeInclusive<f32>,
     pub drills_fed_by_hidden_vein: RangeInclusive<f32>,
-    /// A rock that keeps this many ships' drills busy counts as a motherlode: four rigs.
+    /// A rock that keeps this many ships' drills busy counts as a motherlode: three rigs and a
+    /// bit, so one that lost a chip still does.
     pub motherlode_from: f32,
     /// Share of a rock's richness that shots and explosions blast out when it breaks; the
     /// rest is shared between the fragments by area.

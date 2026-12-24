@@ -4,7 +4,7 @@ use std::f32::consts::TAU;
 
 use avian2d::prelude::*;
 use bevy::prelude::*;
-use kyper_profile::Profile;
+use kyper_profile::{FabricatorKind, FabricatorLevel, Profile};
 use kyper_sim::clamp::Clamp;
 use kyper_sim::guards::{GuardArrival, GuardProbe, GuardShip};
 use kyper_sim::rig::MiningRig;
@@ -92,7 +92,7 @@ impl Readiness {
 pub struct SetReadiness(pub Readiness);
 
 /// A player changes their profile on the server, client to server, on [`LobbyChannel`]. The
-/// server checks it against the player's stash, saves the profile and sends it back
+/// server checks it against the player's profile, saves the profile and sends it back
 /// ([`OwnProfile`]).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub enum ProfileRequest {
@@ -108,12 +108,25 @@ pub enum ProfileRequest {
     /// Make one damaged part of the stash whole for its cost (`kyper_profile::repair_cost`), if
     /// the credits are enough.
     Repair(DamagedPart),
+    /// Make one thing at the station (`Profile::make`), if its blueprint is known, its fabricator
+    /// good enough and its cost covered.
+    Make(Thing),
+    /// Build a fabricator (level one) or raise it to `level` (`Profile::raise_fabricator`), if
+    /// that is its next level and the cost is covered. Names the level, so that asking twice
+    /// doesn't raise it twice.
+    RaiseFabricator {
+        kind: FabricatorKind,
+        level: FabricatorLevel,
+    },
+    /// Use up a data core of this class to learn a blueprint (`Profile::decode_data_core`), if
+    /// there is one left to learn. Which one is up to the server.
+    DecodeDataCore(Rarity),
     /// Paint the ship, for the matches to come. Always possible.
     SetShipColor(ShipColor),
 }
 
 impl ProfileRequest {
-    /// Changes `profile` as asked, within what its stash holds: on the server for a player who
+    /// Changes `profile` as asked, within what its stash and its station allow: on the server for a player who
     /// joined it, in the game itself for its local players.
     pub fn apply(self, profile: &mut Profile, hold_config: &HoldConfig, modules: &ModuleConfig) {
         match self {
@@ -128,6 +141,15 @@ impl ProfileRequest {
             }
             ProfileRequest::Repair(part) => {
                 profile.stash.repair(part);
+            }
+            ProfileRequest::Make(thing) => {
+                profile.make(thing);
+            }
+            ProfileRequest::RaiseFabricator { kind, level } => {
+                profile.raise_fabricator(kind, level);
+            }
+            ProfileRequest::DecodeDataCore(rarity) => {
+                profile.decode_data_core(rarity);
             }
             ProfileRequest::SetShipColor(color) => profile.ship_color = color,
         }

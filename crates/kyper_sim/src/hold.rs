@@ -193,7 +193,9 @@ impl HoldConfig {
 
 /// One thing a hold carries and the stash keeps: an item, a weapon, a module, a valuable or a
 /// unit of a material or of crystal.
-#[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Reflect, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
 pub enum Thing {
     Item(ItemKind),
     Weapon(WeaponKind),

@@ -5789,6 +5789,7 @@ version = "0.1.0"
 dependencies = [
  "dirs",
  "kyper_sim",
+ "rand 0.10.4",
  "ron",
  "serde",
  "thiserror 2.0.21",

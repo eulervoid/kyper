@@ -81,8 +81,7 @@ pub fn repair_cost(part: DamagedPart) -> u64 {
     sell_price(Thing::Module(part.module)) - sell_price(Thing::DamagedPart(part))
 }
 
-/// What a module costs at the base station, until crafting makes them (`docs/PLAN.md`
-/// §11.3).
+/// The [`price`] of a whole module.
 pub fn module_price(module: Module) -> u64 {
     match module {
         Module::Bow(Bow::Basic) => 50,

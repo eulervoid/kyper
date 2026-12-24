@@ -85,7 +85,7 @@ impl ViewScreen<'_> {
     }
 
     /// Where on the screen `point` of the play plane is.
-    pub fn from_plane(&self, point: Vec2) -> Option<Vec2> {
+    pub fn to_screen(&self, point: Vec2) -> Option<Vec2> {
         self.camera
             .world_to_viewport(self.camera_transform, point.extend(BEAM_Z))
             .ok()
@@ -124,7 +124,7 @@ impl ViewScreen<'_> {
         [from, to]: [Vec2; 2],
         colors: [Color; 2],
     ) {
-        if let (Some(from), Some(to)) = (self.from_plane(from), self.from_plane(to)) {
+        if let (Some(from), Some(to)) = (self.to_screen(from), self.to_screen(to)) {
             self.line_gradient(gizmos, [from, to], colors);
         }
     }

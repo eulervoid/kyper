@@ -2076,7 +2076,7 @@ impl<'a> EdgePointers<'a> {
     /// Whether `target` is in the inset view.
     fn in_view(&self, target: Vec2) -> bool {
         self.screen
-            .from_plane(target)
+            .to_screen(target)
             .is_some_and(|target| target.cmpge(self.min).all() && target.cmple(self.max).all())
     }
 
@@ -2089,7 +2089,7 @@ impl<'a> EdgePointers<'a> {
         color: Color,
         style: PointerStyle,
     ) {
-        let Some(target) = self.screen.from_plane(target) else {
+        let Some(target) = self.screen.to_screen(target) else {
             return;
         };
         let (min, max, center) = (self.min, self.max, self.center);

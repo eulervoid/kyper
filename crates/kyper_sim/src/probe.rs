@@ -222,13 +222,15 @@ impl MapEntities for Probe {
 }
 
 impl Probe {
-    /// Whether it scans for ships this tick.
+    /// Whether it scans for ships this tick. Not before its launch, which a client's rollback can
+    /// replay with the probe already there.
     fn scans(&self, tick: u64, config: &ProbeConfig) -> bool {
         let looks_for_ships = match self.kind {
             ProbeKind::Basic | ProbeKind::Drone { .. } => true,
             ProbeKind::Prospector { .. } => false,
         };
         looks_for_ships
+            && tick >= self.launched_tick
             && (tick - self.launched_tick).is_multiple_of(config.scan_interval_ticks.max(1) as u64)
     }
 }
@@ -719,5 +721,27 @@ fn retire_probes(
                 velocity.0,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_probe_scans_at_intervals_from_its_launch_on() {
+        let config = ProbeConfig {
+            scan_interval_ticks: 10,
+            ..default()
+        };
+        let probe = Probe {
+            owner: Entity::PLACEHOLDER,
+            launched_tick: 100,
+            kind: ProbeKind::Basic,
+        };
+        let scans: Vec<u64> = (85..=115)
+            .filter(|&tick| probe.scans(tick, &config))
+            .collect();
+        assert_eq!(scans, [100, 110]);
     }
 }

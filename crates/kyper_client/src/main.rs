@@ -126,6 +126,7 @@ fn main() -> AppExit {
         ..default()
     });
     let mut app = App::new();
+    app.set_error_handler(kyper_sim::error_handler::log_and_go_on);
     asset_files.register_source(&mut app);
     if debug::screenshot_requested() {
         // No OS window: the cameras render offscreen (`debug`), and the primary `Window`

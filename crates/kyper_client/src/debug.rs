@@ -732,18 +732,20 @@ fn host_or_join(
     settings: Res<MatchSettings>,
     mut notice: ResMut<net::SessionNotice>,
     mut done: Local<bool>,
-) -> Result {
+) {
     if std::mem::replace(&mut *done, true) {
-        return Ok(());
+        return;
     }
     if hosting_from_env() {
         if let Err(failed) = crate::child_server::host(&mut commands, &roster, &settings) {
             *notice = failed;
         }
     } else if let Ok(code) = std::env::var("KYPER_JOIN") {
-        net::join(&mut commands, &code)?;
+        if let Err(error) = net::join(&mut commands, &code) {
+            warn!("KYPER_JOIN: can't join with {code:?}: {error}");
+            *notice = net::SessionNotice::NotAnInviteCode;
+        }
     }
-    Ok(())
 }
 
 fn hosting_from_env() -> bool {
@@ -2111,9 +2113,15 @@ pub fn screenshot_requested() -> bool {
 
 /// `KYPER_SCREENSHOT_SCALE`, see the module docs: the screenshot's scale factor.
 pub fn screenshot_scale() -> Option<f32> {
-    std::env::var("KYPER_SCREENSHOT_SCALE")
+    let value = std::env::var("KYPER_SCREENSHOT_SCALE").ok()?;
+    let scale = value
+        .parse()
         .ok()
-        .and_then(|scale| scale.parse().ok())
+        .filter(|scale: &f32| scale.is_finite() && *scale > 0.0);
+    if scale.is_none() {
+        eprintln!("KYPER_SCREENSHOT_SCALE: {value:?} is no scale, give a number above 0");
+    }
+    scale
 }
 
 /// `KYPER_SCREENSHOT_SIZE=<width>x<height>`, see the module docs: the size of the window the
@@ -2122,7 +2130,8 @@ pub fn screenshot_size() -> Option<UVec2> {
     let value = std::env::var("KYPER_SCREENSHOT_SIZE").ok()?;
     let size = value
         .split_once('x')
-        .and_then(|(width, height)| Some(UVec2::new(width.parse().ok()?, height.parse().ok()?)));
+        .and_then(|(width, height)| Some(UVec2::new(width.parse().ok()?, height.parse().ok()?)))
+        .filter(|size| size.min_element() > 0);
     if size.is_none() {
         eprintln!("KYPER_SCREENSHOT_SIZE: {value:?} is no size, give <width>x<height>");
     }

@@ -249,7 +249,7 @@ fn describe_find(
 struct Finds<'w, 's> {
     drill_config: Res<'w, DrillConfig>,
     surveys: Query<'w, 's, &'static Survey>,
-    rocks: Query<'w, 's, (&'static GlobalTransform, Has<SubstanceDeposit>), With<Asteroid>>,
+    rocks: Query<'w, 's, (&'static Transform, Has<SubstanceDeposit>), With<Asteroid>>,
 }
 
 impl Finds<'_, '_> {
@@ -263,7 +263,7 @@ impl Finds<'_, '_> {
 
     fn position(&self, rock: Entity) -> Option<Vec3> {
         let (transform, _) = self.rocks.get(rock).ok()?;
-        Some(transform.translation())
+        Some(transform.translation)
     }
 
     fn describe(&self, ship: Entity, rock: Entity) -> Option<Description> {
@@ -406,13 +406,10 @@ fn update_callouts(
     take_prompt: TakePrompt,
     finds: Finds,
     sight: LocalSight,
-    views: Query<(Entity, &PlayerView, &Camera, &GlobalTransform)>,
-    ships: Query<(&GlobalTransform, &Hold, &TractorBeam, &Clamp), Without<ShipInactive>>,
-    pickups: Query<(Entity, &Pickup, &PickupState, &GlobalTransform)>,
-    (canister_config, canisters): (
-        Res<CanisterConfig>,
-        Query<(Entity, &Canister, &GlobalTransform)>,
-    ),
+    views: Query<(Entity, &PlayerView, &Camera, &Transform)>,
+    ships: Query<(&Transform, &Hold, &TractorBeam, &Clamp), Without<ShipInactive>>,
+    pickups: Query<(Entity, &Pickup, &PickupState, &Transform)>,
+    (canister_config, canisters): (Res<CanisterConfig>, Query<(Entity, &Canister, &Transform)>),
     overlays: OverlayNodes,
     mut callouts: Query<(Entity, &mut Callout, &ViewUi, &mut Node, &UiGlobalTransform)>,
     laid_out: Query<(&ComputedNode, &UiGlobalTransform), With<CalloutPart>>,
@@ -432,11 +429,11 @@ fn update_callouts(
     let thing_at = |entity: Entity| {
         pickups
             .get(entity)
-            .map(|(.., transform)| transform.translation())
+            .map(|(.., transform)| transform.translation)
             .or_else(|_| {
                 canisters
                     .get(entity)
-                    .map(|(.., transform)| transform.translation())
+                    .map(|(.., transform)| transform.translation)
             })
             .ok()
             .or_else(|| finds.position(entity))
@@ -451,17 +448,18 @@ fn update_callouts(
             }
             continue;
         };
-        let ship = ship_transform.translation().truncate();
+        let ship = ship_transform.translation.truncate();
         let Some(viewport) = camera.logical_viewport_rect() else {
             continue;
         };
+        let camera_transform = GlobalTransform::from(*camera_transform);
         let project = |point: Vec3| {
             camera
-                .world_to_viewport(camera_transform, point)
+                .world_to_viewport(&camera_transform, point)
                 .ok()
                 .map(|screen| screen - viewport.min)
         };
-        let Some(ship_screen) = project(ship_transform.translation()) else {
+        let Some(ship_screen) = project(ship_transform.translation) else {
             continue;
         };
 
@@ -494,7 +492,7 @@ fn update_callouts(
         let mut wanted: Vec<(Entity, f32, f32)> = pickups
             .iter()
             .filter_map(|(entity, _, state, transform)| {
-                let point = transform.translation().truncate();
+                let point = transform.translation.truncate();
                 let distance = callout_distance(entity, point);
                 if distance >= RANGE {
                     return None;
@@ -506,7 +504,7 @@ fn update_callouts(
                 in_sight.then(|| (entity, distance, distance_fade(distance)))
             })
             .chain(canisters.iter().filter_map(|(entity, _, transform)| {
-                let distance = callout_distance(entity, transform.translation().truncate());
+                let distance = callout_distance(entity, transform.translation.truncate());
                 let clarity = sight.clarity(view, entity);
                 (distance < RANGE && clarity > 0.0)
                     .then(|| (entity, distance, distance_fade(distance) * clarity))
@@ -904,7 +902,7 @@ mod tests {
         app.world_mut().spawn((
             PlayerView { index: 0, ship },
             camera,
-            GlobalTransform::from_xyz(0.0, 0.0, 50.0),
+            Transform::from_xyz(0.0, 0.0, 50.0),
         ));
         (app, ship)
     }
@@ -912,7 +910,7 @@ mod tests {
     fn spawn_ship(app: &mut App) -> Entity {
         app.world_mut()
             .spawn((
-                GlobalTransform::default(),
+                Transform::default(),
                 Hold::with_capacity(480_000),
                 TractorBeam::Idle,
                 Clamp::Open,
@@ -925,7 +923,7 @@ mod tests {
             .spawn((
                 pickup,
                 PickupState::Loose,
-                GlobalTransform::from_xyz(distance, 0.0, 0.0),
+                Transform::from_xyz(distance, 0.0, 0.0),
             ))
             .id()
     }
@@ -966,7 +964,7 @@ mod tests {
     fn finds_of_the_ships_prospectors_are_called_out() {
         let (mut app, ship) = app_with_view();
         let deposit = SubstanceDeposit::feeding(DepositKind::Halcene, 1.3, &DrillConfig::default());
-        let place = |distance: f32| (Asteroid, GlobalTransform::from_xyz(distance, 0.0, 0.0));
+        let place = |distance: f32| (Asteroid, Transform::from_xyz(distance, 0.0, 0.0));
         let rock = app.world_mut().spawn(place(40.0)).id();
         let out_of_view = app.world_mut().spawn(place(80.0)).id();
         let mut survey = Survey::default();
@@ -1103,7 +1101,7 @@ mod tests {
             .spawn((
                 Canister::unowned(Substances::of(SubstanceKind::Halcene, 10)),
                 DrawnClarity([0.0; crate::camera::MAX_VIEWS]),
-                GlobalTransform::from_xyz(25.0, 0.0, 0.0),
+                Transform::from_xyz(25.0, 0.0, 0.0),
             ))
             .id();
         hold_on_beam(&mut app, ship, canister, ROPE);

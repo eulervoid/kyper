@@ -15,6 +15,7 @@
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
+use bevy::ui::UiSystems;
 use kyper_sim::prelude::*;
 
 use crate::GameState;
@@ -258,7 +259,14 @@ pub fn plugin(app: &mut App) {
         OnEnter(GameState::Match),
         spawn_menus.after(crate::start_match),
     )
-    .add_systems(Update, update_menus.run_if(in_state(GameState::Match)));
+    // Once the camera has followed its ship, so an open menu stays put on the ship.
+    .add_systems(
+        PostUpdate,
+        update_menus
+            .after(crate::camera::follow_target)
+            .before(UiSystems::Prepare)
+            .run_if(in_state(GameState::Match)),
+    );
 }
 
 /// Distance (px) of a slice's centre from the ship on screen.
@@ -339,9 +347,9 @@ fn spawn_menus(mut commands: Commands, font: Res<UiFont>, views: Query<Entity, W
 
 #[allow(clippy::type_complexity)]
 fn update_menus(
-    views: Query<(&PlayerView, &Camera, &GlobalTransform)>,
+    views: Query<(&PlayerView, &Camera, &Transform)>,
     controllers: Query<(&ControlledShip, &InputDevice, &ItemMenu), With<PlayerController>>,
-    ships: Query<(&Hold, &GlobalTransform)>,
+    ships: Query<(&Hold, &Transform)>,
     collectors: LaunchedCollectors,
     caps: ButtonCaps,
     mut overlays: Query<(&mut Node, &ViewUi, &Children), With<MenuOverlay>>,
@@ -362,6 +370,7 @@ fn update_menus(
         let Some((view, view_camera, camera_transform)) = views.get(camera.0).ok() else {
             continue;
         };
+        let camera_transform = GlobalTransform::from(*camera_transform);
         let open = controllers
             .iter()
             .find(|(ship, ..)| ship.0 == view.ship)
@@ -372,7 +381,7 @@ fn update_menus(
         let screen = ships.get(view.ship).ok().and_then(|(hold, transform)| {
             let viewport = view_camera.logical_viewport_rect()?;
             let screen = view_camera
-                .world_to_viewport(camera_transform, transform.translation())
+                .world_to_viewport(&camera_transform, transform.translation)
                 .ok()?;
             Some((hold, screen - viewport.min))
         });

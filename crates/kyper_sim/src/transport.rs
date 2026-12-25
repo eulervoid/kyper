@@ -889,6 +889,17 @@ pub(crate) fn fly_transports(
         };
         let turning = spin.0;
         spin.0 = 0.0;
+        // Flies on along `course`, or a new one if it is time to plan again; returns the one
+        // it flies.
+        let mut leave = |course: Course| {
+            let course = if replan {
+                hull.plan_course(position.0, *rotation)
+            } else {
+                course
+            };
+            (velocity.0, spin.0) = hull.steer(course, position.0, *rotation, velocity.0, dt);
+            course
+        };
         let next = match transport.state {
             // In hyperspace: `warp_in_transports` decides what happens.
             TransportState::WarpingIn { .. } | TransportState::Aborted { .. } => {
@@ -916,33 +927,15 @@ pub(crate) fn fly_transports(
                 spin.0 = hull.turn_towards_way_out(position.0, *rotation, turning, dt);
                 None
             }
-            TransportState::Departing { course } => {
-                let course = if replan {
-                    hull.plan_course(position.0, *rotation)
-                } else {
-                    course
-                };
-                (velocity.0, spin.0) = hull.steer(course, position.0, *rotation, velocity.0, dt);
-                Some(TransportState::Departing { course })
-            }
-            TransportState::Hauling { course } => {
-                let course = if replan {
-                    hull.plan_course(position.0, *rotation)
-                } else {
-                    course
-                };
-                (velocity.0, spin.0) = hull.steer(course, position.0, *rotation, velocity.0, dt);
-                Some(TransportState::Hauling { course })
-            }
-            TransportState::LeavingEmpty { course } => {
-                let course = if replan {
-                    hull.plan_course(position.0, *rotation)
-                } else {
-                    course
-                };
-                (velocity.0, spin.0) = hull.steer(course, position.0, *rotation, velocity.0, dt);
-                Some(TransportState::LeavingEmpty { course })
-            }
+            TransportState::Departing { course } => Some(TransportState::Departing {
+                course: leave(course),
+            }),
+            TransportState::Hauling { course } => Some(TransportState::Hauling {
+                course: leave(course),
+            }),
+            TransportState::LeavingEmpty { course } => Some(TransportState::LeavingEmpty {
+                course: leave(course),
+            }),
         };
         if let Some(next) = next {
             transport.set_if_neq(Transport {

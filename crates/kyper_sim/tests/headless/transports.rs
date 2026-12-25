@@ -931,6 +931,7 @@ fn transport_leaves_empty_if_the_caller_dies() {
         .insert(ShipInactive::Destroyed {
             end: ShipEnd::Explosion,
             at: Vec2::ZERO,
+            at_tick: 0,
         });
     app.update();
     assert!(matches!(
@@ -1271,6 +1272,7 @@ fn a_call_is_dropped_if_the_caller_dies_before_the_warp() {
         .insert(ShipInactive::Destroyed {
             end: ShipEnd::Explosion,
             at: Vec2::ZERO,
+            at_tick: 0,
         });
     app.update();
     assert!(app.world().get_entity(transport).is_err());

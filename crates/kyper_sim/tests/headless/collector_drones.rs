@@ -220,6 +220,7 @@ fn a_collector_drone_is_shot_down_or_left_behind() {
         .insert(ShipInactive::Destroyed {
             end: ShipEnd::Explosion,
             at: Vec2::ZERO,
+            at_tick: 0,
         });
     app.world_mut().get_mut::<Tug>(drone).unwrap().kind = TugKind::ShipCollector { return_tick: 0 };
     run_ticks(&mut app, 64 * 3);

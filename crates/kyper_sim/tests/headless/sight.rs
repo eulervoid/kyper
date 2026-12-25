@@ -361,6 +361,7 @@ fn a_lost_contact_is_forgotten_when_the_ship_is_destroyed() {
         .insert(ShipInactive::Destroyed {
             end: ShipEnd::Explosion,
             at: Vec2::ZERO,
+            at_tick: 0,
         });
     app.update();
     assert!(contacts(&app, a).is_empty());

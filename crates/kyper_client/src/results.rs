@@ -16,7 +16,6 @@ use kyper_sim::prelude::*;
 use crate::base_station::{Profiles, StationsBeforeMatch};
 use crate::headline::{HeadlineKind, HeadlineSize, headline};
 use crate::icons::{Icon, IconNode, accent_color};
-use crate::livery;
 use crate::roster::Roster;
 use crate::scroll_list::{SCROLLBAR_SPACE, scroll_by, spawn_scroll_list};
 use crate::ui::{self, DefaultFocus, GAP, Navigated, TEXT_SIZE, UiFont, colors};
@@ -92,7 +91,7 @@ fn spawn_results(
     results: Option<Res<MatchResults>>,
     locals: Res<LocalPilots>,
     session: Res<net::Session>,
-    settings: Res<MatchSettings>,
+    profiles: Profiles,
     stations: Res<StationsBeforeMatch>,
 ) {
     let font = &*font;
@@ -137,12 +136,11 @@ fn spawn_results(
                             if index > 0 {
                                 reports.spawn(vertical_rule());
                             }
-                            let color = settings.ship_colors.get(&ship.name).copied();
-                            let livery = livery::paint(color.unwrap_or_default());
                             let station = stations.0.get(player);
                             let blueprints = station.map_or(BTreeSet::new(), |station| {
                                 station.new_blueprints(&ship.haul.extracted)
                             });
+                            let livery = profiles.livery(player);
                             spawn_report(reports, font, player, ship, &blueprints, livery);
                         }
                     });

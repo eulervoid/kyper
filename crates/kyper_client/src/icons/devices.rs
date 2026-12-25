@@ -241,10 +241,10 @@ mod tests {
     /// `KYPER_DEVICE_SHEET=<file.rgba>`: writes the drawings one below the other at 2×, like the
     /// icons' `icon_sheet`.
     #[test]
+    #[ignore = "writes a sheet of the drawings to look at: KYPER_DEVICE_SHEET=<file.rgba> cargo test --workspace device_sheet -- --ignored --nocapture"]
     fn device_sheet() {
-        let Some(path) = std::env::var_os("KYPER_DEVICE_SHEET") else {
-            return;
-        };
+        let path =
+            std::env::var_os("KYPER_DEVICE_SHEET").expect("KYPER_DEVICE_SHEET names the file");
         let in_use = [KeyCode::KeyW, KeyCode::Space, KeyCode::ShiftLeft];
         let sheet: Vec<u8> = DEVICES
             .into_iter()

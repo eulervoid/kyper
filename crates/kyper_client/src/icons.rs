@@ -1443,19 +1443,12 @@ mod tests {
     /// Every icon in every state, in rows by subject.
     fn every_icon() -> Vec<Vec<Icon>> {
         vec![
-            vec![
-                Icon::Shield,
-                Icon::Hull,
-                Icon::Banked,
-                Icon::Thing(Thing::Substance(SubstanceKind::Brack)),
-                Icon::Thing(Thing::Substance(SubstanceKind::Pressed)),
-                Icon::Thing(Thing::Substance(SubstanceKind::Fused)),
-                Icon::Thing(Thing::Valuable(Valuable::Relic)),
-                Icon::Thing(Thing::Valuable(Valuable::DataCore(Rarity::Rare))),
-                Icon::Thing(Thing::Material(MaterialKind::Scrap)),
-                Icon::Thing(Thing::Material(MaterialKind::Electronics)),
-                Icon::Thing(Thing::Material(MaterialKind::DroneCore)),
-            ],
+            [Icon::Shield, Icon::Hull, Icon::Banked]
+                .into_iter()
+                .chain(SubstanceKind::BY_WORTH.map(|kind| Icon::Thing(Thing::Substance(kind))))
+                .chain(Valuable::ALL.map(|valuable| Icon::Thing(Thing::Valuable(valuable))))
+                .chain(MaterialKind::BY_WORTH.map(|kind| Icon::Thing(Thing::Material(kind))))
+                .collect(),
             FabricatorKind::ALL
                 .map(Icon::Fabricator)
                 .into_iter()
@@ -1591,10 +1584,9 @@ mod tests {
     /// is printed), to look at them all at once, e.g. with
     /// `magick -size <w>x<h> -depth 8 rgba:<file.rgba> sheet.png`.
     #[test]
+    #[ignore = "writes a sheet of the icons to look at: KYPER_ICON_SHEET=<file.rgba> cargo test --workspace icon_sheet -- --ignored --nocapture"]
     fn icon_sheet() {
-        let Some(path) = std::env::var_os("KYPER_ICON_SHEET") else {
-            return;
-        };
+        let path = std::env::var_os("KYPER_ICON_SHEET").expect("KYPER_ICON_SHEET names the file");
         const SCALE: f32 = 4.0;
         let (rows, cell) = match std::env::var("KYPER_ICON_SHEET_OF").as_deref() {
             Ok("caps") => (every_cap(), 48),

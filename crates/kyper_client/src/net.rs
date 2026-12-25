@@ -312,34 +312,110 @@ mod tests {
 
     use super::*;
 
+    /// A game in a match on a server, with the results of the last one, whose client is `link`.
+    fn joined_app(link: impl Bundle) -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin))
+            .insert_state(GameState::Match)
+            .insert_state(MatchState::Running)
+            .init_resource::<SessionNotice>()
+            .insert_resource(SimRole::Client)
+            .insert_resource(MatchResults {
+                seed: 1,
+                ships: Vec::new(),
+            })
+            .add_systems(Update, end_lost_session);
+        let client = app.world_mut().spawn(link).id();
+        app.insert_resource(Session::Join { client });
+        // The second applies the states the first set.
+        app.update();
+        app.update();
+        app
+    }
+
+    fn game_state(app: &App) -> GameState {
+        *app.world().resource::<State<GameState>>().get()
+    }
+
+    fn match_state(app: &App) -> MatchState {
+        *app.world().resource::<State<MatchState>>().get()
+    }
+
+    /// Whatever ended the session, the game is local again, with the notice that says why.
+    #[test]
+    fn a_lost_session_ends_at_the_base_station_with_its_notice() {
+        let closed_by_server = |reason: ServerUnlinkReason| match reason.unlink_reason() {
+            UnlinkReason::UserRequested(Some(text)) => {
+                UnlinkReason::ByPeer(format!("User requested: {text}"))
+            }
+            reason => panic!("the server closes links with a text: {reason:?}"),
+        };
+        let broken = || UnlinkReason::TransportError("timed out".into());
+        let turned_away = |why| closed_by_server(ServerUnlinkReason::TurnedAway(why));
+        // (why the link ended, whether the client had reached the server, the notice)
+        let cases = [
+            (
+                turned_away(TurnedAway::AlreadyPlaying),
+                false,
+                SessionNotice::TurnedAway(TurnedAway::AlreadyPlaying),
+            ),
+            (
+                turned_away(TurnedAway::ServerFull),
+                true,
+                SessionNotice::TurnedAway(TurnedAway::ServerFull),
+            ),
+            (
+                closed_by_server(ServerUnlinkReason::ServerStopped),
+                true,
+                SessionNotice::ServerStopped,
+            ),
+            (broken(), false, SessionNotice::ServerUnreachable),
+            (broken(), true, SessionNotice::ServerLost),
+        ];
+        for (reason, reached, notice) in cases {
+            let case = format!("{reason:?}, reached: {reached}");
+            let unlinked = Unlinked { reason };
+            let app = match reached {
+                true => joined_app((unlinked, ServerReached)),
+                false => joined_app(unlinked),
+            };
+            let world = app.world();
+            assert_eq!(*world.resource::<SessionNotice>(), notice, "{case}");
+            assert_eq!(*world.resource::<Session>(), Session::Local, "{case}");
+            assert_eq!(*world.resource::<SimRole>(), SimRole::Server, "{case}");
+            assert!(!world.contains_resource::<MatchResults>(), "{case}");
+            assert_eq!(game_state(&app), GameState::BaseStation, "{case}");
+            assert_eq!(match_state(&app), MatchState::Idle, "{case}");
+        }
+    }
+
+    /// A link that hasn't started yet is no lost one.
+    #[test]
+    fn a_session_whose_link_has_not_started_goes_on() {
+        let app = joined_app(Unlinked {
+            reason: UnlinkReason::Initial,
+        });
+        let world = app.world();
+        assert_eq!(*world.resource::<SessionNotice>(), SessionNotice::None);
+        assert!(matches!(*world.resource::<Session>(), Session::Join { .. }));
+        assert_eq!(*world.resource::<SimRole>(), SimRole::Client);
+        assert!(world.contains_resource::<MatchResults>());
+        assert_eq!(game_state(&app), GameState::Match);
+        assert_eq!(match_state(&app), MatchState::Running);
+    }
+
     /// `kyper_net::iroh` tests that a host's refusal leaves the client like this.
     #[test]
     fn a_client_refused_for_its_version_gets_the_notice() {
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, StatesPlugin))
-            .init_state::<GameState>()
-            .init_state::<MatchState>()
-            .init_resource::<SessionNotice>()
-            .insert_resource(SimRole::Client)
-            .add_systems(Update, end_lost_session);
-        let client = app
-            .world_mut()
-            .spawn((
-                Unlinked {
-                    reason: UnlinkReason::TransportError("failed to connect".into()),
-                },
-                RefusedForProtocolVersion,
-            ))
-            .id();
-        app.insert_resource(Session::Join { client });
-
-        app.update();
-
-        let world = app.world();
+        let app = joined_app((
+            Unlinked {
+                reason: UnlinkReason::TransportError("failed to connect".into()),
+            },
+            RefusedForProtocolVersion,
+        ));
         assert_eq!(
-            *world.resource::<SessionNotice>(),
+            *app.world().resource::<SessionNotice>(),
             SessionNotice::ServerOfAnotherVersion
         );
-        assert_eq!(*world.resource::<Session>(), Session::Local);
     }
 }

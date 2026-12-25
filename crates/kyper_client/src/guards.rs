@@ -793,43 +793,59 @@ fn show_scout_signals(
     }
 }
 
-/// When the client last noticed a scout signal: the tick its signal is done, so a rollback
-/// replaying the same signal doesn't notice it again.
-#[derive(Component)]
-struct NoticedSignal(Option<u64>);
+/// The last signal of a scout that the client noticed, told from others by the tick it is done.
+/// It stays when the scout does something else, so a signal that a rollback takes back and
+/// replays isn't noticed again.
+#[derive(Component, Clone, Copy)]
+enum NoticedSignal {
+    Signalling { done_tick: u64 },
+    Reported { done_tick: u64 },
+}
+
+impl NoticedSignal {
+    fn done_tick(self) -> u64 {
+        match self {
+            NoticedSignal::Signalling { done_tick } | NoticedSignal::Reported { done_tick } => {
+                done_tick
+            }
+        }
+    }
+}
 
 /// The player a scout starts signalling about is told (also when the scout first shows up
 /// mid-signal), and told again if the signal finished and the Guards know where they are.
 fn notice_scout_signals(
     mut commands: Commands,
-    mut scouts: Query<(Entity, &GuardScout, Option<&mut NoticedSignal>), Changed<GuardScout>>,
+    scouts: Query<(Entity, &GuardScout, Option<&NoticedSignal>), Changed<GuardScout>>,
     views: Query<&PlayerView>,
     mut notices: MessageWriter<HudNotice>,
 ) {
-    for (entity, scout, noticed) in &mut scouts {
-        let before = noticed.as_ref().and_then(|noticed| noticed.0);
-        let (notice, after) = match *scout {
-            GuardScout::Signalling { target, done_tick } => (
-                (before != Some(done_tick)).then_some((target, "GUARD SCOUT SIGNALLING")),
-                Some(done_tick),
-            ),
-            GuardScout::Shadowing { target } => (
-                before
-                    .is_some()
-                    .then_some((target, "GUARD SCOUT REPORTED YOU")),
-                None,
-            ),
-            GuardScout::Roaming { .. } | GuardScout::Investigating { .. } => (None, None),
-        };
-        match noticed {
-            Some(mut noticed) => noticed.0 = after,
-            None => {
-                commands.entity(entity).insert(NoticedSignal(after));
+    for (entity, scout, noticed) in &scouts {
+        let noticed = noticed.copied();
+        let (target, text, now_noticed) = match (*scout, noticed) {
+            (GuardScout::Signalling { target, done_tick }, _)
+                if noticed.map(NoticedSignal::done_tick) != Some(done_tick) =>
+            {
+                (
+                    target,
+                    "GUARD SCOUT SIGNALLING",
+                    NoticedSignal::Signalling { done_tick },
+                )
             }
-        }
-        let Some((target, text)) = notice else {
-            continue;
+            (GuardScout::Shadowing { target }, Some(NoticedSignal::Signalling { done_tick })) => (
+                target,
+                "GUARD SCOUT REPORTED YOU",
+                NoticedSignal::Reported { done_tick },
+            ),
+            (
+                GuardScout::Signalling { .. }
+                | GuardScout::Shadowing { .. }
+                | GuardScout::Roaming { .. }
+                | GuardScout::Investigating { .. },
+                _,
+            ) => continue,
         };
+        commands.entity(entity).insert(now_noticed);
         for view in views.iter().filter(|view| view.ship == target) {
             notices.write(HudNotice {
                 ship: view.ship,
@@ -851,5 +867,89 @@ mod tests {
         assert_eq!(compass(Vec2::new(1.0, 1.0)), "NE");
         assert_eq!(compass(Vec2::NEG_X), "W");
         assert_eq!(compass(Vec2::new(-1.0, -1.0)), "SW");
+    }
+
+    const SIGNALLING: &str = "GUARD SCOUT SIGNALLING";
+    const REPORTED: &str = "GUARD SCOUT REPORTED YOU";
+
+    /// The notices the player of the watched ship gets as a scout goes through `states`, one
+    /// per frame. A second player, whom the scout doesn't watch, gets none.
+    fn scout_notices(states: impl Fn(Entity) -> Vec<GuardScout>) -> Vec<Vec<String>> {
+        let mut app = App::new();
+        app.add_message::<HudNotice>()
+            .add_systems(Update, notice_scout_signals);
+        let [watched, other] = [0, 1].map(|index| {
+            let ship = app.world_mut().spawn_empty().id();
+            app.world_mut().spawn(PlayerView { index, ship });
+            ship
+        });
+        let scout = app.world_mut().spawn_empty().id();
+        states(watched)
+            .into_iter()
+            .map(|state| {
+                app.world_mut().entity_mut(scout).insert(state);
+                app.update();
+                let mut messages = app.world_mut().resource_mut::<Messages<HudNotice>>();
+                let notices: Vec<HudNotice> = messages.drain().collect();
+                assert!(notices.iter().all(|notice| notice.ship != other));
+                notices.into_iter().map(|notice| notice.text).collect()
+            })
+            .collect()
+    }
+
+    const ROAMING: GuardScout = GuardScout::Roaming {
+        waypoint: Vec2::ZERO,
+    };
+
+    #[test]
+    fn a_player_is_told_of_each_scout_signal_and_report() {
+        let notices = scout_notices(|target| {
+            vec![
+                ROAMING,
+                GuardScout::Signalling {
+                    target,
+                    done_tick: 100,
+                },
+                GuardScout::Shadowing { target },
+                ROAMING,
+                // Another signal, which is broken off.
+                GuardScout::Signalling {
+                    target,
+                    done_tick: 300,
+                },
+                ROAMING,
+                GuardScout::Signalling {
+                    target,
+                    done_tick: 500,
+                },
+            ]
+        });
+        let expected: [&[&str]; 7] = [
+            &[],
+            &[SIGNALLING],
+            &[REPORTED],
+            &[],
+            &[SIGNALLING],
+            &[],
+            &[SIGNALLING],
+        ];
+        assert_eq!(notices, expected);
+    }
+
+    /// A rollback can take a signal or its report back and replay it.
+    #[test]
+    fn a_replayed_scout_signal_is_not_told_again() {
+        let notices = scout_notices(|target| {
+            let signalling = GuardScout::Signalling {
+                target,
+                done_tick: 100,
+            };
+            let shadowing = GuardScout::Shadowing { target };
+            vec![
+                signalling, ROAMING, signalling, shadowing, signalling, shadowing,
+            ]
+        });
+        let expected: [&[&str]; 6] = [&[SIGNALLING], &[], &[], &[REPORTED], &[], &[]];
+        assert_eq!(notices, expected);
     }
 }

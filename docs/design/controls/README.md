@@ -17,6 +17,7 @@ What every button and key does, and changing it (`docs/PLAN.md` §3.2,
 Screenshots: `KYPER_QUICKSTART=settings KYPER_CONTROLLER=xbox|playstation|switch
 KYPER_PRESS=up,enter,...` (no `KYPER_CONTROLLER` for the keyboard), with a fresh
 `KYPER_PROFILE_DIR`, as changes are saved there; in a match `KYPER_QUICKSTART=1 KYPER_MENU=1
-KYPER_PRESS=down,down,down,down,down,down,enter`. All drawings at once: the `device_sheet` test with
-`KYPER_DEVICE_SHEET=/tmp/sheet.rgba`, then `magick -size 1160x2800 -depth 8 rgba:/tmp/sheet.rgba
+KYPER_PRESS=down,down,down,down,down,down,enter`. All drawings at once, with the `device_sheet` test:
+`KYPER_DEVICE_SHEET=/tmp/sheet.rgba cargo test --workspace device_sheet -- --ignored --nocapture`,
+then `magick -size 1160x2800 -depth 8 rgba:/tmp/sheet.rgba
 sheet.png`.

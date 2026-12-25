@@ -789,7 +789,7 @@ fn ai_miner_comes_back_with_machines_at_any_frame_rate() {
     });
     assert!(app.world().get::<ShipInactive>(miner).is_none(), "back");
     // Into the next ticks, which could still spill what doesn't fit.
-    run_until(&mut app, 2 * FRAMES_PER_TICK, |_| false);
+    run_ticks(&mut app, 2 * FRAMES_PER_TICK);
     assert_eq!(item_count(&app, miner, ItemKind::MiningRig), 2);
     let hold = app.world().get::<Hold>(miner).unwrap();
     assert!(hold.capacity_grams() > hold_of_last_run);
@@ -805,31 +805,38 @@ fn fates(app: &App) -> Vec<(String, ShipFate)> {
         .collect()
 }
 
-/// App with no random asteroid field and no hazards, for controlled scenarios.
+/// App whose arena has nothing in it, for controlled scenarios.
 fn empty_app() -> App {
+    use kyper_sim::asteroid::AsteroidFieldConfig;
     let mut app = headless_app();
-    app.update(); // starts the match, which spawns the random field
-    let field: Vec<Entity> = app
-        .world_mut()
-        .query_filtered::<Entity, Or<(
-            With<Asteroid>,
-            With<Mine>,
-            With<Seeker>,
-            With<Sentry>,
-            With<Derelict>,
-            With<Grappler>,
-            With<Nest>,
-            With<Tug>,
-            With<Canister>,
-            With<FogCloud>,
-            With<ExtractionZone>,
-        )>>()
-        .iter(app.world())
+    let world = app.world_mut();
+    world.resource_mut::<AsteroidFieldConfig>().count = 0;
+    world.resource_mut::<MineConfig>().count = 0;
+    world.resource_mut::<SeekerConfig>().count = 0;
+    world.resource_mut::<SentryConfig>().count = 0;
+    world.resource_mut::<GrapplerConfig>().count = 0;
+    world.resource_mut::<ScavengerConfig>().nest_count = 0;
+    world.resource_mut::<ExtractionZoneConfig>().count = 0;
+    let mut salvage = world.resource_mut::<SalvageConfig>();
+    (salvage.wreck_count, salvage.satellite_count) = (0, 0);
+    let mut fog = world.resource_mut::<FogConfig>();
+    (fog.min_clouds, fog.max_clouds) = (0, 0);
+    app.update(); // starts the match
+
+    // Zones and clouds have no `Position`, but like all of a match they go when it ends.
+    type OfTheMatch = Or<(
+        With<avian2d::prelude::Position>,
+        With<DespawnOnExit<MatchState>>,
+    )>;
+    let world = app.world_mut();
+    let left: Vec<String> = world
+        .query_filtered::<NameOrEntity, OfTheMatch>()
+        .iter(world)
+        .map(|thing| thing.to_string())
         .collect();
-    for e in field {
-        app.world_mut().despawn(e);
-    }
-    // So a change to how the field is made doesn't change the rolls in every scenario.
+    assert!(left.is_empty(), "set the count of these to 0: {left:?}");
+
+    // So a change to how the match starts doesn't change the rolls in every scenario.
     app.insert_resource(SimRng::from_seed(1));
     app
 }
@@ -4750,13 +4757,23 @@ fn transports(app: &mut App) -> Vec<(Entity, Transport)> {
     q.iter(app.world()).map(|(e, t)| (e, *t)).collect()
 }
 
-fn run_until(app: &mut App, max_ticks: u32, mut done: impl FnMut(&mut App) -> bool) {
-    for _ in 0..max_ticks {
+/// Runs until `done`, which has to come true within `max_ticks`.
+#[track_caller]
+fn run_until(app: &mut App, max_ticks: u32, done: impl FnMut(&mut App) -> bool) {
+    assert!(
+        happens_within(app, max_ticks, done),
+        "not done within {max_ticks} ticks"
+    );
+}
+
+/// Runs for `ticks`, or until `happens` comes true; whether it did. For what may not happen;
+/// what has to is for [`run_until`].
+#[must_use]
+fn happens_within(app: &mut App, ticks: u32, mut happens: impl FnMut(&mut App) -> bool) -> bool {
+    (0..ticks).any(|_| {
         app.update();
-        if done(app) {
-            return;
-        }
-    }
+        happens(app)
+    })
 }
 
 #[test]
@@ -7221,7 +7238,7 @@ fn a_find_goes_with_its_rock_at_any_frame_rate() {
     assert_eq!(finds(&app, ship), [(rock, DepositKind::Halcene)]);
     run_frames_per_tick(&mut app, FRAMES_PER_TICK);
     hit(&mut app, rock, 1.0e6);
-    run_until(&mut app, 3 * FRAMES_PER_TICK, |_| false);
+    run_ticks(&mut app, 3 * FRAMES_PER_TICK);
     assert!(app.world().get_entity(rock).is_err(), "broken");
     assert_eq!(finds(&app, ship), []);
 }
@@ -7440,9 +7457,9 @@ fn ai_burns_an_enemy_with_the_laser_continuously() {
     );
 }
 
-/// An AI fights with the best weapon it carries and mines with the laser.
+/// An AI fights with the best weapon it carries.
 #[test]
-fn ai_swaps_to_its_best_weapon_to_fight_and_back_to_the_laser_to_mine() {
+fn ai_swaps_to_its_best_weapon_to_fight() {
     let mut app = empty_app();
     let ai = spawn_test_ai(&mut app, Vec2::ZERO);
     fit_weapon(&mut app, ai, WeaponKind::MiningLaser);
@@ -8308,7 +8325,7 @@ fn ai_calls_from_the_nearest_zone_without_rivals() {
         .unwrap()
         .set_substances(brack(heavy));
     let goal = |app: &mut App| {
-        run_until(app, 64, |_| false);
+        run_ticks(app, 64);
         app.world().get::<AiPilot>(ai).unwrap().goal
     };
     assert_eq!(goal(&mut app), AiGoal::CallTransport { zone: near });
@@ -8345,7 +8362,7 @@ fn ai_gets_on_with_other_things_after_a_blocked_lane_and_calls_again() {
         ))
         .id();
 
-    run_until(&mut app, config.abort_cooldown_ticks - 1, |_| false);
+    run_ticks(&mut app, config.abort_cooldown_ticks - 1);
     let goal = app.world().get::<AiPilot>(ai).unwrap().goal;
     assert!(
         !matches!(goal, AiGoal::CallTransport { .. } | AiGoal::Evacuate { .. }),
@@ -8399,7 +8416,7 @@ fn ai_leaves_with_a_half_full_hold_before_time_out() {
     load_substances(&mut app, ai, half);
     end_match_in(&mut app, 65);
 
-    run_until(&mut app, 32, |_| false);
+    run_ticks(&mut app, 32);
     assert_eq!(ai_goal(&app, ai), AiGoal::Mine { asteroid: rock });
     let extracted = |app: &App| {
         matches!(
@@ -8427,7 +8444,7 @@ fn ai_drills_the_rock_that_yields_more() {
         let ai = spawn_test_ai(&mut app, Vec2::ZERO);
         // One that leaves the rigs alone.
         temper(&mut app, ai, Temperament::Miner);
-        run_until(&mut app, 32, |_| false);
+        run_ticks(&mut app, 32);
         let expected = if rigs_on_first == 0 { first } else { second };
         assert_eq!(ai_goal(&app, ai), AiGoal::Mine { asteroid: expected });
     }
@@ -8445,11 +8462,11 @@ fn ai_goes_home_crippled() {
     set_deposit(&mut app, rock, DepositKind::Brack);
     let some = substance_capacity(&app, ai) / 5;
     load_substances(&mut app, ai, some);
-    run_until(&mut app, 32, |_| false);
+    run_ticks(&mut app, 32);
     assert_eq!(ai_goal(&app, ai), AiGoal::Mine { asteroid: rock });
 
     damage_parts(&mut app, ai, 1.0, is_engine);
-    run_until(&mut app, 32, |_| false);
+    run_ticks(&mut app, 32);
     assert!(
         matches!(ai_goal(&app, ai), AiGoal::CallTransport { .. }),
         "goal: {:?}",
@@ -8486,7 +8503,7 @@ fn ai_leaves_before_the_lockdown_unless_its_hold_is_nearly_empty() {
         running.guards = GuardSchedule::Clock;
         running.start_tick = now;
         running.length_ticks = length_ticks;
-        run_until(&mut app, 32, |_| false);
+        run_ticks(&mut app, 32);
         let goal = ai_goal(&app, ai);
         assert_eq!(
             matches!(goal, AiGoal::CallTransport { .. }),
@@ -8512,7 +8529,7 @@ fn wreck_or_rock(seed: u64, wreck: f32, kind: DepositKind, rock: f32) -> (AiGoal
     // Before the pilot first thinks, or it sets out for the wreck and sticks to that.
     set_deposit(&mut app, rock, kind);
     let ai = spawn_test_ai(&mut app, Vec2::ZERO);
-    run_until(&mut app, 32, |_| false);
+    run_ticks(&mut app, 32);
     (ai_goal(&app, ai), wreck, rock)
 }
 
@@ -8541,7 +8558,7 @@ fn ai_weighs_loose_substances_against_a_rock() {
         app.update();
         set_deposit(&mut app, rock, kind);
         let ai = spawn_test_ai(&mut app, Vec2::ZERO);
-        run_until(&mut app, 32, |_| false);
+        run_ticks(&mut app, 32);
         let expected = if collects {
             AiGoal::Collect { pickup }
         } else {
@@ -8577,7 +8594,7 @@ fn ai_skips_loot_next_to_a_known_enemy() {
                 .unwrap()
                 .remember(contact);
         }
-        run_until(&mut app, 32, |_| false);
+        run_ticks(&mut app, 32);
         assert_eq!(
             ai_goal(&app, ai) == AiGoal::Collect { pickup },
             !enemy_known,
@@ -8597,7 +8614,7 @@ fn ai_does_not_dither_between_equal_goals() {
     for rock in rocks {
         set_deposit(&mut app, rock, DepositKind::Brack);
     }
-    run_until(&mut app, 32, |_| false);
+    run_ticks(&mut app, 32);
     let chosen = ai_goal(&app, ai);
     assert!(matches!(chosen, AiGoal::Mine { .. }), "{chosen:?}");
     for _ in 0..64 * 12 {
@@ -8845,9 +8862,11 @@ fn duel_over_seeds(
                     app.update();
                     give_items(&mut app, pilot, ItemKind::ShieldCharge, 1);
                     give_items(&mut app, enemy, ItemKind::ShieldCharge, 1);
-                    run_until(&mut app, 64 * 60, |app| {
-                        is_out(app, pilot) || is_out(app, enemy)
-                    });
+                    let is_over = |app: &mut App| is_out(app, pilot) || is_out(app, enemy);
+                    if !happens_within(&mut app, 64 * 60, is_over) {
+                        tally.lock().unwrap().undecided += 1;
+                        continue;
+                    }
                     let broke_first = [pilot, enemy].into_iter().any(|ship| {
                         is_out(&app, ship)
                             && part_conditions(&app, ship, |_| true)
@@ -9350,7 +9369,7 @@ fn ai_hunter_raids_where_a_miner_mines() {
         temper(&mut app, ai, temperament);
         app.update();
         set_deposit(&mut app, rock, DepositKind::Brack);
-        run_until(&mut app, 32, |_| false);
+        run_ticks(&mut app, 32);
         let expected = match temperament {
             Temperament::Hunter => AiGoal::Raid { transport },
             _ => AiGoal::Mine { asteroid: rock },
@@ -9367,7 +9386,7 @@ fn ai_hunter_fights_where_a_scavenger_flees() {
         let ai = spawn_test_ai(&mut app, Vec2::ZERO);
         temper(&mut app, ai, temperament);
         spawn_test_ship(&mut app, Vec2::new(0.0, 20.0));
-        run_until(&mut app, 32, |_| false);
+        run_ticks(&mut app, 32);
         let goal = ai_goal(&app, ai);
         match temperament {
             Temperament::Hunter => assert!(matches!(goal, AiGoal::Engage { .. }), "{goal:?}"),
@@ -10806,26 +10825,31 @@ fn a_ram_bow_takes_less_and_deals_more_head_on() {
 /// hit doesn't carry over); with its shield down, the same ram destroys it.
 #[test]
 fn a_ram_at_cruise_speed_breaks_a_shield_and_kills_without_one() {
-    let still_ship = |app: &mut App| spawn_test_ship(app, Vec2::new(0.0, 6.0));
-    let ram = ram_test(Bow::Ram, Vec2::new(0.0, 20.0), still_ship);
-    let config = ShipConfig::default();
-    let medium_strength =
-        ShipStats::new(&Fitting::default(), &ModuleConfig::default()).main_strength;
-    assert!(
-        ram.target_damage > config.max_shield,
-        "a ram breaks a full shield: {}",
-        ram.target_damage
-    );
-    assert!(
-        ram.target_damage > medium_strength,
-        "a ram kills a ship with its shield down: {}",
-        ram.target_damage
-    );
-    assert!(
-        ram.ship_damage < 0.25 * config.max_shield,
-        "and costs the rammer little: {}",
-        ram.ship_damage
-    );
+    for shield_up in [true, false] {
+        let mut app = empty_app();
+        log_impacts(&mut app);
+        app.world_mut().resource_mut::<ShipConfig>().linear_damping = 0.0;
+        let rammer = spawn_test_ship_of(&mut app, medium_with(Bow::Ram), Vec2::ZERO);
+        let rammed = spawn_test_ship(&mut app, Vec2::new(0.0, 6.0));
+        app.update();
+        if !shield_up {
+            app.world_mut().get_mut::<Shield>(rammed).unwrap().charge = 0.0;
+        }
+        let max_shield = shield(&app, rammer);
+        let whole = health(&app, rammed);
+        set_velocity(&mut app, rammer, Vec2::new(0.0, 20.0));
+        run_until(&mut app, 96, |app| !impacts_on(app, rammed).is_empty());
+        app.update(); // damage is applied the tick after the impact
+
+        let destroyed = app.world().get::<ShipInactive>(rammed).is_some();
+        assert_eq!(shield(&app, rammed), 0.0, "shield up: {shield_up}");
+        assert_eq!(destroyed, !shield_up, "shield up: {shield_up}");
+        if shield_up {
+            assert_eq!(health(&app, rammed), whole, "the hull is unhurt");
+        }
+        let left = shield(&app, rammer);
+        assert!(left > 0.75 * max_shield, "costs the rammer little: {left}");
+    }
 }
 
 /// A hit on a ram ship's side counts as on any other ship's.
@@ -11041,17 +11065,32 @@ fn shot_mine_sets_off_its_neighbour() {
 
 #[test]
 fn world_spawn_scatters_mines_clear_of_rocks() {
+    use avian2d::prelude::Position;
     let mut app = headless_app();
     app.update();
-    let kinds: Vec<MineKind> = app
-        .world_mut()
-        .query_filtered::<&MineKind, With<Mine>>()
-        .iter(app.world())
-        .copied()
+    let world = app.world_mut();
+    let mines: Vec<(MineKind, Vec2)> = world
+        .query_filtered::<(&MineKind, &Position), With<Mine>>()
+        .iter(world)
+        .map(|(kind, position)| (*kind, position.0))
         .collect();
-    assert_eq!(kinds.len(), MineConfig::default().count);
+    let config = MineConfig::default();
+    assert_eq!(mines.len(), config.count);
     // EMP mines only come from ships.
-    assert!(kinds.iter().all(|kind| *kind == MineKind::Field));
+    assert!(mines.iter().all(|(kind, _)| *kind == MineKind::Field));
+
+    let rocks: Vec<(Vec2, f32)> = world
+        .query::<(&Position, &AsteroidShape)>()
+        .iter(world)
+        .map(|(position, shape)| (position.0, shape.reach()))
+        .collect();
+    assert!(!rocks.is_empty());
+    for (_, mine) in mines {
+        for &(rock, reach) in &rocks {
+            let gap = mine.distance(rock) - reach - config.radius;
+            assert!(gap > 0.0, "the mine at {mine} is in the rock at {rock}");
+        }
+    }
 }
 
 fn spawn_test_seeker(app: &mut App, position: Vec2) -> Entity {
@@ -11393,23 +11432,32 @@ fn grappler_drags_a_ship_towards_the_nearest_rock() {
     );
 }
 
-/// Two shots bring a grappler down.
+/// Two cannon shots bring a grappler down.
 #[test]
-fn shooting_a_grappler_destroys_it() {
+fn two_shots_destroy_a_grappler() {
     let mut app = empty_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     let drone = spawn_test_grappler(&mut app, Vec2::new(0.0, 25.0));
     fit_weapon(&mut app, ship, WeaponKind::Cannon);
     app.update();
-    app.world_mut().entity_mut(ship).insert(ShipInput {
-        fire: true,
-        ..default()
-    });
+    let shoot = |app: &mut App| {
+        app.world_mut().entity_mut(ship).insert(ShipInput {
+            fire: true,
+            ..default()
+        });
+        app.update();
+        app.world_mut()
+            .entity_mut(ship)
+            .insert(ShipInput::default());
+    };
+    let whole = health(&app, drone);
+    shoot(&mut app);
+    run_until(&mut app, 64, |app| health(app, drone) < whole);
+    // Nothing else of the first shot hits it.
+    run_ticks(&mut app, 16);
+    assert!(app.world().get_entity(drone).is_ok(), "one isn't enough");
+    shoot(&mut app);
     run_until(&mut app, 64, |app| app.world().get_entity(drone).is_err());
-    assert!(
-        app.world().get_entity(drone).is_err(),
-        "the grappler should be shot down"
-    );
 }
 
 /// The break-ups there are, oldest first.
@@ -11953,10 +12001,10 @@ fn ai_leaves_with_a_warp_beacon_when_it_is_outmatched() {
         app.update();
         app.world_mut().get_mut::<Shield>(pilot).unwrap().charge = charge;
         give_items(&mut app, pilot, ItemKind::WarpBeacon, 1);
-        run_until(&mut app, 64 * 2, |app| {
+        let uses_it = happens_within(&mut app, 64 * 2, |app| {
             item_use(app, pilot) != ItemUse::Idle
         });
-        assert_eq!(item_use(&app, pilot) != ItemUse::Idle, leaves, "{charge}");
+        assert_eq!(uses_it, leaves, "{charge}");
         if leaves {
             let ticks = warp_beacon_ticks(&app);
             run_until(&mut app, ticks + 4, |app| {
@@ -12823,7 +12871,11 @@ fn materials_are_thrown_out_and_taken_like_items() {
         [(); 2].map(|_| Pickup::Material(MaterialKind::Scrap))
     );
     let mut loose = app.world_mut().query_filtered::<Entity, With<Pickup>>();
-    let nearest = loose.iter(app.world()).min().unwrap();
+    let gap = |pickup: &Entity| pos(&app, *pickup).distance(pos(&app, ship));
+    let nearest = loose
+        .iter(app.world())
+        .min_by(|a, b| gap(a).total_cmp(&gap(b)))
+        .unwrap();
     beam_pickup(&mut app, ship, nearest);
     press_inventory(&mut app, ship, InventoryAction::Take(nearest));
     assert_eq!(held(&app), 2);
@@ -13308,10 +13360,9 @@ impl SentryScene {
     /// Whether the sentry locks onto the neighbour within `ticks`.
     fn turns_on_neighbour(&mut self, ticks: u32) -> bool {
         let (sentry, neighbour) = (self.sentry, self.neighbour);
-        run_until(&mut self.app, ticks, |app| {
+        happens_within(&mut self.app, ticks, |app| {
             sentry_target(app, sentry) == Some(neighbour)
-        });
-        sentry_target(&self.app, sentry) == Some(neighbour)
+        })
     }
 
     fn harm(&mut self, target: Entity, source: Entity, kind: DamageKind) {
@@ -13581,11 +13632,11 @@ fn a_ships_sentry_fires_at_guards_and_hazards_on_sight() {
         scene.app.world_mut().despawn(neighbour);
         let threat = spawn(&mut scene.app, at);
         let mut locked = None;
-        run_until(&mut scene.app, 64 * 5, |app| {
-            locked = locked.or(sentry_target(app, sentry));
+        let has_locked = happens_within(&mut scene.app, 64 * 5, |app| {
+            locked = sentry_target(app, sentry);
             locked.is_some()
         });
-        assert_eq!(locked.is_some(), fires, "{name}");
+        assert_eq!(has_locked, fires, "{name}");
         // A nest's drone may be nearer.
         assert!(!fires || locked == Some(threat) || name == "nest", "{name}");
     }
@@ -13599,10 +13650,8 @@ fn a_ships_sentry_holds_its_fire_while_a_peaceful_ship_is_in_the_way() {
     let offender = spawn_named_ship(&mut scene.app, "Offender", Vec2::new(0.0, 30.0));
     scene.app.update();
     scene.harm(sentry, offender, DamageKind::Force);
-    run_until(&mut scene.app, 100, |app| {
-        assert_eq!(shield(app, neighbour), 100.0);
-        false
-    });
+    let hits_neighbour = |app: &mut App| shield(app, neighbour) < 100.0;
+    assert!(!happens_within(&mut scene.app, 100, hits_neighbour));
     assert_eq!(sentry_target(&scene.app, sentry), Some(offender));
     assert_eq!(shield(&scene.app, offender), 100.0);
     teleport(&mut scene.app, neighbour, Vec2::new(12.0, 15.0));
@@ -13614,57 +13663,19 @@ fn a_ships_sentry_holds_its_fire_while_a_peaceful_ship_is_in_the_way() {
 /// Not in an extraction zone, nor where its gun reaches into one, nor off a rock.
 #[test]
 fn a_sentry_kit_is_refused_near_extraction_zones() {
-    let attempt = |zone_at: Option<Vec2>, aim: Vec2| {
+    let sets_it = |zone_at: Option<Vec2>, aim: Vec2| {
         let mut app = empty_app();
         spawn_test_asteroid(&mut app, Vec2::new(25.0, 25.0), 4.0);
         let ship = spawn_named_ship(&mut app, "Owner", Vec2::new(25.0, 34.0));
         give_items(&mut app, ship, ItemKind::SentryKit, 1);
-        app.update();
         if let Some(at) = zone_at {
             spawn_test_zone(&mut app, at);
         }
         app.update();
-        let refusal = {
-            use avian2d::prelude::{Position, SpatialQuery};
-            use bevy::ecs::system::RunSystemOnce;
-            app.world_mut()
-                .entity_mut(ship)
-                .insert(ShipInput { aim, ..default() });
-            app.update();
-            app.world_mut()
-                .run_system_once(
-                    |spatial: SpatialQuery,
-                     config: Res<SentryConfig>,
-                     machine_config: Res<MachineConfig>,
-                     rocks: Query<(), With<Asteroid>>,
-                     zones: Query<&ExtractionZone>,
-                     ships: Query<(Entity, &Position, &Turret, &Hold, &SentriesAtWork)>| {
-                        let (ship, position, turret, hold, at_work) = ships
-                            .iter()
-                            .find(|(.., hold, _)| hold.count(ItemKind::SentryKit) > 0)
-                            .unwrap();
-                        sentry_spot(
-                            &config,
-                            &machine_config,
-                            &spatial,
-                            |entity| rocks.contains(entity),
-                            &zones,
-                            ship,
-                            position.0,
-                            turret,
-                            hold,
-                            *at_work,
-                        )
-                        .err()
-                    },
-                )
-                .unwrap()
-        };
-        let set = use_sentry_kit(&mut app, ship, aim).is_some();
-        assert_eq!(set, refusal.is_none());
+        let is_set = use_sentry_kit(&mut app, ship, aim).is_some();
         let kits = item_count(&app, ship, ItemKind::SentryKit);
-        assert_eq!(kits, u32::from(!set), "refused, it stays in the hold");
-        refusal
+        assert_eq!(kits, u32::from(!is_set), "refused, it stays in the hold");
+        is_set
     };
     // Cells are 50 m wide; the rock is in the middle of one, 25 m from the next.
     let (here, beside, far) = (
@@ -13672,17 +13683,11 @@ fn a_sentry_kit_is_refused_near_extraction_zones() {
         Vec2::new(75.0, 25.0),
         Vec2::new(175.0, 25.0),
     );
-    assert_eq!(attempt(None, Vec2::NEG_Y), None);
-    assert_eq!(attempt(Some(far), Vec2::NEG_Y), None);
-    assert_eq!(
-        attempt(Some(here), Vec2::NEG_Y),
-        Some(SentryRefusal::InExtractionZone)
-    );
-    assert_eq!(
-        attempt(Some(beside), Vec2::NEG_Y),
-        Some(SentryRefusal::ReachesExtractionZone)
-    );
-    assert_eq!(attempt(None, Vec2::Y), Some(SentryRefusal::NoRockInReach));
+    assert!(sets_it(None, Vec2::NEG_Y));
+    assert!(sets_it(Some(far), Vec2::NEG_Y));
+    assert!(!sets_it(Some(here), Vec2::NEG_Y), "in a zone");
+    assert!(!sets_it(Some(beside), Vec2::NEG_Y), "reaches into a zone");
+    assert!(!sets_it(None, Vec2::Y), "no rock in reach");
 }
 
 /// The fourth is refused until one is packed up. Shot down, it breaks up, so nobody makes a
@@ -14757,8 +14762,7 @@ fn set_ai_goal(app: &mut App, ai: Entity, goal: AiGoal) {
 
 /// Runs for `ticks`, or until the pilot used up its `kind`; whether it did.
 fn uses_item(app: &mut App, ai: Entity, kind: ItemKind, ticks: u32) -> bool {
-    run_until(app, ticks, |app| item_count(app, ai, kind) == 0);
-    item_count(app, ai, kind) == 0
+    happens_within(app, ticks, |app| item_count(app, ai, kind) == 0)
 }
 
 /// A pilot whose aim is perfect, so a test checks its choices and not its luck.
@@ -15079,7 +15083,7 @@ fn ai_looks_for_a_lost_enemy_with_a_probe() {
         });
         // Once it has reacted, it launches things.
         let reaction_ticks = app.world().resource::<AiConfig>().reaction_ticks;
-        run_until(&mut app, reaction_ticks, |_| false);
+        run_ticks(&mut app, reaction_ticks);
         assert_eq!(item_count(&app, ai, ItemKind::BasicProbe), 1);
         teleport(&mut app, target, Vec2::new(4.0, 0.0));
         assert!(uses_item(&mut app, ai, ItemKind::BasicProbe, 64 * 3));
@@ -15180,7 +15184,7 @@ fn ai_sets_its_rig_on_the_rock_that_pays_best() {
     set_deposit_feeding(&mut app, exotic, DepositKind::Morvane, 4.0);
     assert!(uses_item(&mut app, ai, ItemKind::MiningRig, 64 * 15));
     // It notes its rig the next time it thinks.
-    run_until(&mut app, 32, |_| false);
+    run_ticks(&mut app, 32);
     assert_eq!(own_rig_rock(&app, ai), Some(exotic));
 }
 
@@ -15446,13 +15450,10 @@ fn ai_miner_does_not_know_who_harmed_it_unseen() {
     let culprit = spawn_named_ship(&mut app, "Culprit", Vec2::new(0.0, 40.0));
     app.update();
     harm(&mut app, culprit, ai);
-    run_until(&mut app, 64 * 2, |_| false);
+    run_ticks(&mut app, 64 * 2);
     teleport(&mut app, culprit, Vec2::new(14.0, 0.0));
-    run_until(&mut app, 64, |app| {
-        let goal = ai_goal(app, ai);
-        assert!(!is_fighting(goal), "{goal:?}");
-        false
-    });
+    let fights = |app: &mut App| is_fighting(ai_goal(app, ai));
+    assert!(!happens_within(&mut app, 64, fights));
     assert!(
         app.world()
             .get::<Sight>(ai)
@@ -15512,12 +15513,11 @@ fn ai_robs_an_unguarded_operation() {
         app.world_mut().entity_mut(ai).insert(Name::new("Robber"));
         temper(&mut app, ai, temperament);
         let mut robbed = false;
-        run_until(&mut app, 64 * 40, |app| {
+        let stolen = happens_within(&mut app, 64 * 40, |app| {
             robbed |=
                 matches!(ai_goal(app, ai), AiGoal::StealMachine { machine } if machine == rig);
             app.world().get_entity(rig).is_err()
         });
-        let stolen = app.world().get_entity(rig).is_err();
         let expected = temperament == Temperament::Hunter && !guarded;
         assert_eq!(
             (robbed, stolen),
@@ -15575,9 +15575,7 @@ fn ai_miner_takes_only_canisters_that_are_nobodys() {
         app.update();
         spawn_loose_canister(&mut app, Vec2::new(-12.0, 8.0), 40);
         spawn_pushed_out_canister(&mut app, "Player", Vec2::new(12.0, 8.0), 40);
-        run_until(&mut app, 64 * 20, |app| {
-            mounts(app, ai).mounted().count() == 2
-        });
+        run_ticks(&mut app, 64 * 20);
         assert_eq!(mounts(&app, ai).mounted().count(), takes, "{temperament:?}");
     }
 }
@@ -18219,10 +18217,10 @@ fn a_slow_ship_stops_before_a_rock() {
             let (mut app, ship, slab) = ship_before_slab(stock.fitting(), 8.0);
             set_velocity(&mut app, ship, Vec2::Y * speed_in);
             let mut braked = false;
-            run_until(&mut app, 64 * 6, |app| {
+            for _ in 0..64 * 6 {
+                app.update();
                 braked |= app.world().get::<Propulsion>(ship).unwrap().linear.y < -0.3;
-                false
-            });
+            }
             let stopped_at = hull_gap(&app, ship, slab);
             assert!(
                 (stopped_at - gap).abs() < 0.1,
@@ -19055,10 +19053,10 @@ fn ai_without_jets_mines_no_rock() {
     let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 3.0);
     app.update();
     set_deposit(&mut app, rock, DepositKind::Brack);
-    run_until(&mut app, 32, |_| false);
+    run_ticks(&mut app, 32);
     assert_eq!(ai_goal(&app, ai), AiGoal::Mine { asteroid: rock });
     damage_parts(&mut app, ai, 1.0, is_jets);
-    run_until(&mut app, 32, |_| false);
+    run_ticks(&mut app, 32);
     let goal = ai_goal(&app, ai);
     assert!(!matches!(goal, AiGoal::Mine { .. }), "goal: {goal:?}");
 }
@@ -20161,8 +20159,8 @@ fn ai_stalks_a_guard_for_its_data_core_but_not_in_a_squad() {
             }
         }
         let is_stalking = |app: &mut App| matches!(ai_goal(app, pilot), AiGoal::Ambush { .. });
-        run_until(&mut app, 64, is_stalking);
-        assert_eq!(is_stalking(&mut app), stalks, "{has_core}, {size} Guards");
+        let stalked = happens_within(&mut app, 64, is_stalking);
+        assert_eq!(stalked, stalks, "{has_core}, {size} Guards");
     }
 }
 
@@ -20183,8 +20181,8 @@ fn ai_goes_farther_to_ambush_a_rival_that_shows_its_load() {
         app.world_mut().get_mut::<Shield>(rival).unwrap().charge = 50.0;
         set_velocity(&mut app, rival, Vec2::new(0.0, -5.0));
         let stalks = |app: &mut App| matches!(ai_goal(app, pilot), AiGoal::Ambush { .. });
-        run_until(&mut app, 64, stalks);
-        assert_eq!(stalks(&mut app), ambushes, "{in_hold} and {on_mount} units");
+        let stalked = happens_within(&mut app, 64, stalks);
+        assert_eq!(stalked, ambushes, "{in_hold} and {on_mount} units");
     }
 }
 

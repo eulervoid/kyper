@@ -96,7 +96,7 @@ pub fn start_server(commands: &mut Commands, transport: ServerTransport) -> Enti
                 .spawn((
                     Name::new("Server"),
                     NetcodeServer::new(NetcodeConfig {
-                        protocol_id: shared::PROTOCOL_ID,
+                        protocol_id: shared::PROTOCOL_VERSION,
                         private_key: shared::PRIVATE_KEY,
                         ..default()
                     }),

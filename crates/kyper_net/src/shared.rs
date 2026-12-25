@@ -13,7 +13,13 @@ use crate::protocol::ProtocolPlugin;
 
 /// The server's UDP port unless one is given.
 pub const DEFAULT_SERVER_PORT: u16 = 5888;
-pub const PROTOCOL_ID: u64 = 0x6b_7970_6572;
+/// The version of the protocol this build speaks. Only builds with the same one connect: types go
+/// over the wire by position and variant index, so another version could misread them.
+/// `build.rs` computes it from the sources, so it changes by itself.
+pub const PROTOCOL_VERSION: u64 = match u64::from_str_radix(env!("KYPER_PROTOCOL_VERSION"), 16) {
+    Ok(version) => version,
+    Err(_) => panic!("build.rs writes the version in hexadecimal"),
+};
 /// Dev-only key. A real deployment must generate and keep this secret.
 pub const PRIVATE_KEY: [u8; 32] = [0; 32];
 

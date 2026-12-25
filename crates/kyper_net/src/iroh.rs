@@ -23,21 +23,28 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use aeronet_io::connection::{LocalAddr, PeerAddr};
+use aeronet_io::connection::{DisconnectReason, Disconnected, LocalAddr, PeerAddr};
 use aeronet_iroh::IrohRuntime;
 use aeronet_iroh::endpoint::{EndpointClosed, IrohEndpoint};
-use aeronet_iroh::iroh::endpoint::Builder;
-use aeronet_iroh::iroh::endpoint::{IdleTimeout, QuicTransportConfig, presets};
+use aeronet_iroh::iroh::endpoint::{
+    Builder, ConnectError, ConnectingError, ConnectionError, IdleTimeout, QuicTransportConfig,
+    TransportErrorCode, presets,
+};
 use aeronet_iroh::iroh::{Endpoint, EndpointAddr};
 pub use aeronet_iroh::iroh::{EndpointId, SecretKey};
-use aeronet_iroh::session::{self, SessionRequest, SessionResponse};
+use aeronet_iroh::session::{self, SessionError, SessionRequest, SessionResponse};
 use bevy::prelude::*;
 use lightyear::prelude::*;
 use lightyear_aeronet::AeronetLinkOf;
 use lightyear_aeronet::endpoint::EndpointAeronetPlugin;
 
-/// Application protocol both sides must agree on; bump it when the protocol changes.
-const ALPN: &[u8] = b"kyper/0";
+use crate::shared::PROTOCOL_VERSION;
+
+/// The application protocol both sides must agree on (QUIC's ALPN): a host refuses a client that
+/// asks for another one in the handshake, before any of our messages.
+fn alpn(protocol_version: u64) -> Vec<u8> {
+    format!("kyper/{protocol_version:016x}").into_bytes()
+}
 
 /// Packet size lightyear writes on iroh links, on both sides (lightyear requires peers to agree).
 ///
@@ -76,6 +83,7 @@ pub struct Invite(pub EndpointId);
 pub struct IrohClient {
     host: EndpointAddr,
     secret_key: SecretKey,
+    protocol_version: u64,
 }
 
 impl IrohClient {
@@ -88,10 +96,19 @@ impl IrohClient {
             RemoteId(PeerId::Server),
             LocalAddr(NO_SOCKET_ADDR),
             link.with_mtu(LinkMtu::new(IROH_MTU)),
-            IrohClient { host, secret_key },
+            IrohClient {
+                host,
+                secret_key,
+                protocol_version: PROTOCOL_VERSION,
+            },
         )
     }
 }
+
+/// Added to an [`IrohClient`] whose host refused it for speaking another
+/// [`PROTOCOL_VERSION`], together with its `Unlinked`.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RefusedForProtocolVersion;
 
 /// The iroh endpoint ID of the peer on the other end of a host's link: the public key the
 /// player joined with, which stays the same between runs. Its first 8 bytes are the link's
@@ -226,6 +243,7 @@ impl Plugin for IrohTransportPlugin {
             .add_observer(on_endpoint_opened)
             .add_observer(on_endpoint_closed)
             .add_observer(on_session_request)
+            .add_observer(mark_refused_for_protocol_version)
             .add_observer(unlink_host)
             .add_observer(close_endpoint)
             .add_systems(Update, publish_invite)
@@ -246,7 +264,7 @@ fn open_endpoint(
         let builder = network
             .endpoint_builder()
             .secret_key(host.secret_key.clone())
-            .alpns(vec![ALPN.to_vec()]);
+            .alpns(vec![alpn(PROTOCOL_VERSION)]);
         commands
             .spawn((
                 ChildOf(owner),
@@ -282,11 +300,14 @@ fn on_endpoint_opened(
     if hosts.contains(owner) {
         commands.entity(owner).insert(Linked);
     } else if let Ok(client) = clients.get(owner) {
-        info!("dialing host {}", client.host.id);
+        info!(
+            "dialing host {} with protocol version {:016x}",
+            client.host.id, client.protocol_version
+        );
         // `lightyear_aeronet` follows the session from here: `Linking`, `Linked`, datagrams.
         commands
             .spawn((AeronetLinkOf(owner), Name::new("IrohSession")))
-            .queue(endpoint.connect(client.host.clone(), ALPN));
+            .queue(endpoint.connect(client.host.clone(), alpn(client.protocol_version)));
     }
 }
 
@@ -302,6 +323,46 @@ fn on_endpoint_closed(
             reason: UnlinkReason::TransportError(trigger.error.to_string()),
         });
     }
+}
+
+/// A client's session ended because its host speaks another protocol version. lightyear only
+/// passes the error on as text (`Unlinked`), so this reads it at the session.
+fn mark_refused_for_protocol_version(
+    trigger: On<Disconnected>,
+    sessions: Query<&AeronetLinkOf>,
+    clients: Query<(), With<IrohClient>>,
+    mut commands: Commands,
+) {
+    let DisconnectReason::ByError(error) = &trigger.reason else {
+        return;
+    };
+    if let Some(SessionError::Connect(error)) = error.downcast_ref()
+        && is_alpn_refusal(error)
+        && let Ok(link) = sessions.get(trigger.entity)
+        && clients.contains(link.0)
+    {
+        commands.entity(link.0).insert(RefusedForProtocolVersion);
+    }
+}
+
+/// Whether the host closed the handshake for not knowing our [`alpn`].
+fn is_alpn_refusal(error: &ConnectError) -> bool {
+    /// TLS's `no_application_protocol` alert (RFC 7301).
+    const NO_APPLICATION_PROTOCOL: u8 = 120;
+    let source = match error {
+        ConnectError::Connection { source, .. }
+        | ConnectError::Connecting {
+            source: ConnectingError::ConnectionError { source, .. },
+            ..
+        } => source,
+        // Not our enum, and open to new variants.
+        _ => return false,
+    };
+    matches!(
+        source,
+        ConnectionError::ConnectionClosed(close)
+            if close.error_code == TransportErrorCode::crypto(NO_APPLICATION_PROTOCOL)
+    )
 }
 
 /// Unlinking the host unlinks it right away; its links follow (lightyear unlinks the links of
@@ -461,8 +522,8 @@ mod tests {
         linked_pair_with(app, SecretKey::generate())
     }
 
-    /// [`linked_pair`], the client joining with `secret_key`.
-    fn linked_pair_with(app: &mut App, secret_key: SecretKey) -> (Entity, Entity, Entity) {
+    /// An open host, and the address to dial it at.
+    fn open_host(app: &mut App) -> (Entity, EndpointAddr) {
         let host = app
             .world_mut()
             .spawn((
@@ -481,7 +542,13 @@ mod tests {
         });
         let world = app.world_mut();
         let host_addr = world.query::<&IrohEndpoint>().single(world).unwrap().addr();
+        (host, host_addr)
+    }
 
+    /// [`linked_pair`], the client joining with `secret_key`.
+    fn linked_pair_with(app: &mut App, secret_key: SecretKey) -> (Entity, Entity, Entity) {
+        let (host, host_addr) = open_host(app);
+        let world = app.world_mut();
         let client = world
             .spawn(IrohClient::bundle(host_addr, secret_key, Link::default()))
             .id();
@@ -512,6 +579,33 @@ mod tests {
             world.get::<RemoteId>(link).map(|remote| remote.0),
             Some(peer_id(endpoint_id))
         );
+    }
+
+    #[test]
+    fn a_host_refuses_a_client_of_another_version() {
+        let mut app = app();
+        let (_, host_addr) = open_host(&mut app);
+        let world = app.world_mut();
+        let client = world
+            .spawn(IrohClient::bundle(
+                host_addr,
+                SecretKey::generate(),
+                Link::default(),
+            ))
+            .id();
+        world
+            .get_mut::<IrohClient>(client)
+            .unwrap()
+            .protocol_version ^= 1;
+        world.trigger(LinkStart { entity: client });
+        update_until(&mut app, "the refusal", |world| {
+            world
+                .get::<Unlinked>(client)
+                .is_some_and(|unlinked| unlinked.reason != UnlinkReason::Initial)
+        });
+        let world = app.world_mut();
+        assert!(world.get::<RefusedForProtocolVersion>(client).is_some());
+        assert_eq!(world.query::<&LinkOf>().iter(world).count(), 0);
     }
 
     #[test]

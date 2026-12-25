@@ -20,7 +20,6 @@ use kyper_net::interest::{Interest, InterestStats};
 use kyper_net::iroh::{self, Invite, IrohNetwork, IrohTransportPlugin};
 use kyper_net::protocol::PlayerId;
 use kyper_net::server::{player_ship, start_server};
-use kyper_net::shared::PROTOCOL_ID;
 use kyper_net::{
     ClientTransport, NetClientPlugin, NetServerPlugin, NetSharedPlugin, ServerTransport,
 };
@@ -194,6 +193,9 @@ pub fn client_app(app: &mut App, client: SpikeClient, latency_ms: u64, transport
 /// `SPIKE_AI` AI ships (none by default), which only the server spawns.
 struct SpikeMatchPlugin;
 
+/// Always the same world, so that reports compare.
+const SPIKE_SEED: u64 = 0x6b_7970_6572;
+
 impl Plugin for SpikeMatchPlugin {
     fn build(&self, app: &mut App) {
         let ai_count = std::env::var("SPIKE_AI").map_or(0, |count| {
@@ -202,7 +204,7 @@ impl Plugin for SpikeMatchPlugin {
         app.insert_resource(MatchSettings {
             ai_count,
             duration: Duration::MAX,
-            seed: Some(PROTOCOL_ID),
+            seed: Some(SPIKE_SEED),
             ..default()
         })
         .add_systems(Startup, |mut next: ResMut<NextState<MatchState>>| {

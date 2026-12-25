@@ -98,7 +98,7 @@ pub fn connect(
                 server_addr,
                 client_id,
                 private_key: shared::PRIVATE_KEY,
-                protocol_id: shared::PROTOCOL_ID,
+                protocol_id: shared::PROTOCOL_VERSION,
             };
             commands.spawn((
                 base,

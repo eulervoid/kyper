@@ -543,6 +543,7 @@ fn show_session(
         net::SessionNotice::None => "",
         net::SessionNotice::NotAnInviteCode => "NOT AN INVITE CODE",
         net::SessionNotice::ServerUnreachable => "COULDN'T REACH THE SERVER",
+        net::SessionNotice::ServerOfAnotherVersion => "THE SERVER RUNS ANOTHER VERSION OF KYPER",
         net::SessionNotice::TurnedAway(TurnedAway::AlreadyPlaying) => {
             "YOU ARE ALREADY PLAYING ON THIS SERVER"
         }

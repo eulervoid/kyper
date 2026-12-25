@@ -100,6 +100,9 @@ pub struct AiConfig {
     /// where it fled a stronger rival.
     pub give_up_ticks: u32,
     pub given_up_ticks: u32,
+    /// How long (ticks) a pilot that found no room for a machine on a rock waits before it
+    /// looks there again.
+    pub no_room_ticks: u32,
     /// Shoot a grappler that comes for the pilot from this close (m).
     pub grappler_range: f32,
     /// How long (s) a pilot expects to be busy at a rock or a wreck: a sentry whose rock
@@ -334,6 +337,7 @@ impl Default for AiConfig {
             detour_ticks: TICK_HZ as u32,
             give_up_ticks: 20 * TICK_HZ as u32,
             given_up_ticks: 45 * TICK_HZ as u32,
+            no_room_ticks: 4 * TICK_HZ as u32,
             grappler_range: 35.0,
             errand_secs: 20.0,
             sentry_memory_ticks: 40 * TICK_HZ as u32,

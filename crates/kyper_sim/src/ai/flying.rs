@@ -1490,7 +1490,15 @@ fn mine(
 ) -> FlightCourse {
     let config = &world.config;
     let here = cockpit.here;
-    let Some(surface) = nearest_safe_surface(cockpit, world, asteroid, sentries) else {
+    let surface = match *cockpit.clamp {
+        Clamp::Open => nearest_safe_surface(cockpit, world, asteroid, sentries),
+        // It has its spot.
+        Clamp::Approaching { .. }
+        | Clamp::Gripping { .. }
+        | Clamp::Clamped { .. }
+        | Clamp::Releasing { .. } => nearest_surface(world, asteroid, here),
+    };
+    let Some(surface) = surface else {
         return FlightCourse::STOP;
     };
     next.aim = surface.point - here;
@@ -1583,6 +1591,13 @@ fn nearest_safe_surface(
     )
 }
 
+/// The surface of `rock` nearest to `point`.
+fn nearest_surface(world: &FlightWorld, rock: Entity, point: Vec2) -> Option<RockSurface> {
+    let (position, rotation, _) = world.asteroids.get(rock).ok()?;
+    let pose = Isometry2d::new(position.0, Rot2::from(*rotation));
+    surface_near(world, rock, pose.inverse() * point)
+}
+
 /// The surface of `rock` nearest to `local_point` (in its frame).
 fn surface_near(world: &FlightWorld, rock: Entity, local_point: Vec2) -> Option<RockSurface> {
     let (position, rotation, section) = world.asteroids.get(rock).ok()?;
@@ -1666,13 +1681,15 @@ pub(super) fn safe_surface(
     const SPACING: f32 = 2.0;
     /// How much of the way out to its station has to be clear all round it there.
     const ROOM: f32 = 0.8;
+    // The cheap tests first.
     let is_safe = |surface: &RockSurface| {
         let station = rock.inverse() * surface.off(config.mining_standoff);
-        section.distance(station) >= config.mining_standoff * ROOM
-            && surface.is_safe(sentries, config, sentry_config, tick)
+        surface.is_safe(sentries, config, sentry_config, tick)
+            && section.distance(station) >= config.mining_standoff * ROOM
             && has_room(surface)
     };
-    let nearest = RockSurface::nearest(section, rock, rock.inverse() * here)?;
+    let local_here = rock.inverse() * here;
+    let nearest = RockSurface::nearest(section, rock, local_here)?;
     if is_safe(&nearest) {
         return Some(nearest);
     }
@@ -1687,11 +1704,14 @@ pub(super) fn safe_surface(
         }
         until_next -= length;
     }
+    points.sort_by(|a, b| {
+        a.distance_squared(local_here)
+            .total_cmp(&b.distance_squared(local_here))
+    });
     points
         .into_iter()
         .filter_map(|point| RockSurface::nearest(section, rock, point))
-        .filter(is_safe)
-        .min_by(|a, b| a.point.distance(here).total_cmp(&b.point.distance(here)))
+        .find(is_safe)
 }
 
 /// Whether to hold the beam to get it onto `target`, `aim` away: keep it while it holds the

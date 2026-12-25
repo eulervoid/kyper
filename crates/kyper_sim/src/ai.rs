@@ -81,7 +81,7 @@ use crate::rng::SimRng;
 use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipConfig, nearest_distance, spawn_ship};
 use crate::weapon::{WeaponKind, Weapons};
-use crate::{SimSet, is_authoritative};
+use crate::{SimSet, SimTick, is_authoritative};
 pub(crate) use combat::fight_trigger;
 pub use combat::{CircleDirection, StationaryFighter, Weave};
 pub use config::AiConfig;
@@ -124,6 +124,8 @@ pub struct AiPilot {
     progress: Progress,
     /// What it gave up on and leaves alone for now.
     given_up: Vec<GivenUp>,
+    /// Where it found no room for a machine lately.
+    no_room: Vec<NoRoom>,
     /// The stronger rival it fled last, whose surroundings it keeps out of for now.
     fled_rival: Option<FledRival>,
     /// The last alarm of one of its machines.
@@ -152,6 +154,15 @@ pub struct OwnMachine {
     pub canisters_due: Option<u64>,
 }
 
+/// A pilot found no spot for a machine of `kind` on `rock`, and doesn't look there again before
+/// `until_tick`.
+#[derive(Reflect, Debug, Clone, Copy, PartialEq)]
+struct NoRoom {
+    kind: MachineKind,
+    rock: Entity,
+    until_tick: u64,
+}
+
 /// One of its machines is in trouble: the pilot hears what a player is told
 /// ([`crate::machine::MachineAlarm`]), not who does it.
 #[derive(Reflect, Debug, Clone, Copy, PartialEq)]
@@ -174,6 +185,7 @@ impl Default for AiPilot {
             dodge_reaction_ticks: 0,
             progress: Progress::new(Vec2::ZERO, 0),
             given_up: Vec::new(),
+            no_room: Vec::new(),
             fled_rival: None,
             alarm: None,
             foes: Vec::new(),
@@ -463,6 +475,7 @@ pub fn spawn_ai_ship(commands: &mut Commands, config: &ShipConfig, position: Vec
 /// suit it, from `AiConfig::starting_gear`.
 pub(crate) fn spawn_ai_ships(
     mut commands: Commands,
+    tick: Res<SimTick>,
     mut rng: ResMut<SimRng>,
     settings: Res<MatchSettings>,
     config: Res<AiConfig>,
@@ -484,6 +497,9 @@ pub(crate) fn spawn_ai_ships(
     let mut taken: Vec<Vec2> = ships.iter().map(|p| p.0).collect();
     let temperaments = config.deal_temperaments(settings.ai_count, &mut rng);
     for (number, temperament) in (1..).zip(temperaments) {
+        // Spread over the interval, so that they don't all think on the same tick.
+        let think_offset =
+            (number - 1) * config.think_interval_ticks as u64 / settings.ai_count as u64;
         // The first spot clear of everything, or else the one farthest from the hazards
         // that is clear of rocks and ships.
         let mut spot = Vec2::ZERO;
@@ -533,6 +549,7 @@ pub(crate) fn spawn_ai_ships(
             Name::new(format!("AI {number}")),
             AiPilot {
                 temperament,
+                next_think_tick: tick.0 + 1 + think_offset,
                 ..default()
             },
             Weapons::new(weapon),

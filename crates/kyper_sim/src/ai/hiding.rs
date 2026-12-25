@@ -5,6 +5,8 @@
 //! itself away, and where the enemies are that it knows of. Never by what those really see
 //! (their [`Sight`](crate::light::Sight)), so it can be wrong.
 
+use std::cell::LazyCell;
+
 use avian2d::prelude::*;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -12,7 +14,7 @@ use bevy::prelude::*;
 use super::AiConfig;
 use crate::SimTick;
 use crate::asteroid::{Asteroid, AsteroidShape};
-use crate::concealment::{Optics, Surroundings};
+use crate::concealment::{Cover, Optics, Surroundings};
 use crate::fog::FogCloud;
 use crate::light::LightConfig;
 use crate::slice::CrossSection;
@@ -95,21 +97,31 @@ impl HidingPlaces<'_, '_> {
         })
     }
 
-    /// How hidden (0..1) a quiet ship without lights is at `point`, wherever it is seen from.
-    pub fn concealment_at(&self, point: Vec2) -> f32 {
-        let cover = self
-            .surroundings
-            .cover(point, false, &SpatialQueryFilter::default());
-        self.surroundings.config.concealment(&cover, 0.0)
+    /// What hides a ship without lights at `point`, `exposed` by something it did or not.
+    fn cover_at(&self, point: Vec2, exposed: bool) -> Cover {
+        self.surroundings
+            .cover(point, exposed, &SpatialQueryFilter::default())
     }
 
     pub fn is_dark(&self, point: Vec2) -> bool {
-        self.concealment_at(point) >= DARK
+        let cover = self.cover_at(point, false);
+        self.surroundings.config.concealment(&cover, 0.0) >= DARK
     }
 
     /// Whether a ship at `observer` could see a pilot at `point` that shows no lights, and is
     /// `exposed` by something it did or not.
     pub fn could_see(&self, observer: Vec2, point: Vec2, exposed: bool) -> bool {
+        self.could_see_through(observer, point, || self.cover_at(point, exposed))
+    }
+
+    /// Whether a ship at `observer` could see a pilot at `point` with `cover`, which is worked
+    /// out only if the distance doesn't settle it.
+    fn could_see_through(
+        &self,
+        observer: Vec2,
+        point: Vec2,
+        cover: impl FnOnce() -> Cover,
+    ) -> bool {
         let distance = observer.distance(point);
         // Everyone's eyes are as good as the pilot's own.
         let eyes = Optics {
@@ -121,10 +133,8 @@ impl HidingPlaces<'_, '_> {
         if distance > eyes.range {
             return false;
         }
-        let filter = SpatialQueryFilter::default();
-        let cover = self.surroundings.cover(point, exposed, &filter);
-        let concealment = self.surroundings.concealment(&cover, observer, point);
-        distance <= eyes.reach(concealment) && !self.surroundings.blocked(observer, point, &filter)
+        let concealment = self.surroundings.concealment(&cover(), observer, point);
+        distance <= eyes.reach(concealment) && !self.blocked(observer, point)
     }
 
     /// Whether a ship at `observer` could see a quiet pilot anywhere on the straight way
@@ -135,9 +145,10 @@ impl HidingPlaces<'_, '_> {
 
     /// Whether none of the enemies a pilot `minds` could see it at `point`.
     pub fn is_hidden_from_all(&self, minds: &[Suspicion], point: Vec2, exposed: bool) -> bool {
+        let cover = LazyCell::new(|| self.cover_at(point, exposed));
         !minds
             .iter()
-            .any(|suspicion| self.could_see(suspicion.position, point, exposed))
+            .any(|suspicion| self.could_see_through(suspicion.position, point, || *cover))
     }
 
     /// Whether something stands between two points.
@@ -213,20 +224,9 @@ impl HidingPlaces<'_, '_> {
         let ahead = (to - here).clamp_length_max(PLANNED);
         let target = here + ahead;
         let side = ahead.perp();
-        let cost = |from: Vec2, to: Vec2| {
-            let points = points_between(from, to);
-            let count = points.len();
-            let light: f32 = points
-                .map(|point| {
-                    let watched = watchers
-                        .iter()
-                        .any(|watcher| self.could_see(watcher.position, point, false));
-                    1.0 - self.concealment_at(point) + if watched { 2.0 } else { 0.0 }
-                })
-                .sum();
-            from.distance(to) * (1.0 + light_cost * light / count as f32)
-        };
-        let direct = cost(here, target);
+        let direct = self
+            .cost_below(f32::INFINITY, &[here, target], watchers, light_cost)
+            .unwrap_or(f32::INFINITY);
         let kept = last.and_then(|way| way.via).filter(|via| {
             // Not one it passed.
             (*via - here).dot(ahead) > 0.0 && via.distance(here) > 5.0
@@ -245,36 +245,72 @@ impl HidingPlaces<'_, '_> {
             .dark_spots(here.midpoint(target), ahead.length() * 0.5)
             .into_iter()
             .map(|spot| (spot, spot));
-        let via = kept
+        let ways = kept
             .map(|via| ((via, via), 0.9))
             .into_iter()
-            .chain(alongside.chain(by_dark_spot).map(|way| (way, 1.0)))
+            .chain(alongside.chain(by_dark_spot).map(|way| (way, 1.0)));
+        let mut via = None;
+        let mut least = direct * 0.97;
+        for ((enter, leave), bias) in ways {
             // The detour alone may rule it out already.
-            .filter(|((enter, leave), _)| {
-                here.distance(*enter) + enter.distance(*leave) + leave.distance(target) < direct
-            })
-            .filter(|((enter, leave), _)| {
-                self.is_clear(here, *enter)
-                    && self.is_clear(*enter, *leave)
-                    && self.is_clear(*leave, target)
-            })
-            .map(|((enter, leave), bias)| {
-                let along = if enter == leave {
-                    0.0
-                } else {
-                    cost(enter, leave)
-                };
-                let total = cost(here, enter) + along + cost(leave, target);
-                (enter, total * bias)
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .filter(|(_, total)| *total < direct * 0.97)
-            .map(|(enter, _)| enter);
+            let length = here.distance(enter) + enter.distance(leave) + leave.distance(target);
+            if length >= direct || length * bias >= least {
+                continue;
+            }
+            let is_clear = self.is_clear(here, enter)
+                && self.is_clear(enter, leave)
+                && self.is_clear(leave, target);
+            if !is_clear {
+                continue;
+            }
+            let way = [here, enter, leave, target];
+            if let Some(cost) = self.cost_below(least / bias, &way, watchers, light_cost) {
+                via = Some(enter);
+                least = cost * bias;
+            }
+        }
         QuietWay {
             to,
             via,
             until_tick: self.tick.0 + KEEP_WAY_TICKS,
         }
+    }
+
+    /// What the way along `stops` costs ([`Self::quiet_way`]), if that is less than `limit`. It
+    /// looks no further along the way once it isn't.
+    fn cost_below(
+        &self,
+        limit: f32,
+        stops: &[Vec2],
+        watchers: &[Suspicion],
+        light_cost: f32,
+    ) -> Option<f32> {
+        let mut total = 0.0;
+        for leg in stops.windows(2) {
+            let (from, to) = (leg[0], leg[1]);
+            let length = from.distance(to);
+            if length == 0.0 {
+                continue;
+            }
+            let points = points_between(from, to);
+            let count = points.len() as f32;
+            let mut light = 0.0;
+            let mut cost = length;
+            for point in points {
+                let cover = self.cover_at(point, false);
+                let watched = watchers
+                    .iter()
+                    .any(|watcher| self.could_see_through(watcher.position, point, || cover));
+                light += 1.0 - self.surroundings.config.concealment(&cover, 0.0)
+                    + if watched { 2.0 } else { 0.0 };
+                cost = length * (1.0 + light_cost * light / count);
+                if total + cost >= limit {
+                    return None;
+                }
+            }
+            total += cost;
+        }
+        Some(total)
     }
 
     /// Whether a ship can fly straight from one point to the other.

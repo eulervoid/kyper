@@ -20715,3 +20715,131 @@ fn a_collector_drone_is_shot_down_or_left_behind() {
     run_ticks(&mut app, 64 * 3);
     assert_eq!(pickups(&mut app), [Pickup::Item(ItemKind::CollectorDrone)]);
 }
+
+/// 8 pilots that choose their goals every 16 ticks do so on 8 different ones.
+#[test]
+fn pilots_think_on_different_ticks() {
+    let mut app = match_app(MatchSettings {
+        ai_count: 8,
+        seed: Some(1),
+        ..default()
+    });
+    app.update();
+    let interval = app.world().resource::<AiConfig>().think_interval_ticks as u64;
+    let mut pilots = app.world_mut().query::<&AiPilot>();
+    let turns: std::collections::HashSet<u64> = pilots
+        .iter(app.world())
+        .map(|pilot| pilot.next_think_tick % interval)
+        .collect();
+    assert_eq!(turns.len(), 8, "{turns:?}");
+}
+
+/// How long the ticks of a match with 8 AI ships take, above all the slowest, which an average
+/// hides: the whole tick, and [`SimSet::Input`] by itself, which without Guards is next to only
+/// the pilots. Plays the first `KYPER_TICK_COST_SECS` (60) of the matches of 3 seeds, each 3
+/// times over, and counts for each tick the shortest time it took: the simulation repeats
+/// exactly, what else the machine does meanwhile doesn't. The digest tells whether a change
+/// left the matches as they were. Run with `--release -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn slowest_ticks() {
+    const REPEATS: u32 = 3;
+    let secs: u32 = std::env::var("KYPER_TICK_COST_SECS")
+        .ok()
+        .and_then(|secs| secs.parse().ok())
+        .unwrap_or(60);
+    println!(
+        "{:<8}{:<8}{:>10}{:>10}{:>10}{:>10}  (ms)",
+        "seed", "", "mean", "99 %", "99.9 %", "slowest"
+    );
+    for seed in 1..=3 {
+        let (mut costs, digest) = time_ticks(seed, secs * 64);
+        for _ in 1..REPEATS {
+            let (again, digest_again) = time_ticks(seed, secs * 64);
+            assert_eq!(digest, digest_again, "seed {seed} plays out the same");
+            for (cost, again) in costs.iter_mut().zip(again) {
+                cost.whole = cost.whole.min(again.whole);
+                cost.pilots = cost.pilots.min(again.pilots);
+            }
+        }
+        let row = |label: &str, mut times: Vec<Duration>| {
+            times.sort();
+            let mean = times.iter().sum::<Duration>() / times.len() as u32;
+            let quantile = |share: f64| times[((times.len() - 1) as f64 * share) as usize];
+            let ms = |time: Duration| format!("{:.2}", time.as_secs_f64() * 1e3);
+            println!(
+                "{seed:<8}{label:<8}{:>10}{:>10}{:>10}{:>10}",
+                ms(mean),
+                ms(quantile(0.99)),
+                ms(quantile(0.999)),
+                ms(quantile(1.0))
+            );
+        };
+        row("tick", costs.iter().map(|cost| cost.whole).collect());
+        row("pilots", costs.iter().map(|cost| cost.pilots).collect());
+        println!("{seed:<8}digest {digest:016x}");
+    }
+}
+
+struct TickCost {
+    whole: Duration,
+    pilots: Duration,
+}
+
+/// Plays `ticks` of a match with 8 AI ships and returns what each took, and a digest of where
+/// the ships were all along. Leaves out the first second, in which the world is built.
+fn time_ticks(seed: u64, ticks: u32) -> (Vec<TickCost>, u64) {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    use std::time::Instant;
+
+    #[derive(Resource)]
+    struct PilotTimer {
+        started: Instant,
+        took: Duration,
+    }
+
+    let mut app = match_app(MatchSettings {
+        ai_count: 8,
+        seed: Some(seed),
+        ..default()
+    });
+    app.insert_resource(MegastructureConfig::default())
+        .insert_resource(PilotTimer {
+            started: Instant::now(),
+            took: Duration::ZERO,
+        })
+        .add_systems(
+            FixedUpdate,
+            (
+                (|mut timer: ResMut<PilotTimer>| timer.started = Instant::now())
+                    .before(SimSet::Input),
+                (|mut timer: ResMut<PilotTimer>| timer.took = timer.started.elapsed())
+                    .after(SimSet::Input)
+                    .before(SimSet::Control),
+            ),
+        );
+    for _ in 0..64 {
+        app.update();
+    }
+    let mut digest = DefaultHasher::new();
+    let mut ships = app
+        .world_mut()
+        .query_filtered::<&avian2d::prelude::Position, With<AiPilot>>();
+    let mut costs = Vec::new();
+    for _ in 0..ticks {
+        let started = Instant::now();
+        app.update();
+        let whole = started.elapsed();
+        if match_state(&app) != MatchState::Running {
+            break;
+        }
+        costs.push(TickCost {
+            whole,
+            pilots: app.world().resource::<PilotTimer>().took,
+        });
+        for position in ships.iter(app.world()) {
+            position.0.to_array().map(f32::to_bits).hash(&mut digest);
+        }
+    }
+    (costs, digest.finish())
+}

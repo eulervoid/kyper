@@ -595,8 +595,8 @@ fn ai_scorecard() {
         ticking / ticks.max(1)
     );
     if std::env::var_os("KYPER_SCORECARD_DETAIL").is_some() {
-        for score in &scores {
-            println!("  {score:?}");
+        for (seed, score) in seeds.iter().zip(&scores) {
+            println!("  seed {seed}: {score:?}");
         }
     }
 
@@ -881,7 +881,6 @@ struct PilotLook {
 /// What the AI ships did in one scored match.
 #[derive(Debug)]
 struct MatchScore {
-    seed: u64,
     ticks: u32,
     pilots: u32,
     /// Credits of the substances banked, all pilots together.
@@ -1490,7 +1489,6 @@ fn play_scored_match(seed: u64) -> MatchScore {
         .get_resource::<MatchResults>()
         .expect("the match ended");
     let mut score = MatchScore {
-        seed,
         ticks,
         pilots: results.ships.len() as u32,
         credits: 0,

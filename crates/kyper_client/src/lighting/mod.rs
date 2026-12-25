@@ -67,8 +67,8 @@ pub(crate) use slice_rows::{GpuInputs, SliceInputs};
 pub use star::{ShadowlessLamp, SolidScenery, StarLooks};
 pub use warp_material::{WarpMaterial, WarpParams};
 
-/// The render passes that prepare what the media are shaded from, between Bevy's prepass and
-/// its main pass.
+/// The render passes that prepare what the media are shaded from, after Bevy's depth prepass
+/// and before its SSAO. `crate::gpu_watchdog` orders them, to be a stage of their own.
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct MediaSystems;
 

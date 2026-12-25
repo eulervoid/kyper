@@ -13,9 +13,16 @@ use std::{
 };
 
 use bevy::{
-    core_pipeline::schedule::{Core3d, Core3dSystems},
+    core_pipeline::{
+        core_3d::main_opaque_pass_3d,
+        deferred::node::late_deferred_prepass,
+        schedule::{Core3d, Core3dSystems},
+    },
     light::{SimulationLightSystems, cluster::Clusters},
-    pbr::{LATE_SHADOW_PASS, allocate_uniforms, per_view_shadow_pass, shared_shadow_pass},
+    pbr::{
+        LATE_SHADOW_PASS, allocate_uniforms, main_build_indirect_parameters, per_view_shadow_pass,
+        shared_shadow_pass,
+    },
     prelude::*,
     render::{
         Extract, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems,
@@ -56,6 +63,10 @@ pub fn plugin(app: &mut App) {
                 .after(RenderGraphSystems::Begin)
                 .before(RenderGraphSystems::Render),
         )
+        // Bevy's SSAO system is private, so nothing can be ordered against it by name. But it
+        // runs after all of `Prepass` and before all of `MainPass`: what is in those sets
+        // can't share its stage.
+        .configure_sets(Core3d, MediaSystems.in_set(Core3dSystems::Prepass))
         // Bevy adds no `ApplyDeferred` here itself: without it, what the systems before
         // recorded isn't pending yet.
         .add_systems(
@@ -73,7 +84,9 @@ pub fn plugin(app: &mut App) {
                     submit_stage(FrameStage::Prepass).run_if(view_is_a_camera),
                 )
                     .chain()
-                    .after(Core3dSystems::Prepass)
+                    .in_set(Core3dSystems::Prepass)
+                    .after(late_deferred_prepass)
+                    .after(main_build_indirect_parameters)
                     .after(per_view_shadow_pass::<LATE_SHADOW_PASS>)
                     .after(shared_shadow_pass::<LATE_SHADOW_PASS>)
                     .before(MediaSystems),
@@ -82,8 +95,15 @@ pub fn plugin(app: &mut App) {
                     submit_stage(FrameStage::Media).run_if(view_is_a_camera),
                 )
                     .chain()
-                    .after(MediaSystems)
-                    .before(Core3dSystems::MainPass),
+                    .in_set(Core3dSystems::Prepass)
+                    .after(MediaSystems),
+                (
+                    ApplyDeferred,
+                    submit_stage(FrameStage::Ssao).run_if(view_is_a_camera),
+                )
+                    .chain()
+                    .in_set(Core3dSystems::MainPass)
+                    .before(main_opaque_pass_3d),
                 (
                     ApplyDeferred,
                     submit_stage(FrameStage::MainPass).run_if(view_is_a_camera),
@@ -110,10 +130,13 @@ enum FrameStage {
     SliceRows,
     /// Hanabi's simulation and the shadow maps that belong to no camera.
     ParticlesAndLampShadows,
-    /// Bevy's light clustering, mesh preprocessing, shadows and depth prepass.
+    /// Bevy's light clustering, mesh preprocessing (also for the main pass), shadows and depth
+    /// prepass.
     Prepass,
     /// The media grid and the fog sheets' maps.
     Media,
+    /// Bevy's screen space ambient occlusion.
+    Ssao,
     MainPass,
     PostProcess,
     /// What comes after the cameras, up to the end of the frame.

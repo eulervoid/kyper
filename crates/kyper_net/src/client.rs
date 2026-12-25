@@ -29,7 +29,7 @@ use lightyear::prelude::*;
 use crate::correction;
 use crate::drift;
 use crate::iroh::IrohClient;
-use crate::protocol::{PlayerId, ServerMatch, ServerSettings};
+use crate::protocol::{PlayerId, ServerMatch};
 use crate::shared::{self, ClientTransport, ServerUnlinkReason};
 use crate::shots;
 
@@ -50,14 +50,7 @@ impl Plugin for NetClientPlugin {
         .add_plugins(correction::plugin)
         .add_plugins(drift::client_plugin)
         .add_plugins(crate::finds::client_plugin)
-        .add_systems(
-            Update,
-            (
-                follow_server_match,
-                follow_server_settings,
-                receive_machine_alarms,
-            ),
-        )
+        .add_systems(Update, (follow_server_match, receive_machine_alarms))
         .add_observer(leave_server_match)
         .add_observer(on_controlled)
         .add_observer(asteroid_blueprint)
@@ -199,20 +192,6 @@ fn follow_server_match(
         if *state.get() != match_state {
             next_match.set(match_state);
         }
-    }
-}
-
-/// The lobby shows the server's settings.
-fn follow_server_settings(
-    sessions: Query<&ServerSettings, Changed<ServerSettings>>,
-    role: Res<SimRole>,
-    mut settings: ResMut<MatchSettings>,
-) {
-    if role.is_authoritative() {
-        return;
-    }
-    for session in &sessions {
-        settings.set_if_neq(session.0.clone());
     }
 }
 

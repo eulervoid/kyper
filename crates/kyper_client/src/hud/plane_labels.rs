@@ -105,7 +105,7 @@ fn spawn_plane_labels(
 /// when the point is out of the view, or its zone has gone.
 fn place_plane_labels(
     mut commands: Commands,
-    views: Query<(&Camera, &GlobalTransform), With<PlayerView>>,
+    views: Query<(&Camera, &Transform), With<PlayerView>>,
     zones: Query<&ExtractionZone>,
     mut labels: Query<(Entity, &PlaneLabel, &ViewUi, &mut Node)>,
 ) {
@@ -114,6 +114,7 @@ fn place_plane_labels(
             commands.entity(entity).despawn();
             continue;
         };
+        let camera_transform = GlobalTransform::from(*camera_transform);
         let (point, offset) = match label.0 {
             Named::Cell(cell) => (Vec2::new(cell.min().x, cell.max().y), CELL_LABEL_INSET),
             Named::Zone(zone) => {
@@ -127,7 +128,7 @@ fn place_plane_labels(
         };
         let screen = camera.logical_viewport_rect().and_then(|viewport| {
             let screen = camera
-                .world_to_viewport(camera_transform, point.extend(GRID_Z))
+                .world_to_viewport(&camera_transform, point.extend(GRID_Z))
                 .ok()?;
             viewport
                 .inflate(VIEW_MARGIN)

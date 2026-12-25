@@ -119,9 +119,9 @@ fn store_text(synthesizer: &Synthesizer, config: &SynthesizerConfig) -> String {
 fn update_readouts(
     tick: Res<SimTick>,
     config: Res<SynthesizerConfig>,
-    views: Query<(&PlayerView, &Camera, &GlobalTransform)>,
-    ships: Query<(&Name, &GlobalTransform, &TractorBeam), Without<ShipInactive>>,
-    synthesizers: Query<(Entity, &Machine, &Synthesizer, &GlobalTransform)>,
+    views: Query<(&PlayerView, &Camera, &Transform)>,
+    ships: Query<(&Name, &Transform, &TractorBeam), Without<ShipInactive>>,
+    synthesizers: Query<(Entity, &Machine, &Synthesizer, &Transform)>,
     mut readouts: Query<(Entity, &SynthesizerReadout, &ViewUi, &mut Node)>,
     mut texts: Query<&mut Text>,
     mut commands: Commands,
@@ -131,9 +131,10 @@ fn update_readouts(
             commands.entity(entity).despawn();
             continue;
         };
+        let camera_transform = GlobalTransform::from(*camera_transform);
         let shown = ships.get(view.ship).ok().and_then(|(name, ship, beam)| {
-            let here = ship.translation().truncate();
-            let distance = |at: &GlobalTransform| at.translation().truncate().distance(here);
+            let here = ship.translation.truncate();
+            let distance = |at: &Transform| at.translation.truncate().distance(here);
             let (_, _, synthesizer, transform) = synthesizers
                 .iter()
                 .filter(|(entity, machine, _, transform)| {
@@ -141,10 +142,10 @@ fn update_readouts(
                         || (machine.owner.is(name) && distance(transform) <= RANGE)
                 })
                 .min_by(|a, b| distance(a.3).total_cmp(&distance(b.3)))?;
-            let edge = transform.translation().truncate() + Vec2::X * READOUT_OFFSET;
+            let edge = transform.translation.truncate() + Vec2::X * READOUT_OFFSET;
             let viewport = camera.logical_viewport_rect()?;
             let screen = camera
-                .world_to_viewport(camera_transform, edge.extend(BEAM_Z))
+                .world_to_viewport(&camera_transform, edge.extend(BEAM_Z))
                 .ok()?;
             if !viewport.contains(screen) {
                 return None;

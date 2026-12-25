@@ -54,7 +54,7 @@ fn draw_scan_ring<const VIEW: usize>(
     config: Res<ScanConfig>,
     views: Query<&PlayerView>,
     scans: Query<&CargoScan>,
-    targets: Query<(&GlobalTransform, &ShipStats)>,
+    targets: Query<(&Transform, &ShipStats)>,
 ) {
     let scan = views
         .iter()
@@ -70,7 +70,7 @@ fn draw_scan_ring<const VIEW: usize>(
     let Ok((transform, stats)) = targets.get(target) else {
         return;
     };
-    let centre = transform.translation().truncate().extend(BEAM_Z);
+    let centre = transform.translation.truncate().extend(BEAM_Z);
     let radius = stats.hull_reach() + RING_GAP;
     let color = colors::HUD_HIGHLIGHT;
     gizmos
@@ -187,9 +187,9 @@ fn readout_text(scan: &CargoScan, tick: SimTick, config: &ScanConfig) -> Option<
 fn update_readouts(
     tick: Res<SimTick>,
     config: Res<ScanConfig>,
-    views: Query<(&PlayerView, &Camera, &GlobalTransform)>,
+    views: Query<(&PlayerView, &Camera, &Transform)>,
     scans: Query<&CargoScan>,
-    targets: Query<(&GlobalTransform, &ShipStats)>,
+    targets: Query<(&Transform, &ShipStats)>,
     mut readouts: Query<(Entity, &ScanReadout, &ViewUi, &mut Node)>,
     mut icons: Query<(&mut IconNode, &mut ImageNode, &mut Node), Without<ScanReadout>>,
     mut texts: Query<(&mut Text, &mut TextColor)>,
@@ -200,17 +200,17 @@ fn update_readouts(
             commands.entity(entity).despawn();
             continue;
         };
+        let camera_transform = GlobalTransform::from(*camera_transform);
         let shown = scans.get(view.ship).ok().and_then(|scan| {
             let target = match *scan {
                 CargoScan::Idle => return None,
                 CargoScan::Scanning { target, .. } | CargoScan::Done { target, .. } => target,
             };
             let (transform, stats) = targets.get(target).ok()?;
-            let edge =
-                transform.translation().truncate() + Vec2::X * (stats.hull_reach() + RING_GAP);
+            let edge = transform.translation.truncate() + Vec2::X * (stats.hull_reach() + RING_GAP);
             let viewport = camera.logical_viewport_rect()?;
             let screen = camera
-                .world_to_viewport(camera_transform, edge.extend(BEAM_Z))
+                .world_to_viewport(&camera_transform, edge.extend(BEAM_Z))
                 .ok()?;
             let corner = screen - viewport.min + Vec2::new(READOUT_GAP, -READOUT_HALF_HEIGHT);
             // Clear of the match bar and of the view's right edge.

@@ -41,14 +41,16 @@ pub enum RosterSlot {
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Roster {
     local_players: LocalPlayers,
-    ai_count: usize,
+    /// How many ships are to fly. The AI flies those without a local player; a second player
+    /// beyond them flies along until they leave.
+    chosen_ship_count: usize,
 }
 
 impl Default for Roster {
     fn default() -> Self {
         Self {
             local_players: LocalPlayers::One(InputDevice::KeyboardMouse),
-            ai_count: 3,
+            chosen_ship_count: 4,
         }
     }
 }
@@ -61,7 +63,7 @@ impl Roster {
     pub fn slots(&self) -> impl Iterator<Item = RosterSlot> {
         self.local_devices()
             .map(|device| RosterSlot::Local { device })
-            .chain(std::iter::repeat_n(RosterSlot::Ai, self.ai_count))
+            .chain(std::iter::repeat_n(RosterSlot::Ai, self.ai_count()))
     }
 
     pub fn local_devices(&self) -> impl Iterator<Item = InputDevice> + use<> {
@@ -86,17 +88,17 @@ impl Roster {
     }
 
     pub fn ai_count(&self) -> usize {
-        self.ai_count
+        self.chosen_ship_count.saturating_sub(self.local_count())
     }
 
     pub fn ship_count(&self) -> usize {
-        self.local_count() + self.ai_count
+        self.local_count() + self.ai_count()
     }
 
     /// Adds or removes AI ships to reach `count` ships, as far as the players and
     /// [`MAX_SHIPS`] allow.
     pub fn set_ship_count(&mut self, count: usize) {
-        self.ai_count = count.min(MAX_SHIPS).saturating_sub(self.local_count());
+        self.chosen_ship_count = count.min(MAX_SHIPS);
     }
 
     /// A player who is alone goes on with `device`. With two, each keeps their own.
@@ -131,8 +133,8 @@ impl Roster {
         }
     }
 
-    /// Adds a second local player in place of an AI ship, unless there is one or `device` is
-    /// the first player's.
+    /// Adds a second local player, unless there is one or `device` is the first player's. They
+    /// take an AI ship's place; without one, the match grows by a ship.
     pub fn add_second(&mut self, device: InputDevice) {
         let first = match self.local_players {
             LocalPlayers::One(first) | LocalPlayers::AddingSecond { first } => first,
@@ -143,18 +145,17 @@ impl Roster {
                 first,
                 second: device,
             };
-            // Without an AI ship to replace, the match grows by a ship.
-            self.ai_count = self.ai_count.saturating_sub(1);
         }
     }
 
-    /// The first player goes on alone; the AI gets the second one's ship. While a second
+    /// The first player goes on alone; the AI gets the ship it had before the second
+    /// one came. While a second
     /// player is only being added, stops that.
     pub fn remove_second(&mut self) {
         match self.local_players {
             LocalPlayers::One(_) => {}
             LocalPlayers::AddingSecond { first } => self.local_players = LocalPlayers::One(first),
-            LocalPlayers::Two { first, .. } => self.leave_one(first),
+            LocalPlayers::Two { first, .. } => self.local_players = LocalPlayers::One(first),
         }
     }
 
@@ -169,18 +170,12 @@ impl Roster {
             }
             &mut LocalPlayers::Two { first, second } => {
                 if first == device {
-                    self.leave_one(second);
+                    self.local_players = LocalPlayers::One(second);
                 } else if second == device {
-                    self.leave_one(first);
+                    self.local_players = LocalPlayers::One(first);
                 }
             }
         }
-    }
-
-    /// Of two players, only the one on `device` stays.
-    fn leave_one(&mut self, device: InputDevice) {
-        self.local_players = LocalPlayers::One(device);
-        self.ai_count += 1;
     }
 }
 
@@ -221,11 +216,13 @@ mod tests {
     }
 
     #[test]
-    fn a_second_player_joins_even_without_ai_to_replace() {
+    fn a_second_player_joins_without_ai_to_replace_and_leaves_none() {
         let mut roster = Roster::default();
         roster.set_ship_count(1);
         roster.add_second(PAD);
         assert_eq!((roster.ship_count(), roster.ai_count()), (2, 0));
+        roster.remove_second();
+        assert_eq!((roster.ship_count(), roster.ai_count()), (1, 0));
     }
 
     #[test]

@@ -49,7 +49,8 @@ pub enum ServerMatch {
     Over(MatchResults),
 }
 
-/// The settings of the server's next match. Only the server edits them.
+/// The settings of the server's next match. Only the server edits them. Players see them here:
+/// their own `MatchSettings` stay as they are, for their local matches.
 #[derive(Component, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct ServerSettings(pub MatchSettings);
 

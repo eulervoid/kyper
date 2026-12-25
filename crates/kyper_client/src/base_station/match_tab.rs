@@ -15,7 +15,7 @@ use bevy::{
     ui::auto_directional_navigation::AutoDirectionalNavigation,
     ui_widgets::{Activate, TextInput},
 };
-use kyper_net::protocol::{Readiness, ServerRoster, ServerRosterSlot};
+use kyper_net::protocol::{Readiness, ServerRoster, ServerRosterSlot, ServerSettings};
 use kyper_net::shared::TurnedAway;
 use kyper_sim::prelude::*;
 use lightyear::prelude::LocalId;
@@ -433,11 +433,20 @@ fn show_rules(
     settings: Res<MatchSettings>,
     session: Res<net::Session>,
     server_rosters: Query<&ServerRoster>,
+    server_settings: Query<&ServerSettings>,
     mut values: Query<(&RuleValue, &mut Text)>,
 ) {
     let ships = ship_count(*session, &roster, &server_rosters);
+    let settings = match *session {
+        net::Session::Local => &*settings,
+        net::Session::Join { .. } => match server_settings.iter().next() {
+            Some(server) => &server.0,
+            // They arrive once connected.
+            None => return,
+        },
+    };
     for (RuleValue(rule), mut text) in &mut values {
-        ui::set_text(&mut text, rule.value(ships, &settings));
+        ui::set_text(&mut text, rule.value(ships, settings));
     }
 }
 

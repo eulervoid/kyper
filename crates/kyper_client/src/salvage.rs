@@ -64,6 +64,10 @@ pub fn plugin(app: &mut App) {
                 (watch_salvage, move_reeled_loot).chain(),
             )
                 .run_if(in_state(GameState::Match)),
+        )
+        .add_systems(
+            FixedPostUpdate,
+            note_opened_hatches.run_if(in_state(GameState::Match)),
         );
 }
 
@@ -505,16 +509,33 @@ struct ReeledLoot {
     started_secs: f32,
 }
 
-/// Spots the hatches ships take from and sends what their holds gain from them along the
-/// beam.
+/// Notes the hatches ships take from. Every tick: an AI ship presses for a single one, and a
+/// frame can span several.
+fn note_opened_hatches(
+    // Not the fixed clock, which this schedule's `Time` is: `watch_salvage` goes by this one.
+    time: Res<Time<Virtual>>,
+    mut ships: Query<(&ShipInput, &mut SalvageWatch)>,
+) {
+    for (input, mut watch) in &mut ships {
+        if let Some(InventoryAction::TakeFromHatch { derelict, spot, .. }) = input.inventory {
+            watch.opened = Some(OpenedHatch {
+                body: derelict,
+                spot,
+                until_secs: time.elapsed_secs() + LOOT_WINDOW_SECS,
+            });
+        }
+    }
+}
+
+/// Sends what ships' holds gain from the hatches they take from along the beam.
 fn watch_salvage(
     time: Res<Time>,
     assets: Res<SalvageAssets>,
-    mut ships: Query<(Entity, &ShipInput, &Hold, Option<&mut SalvageWatch>)>,
+    mut ships: Query<(Entity, &Hold, Option<&mut SalvageWatch>), With<Ship>>,
     mut commands: Commands,
 ) {
     let now = time.elapsed_secs();
-    for (ship, input, hold, watch) in &mut ships {
+    for (ship, hold, watch) in &mut ships {
         let hold = HoldCount::of(hold);
         let Some(mut watch) = watch else {
             commands
@@ -522,13 +543,6 @@ fn watch_salvage(
                 .insert(SalvageWatch { opened: None, hold });
             continue;
         };
-        if let Some(InventoryAction::TakeFromHatch { derelict, spot, .. }) = input.inventory {
-            watch.opened = Some(OpenedHatch {
-                body: derelict,
-                spot,
-                until_secs: now + LOOT_WINDOW_SECS,
-            });
-        }
         if let Some(opened) = watch.opened.filter(|opened| now < opened.until_secs) {
             for pickup in hold.gained_since(&watch.hold) {
                 let material = match pickup {
@@ -654,5 +668,46 @@ fn move_reeled_loot(
         commands.entity(entity).insert(sight.layers_where(|view| {
             beam_clarity.of_view(view) > 0.0 || sight.draws(view, reeled.ship)
         }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An AI ship presses for one tick, and a frame can span several.
+    #[test]
+    fn a_press_in_an_earlier_tick_of_the_frame_opens_the_hatch() {
+        let mut app = App::new();
+        app.init_resource::<Time<Virtual>>()
+            .add_systems(FixedPostUpdate, note_opened_hatches);
+        let derelict = app.world_mut().spawn_empty().id();
+        let ship = app
+            .world_mut()
+            .spawn((
+                ShipInput {
+                    inventory: Some(InventoryAction::TakeFromHatch {
+                        derelict,
+                        spot: 2,
+                        part: kyper_sim::salvage::HatchPart::Loot,
+                    }),
+                    ..default()
+                },
+                SalvageWatch {
+                    opened: None,
+                    hold: HoldCount::of(&Hold::with_capacity(1)),
+                },
+            ))
+            .id();
+        app.world_mut().run_schedule(FixedPostUpdate);
+        app.world_mut()
+            .get_mut::<ShipInput>(ship)
+            .unwrap()
+            .inventory = None;
+        app.world_mut().run_schedule(FixedPostUpdate);
+
+        let watch = app.world().get::<SalvageWatch>(ship).unwrap();
+        let opened = watch.opened.expect("noted");
+        assert_eq!((opened.body, opened.spot), (derelict, 2));
     }
 }

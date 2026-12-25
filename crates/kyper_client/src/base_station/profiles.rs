@@ -109,7 +109,7 @@ impl Profiles<'_, '_> {
     }
 
     /// What the ship of the `player`th local player is painted in.
-    pub(super) fn livery(&self, player: usize) -> Color {
+    pub(crate) fn livery(&self, player: usize) -> Color {
         let color = self.get(player).map(|profile| profile.ship_color);
         livery::paint(color.unwrap_or_default())
     }

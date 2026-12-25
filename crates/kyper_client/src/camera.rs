@@ -1,3 +1,4 @@
+use avian2d::prelude::PhysicsSystems;
 use bevy::{
     app::{HierarchyPropagatePlugin, Propagate},
     camera::{Hdr, ImageRenderTarget, RenderTarget, ShadowLodOrigin, visibility::RenderLayers},
@@ -140,7 +141,9 @@ pub fn plugin(app: &mut App) {
         .add_systems(PostUpdate, apply_retro_looks.after(follow_target))
         .add_systems(
             PostUpdate,
-            follow_target.before(TransformSystems::Propagate),
+            follow_target
+                .after(PhysicsSystems::Writeback)
+                .before(TransformSystems::Propagate),
         );
 }
 
@@ -426,6 +429,11 @@ fn lay_out_views(
     }
 }
 
+/// Runs once the bodies are where this frame draws them. What marks places in the world on a
+/// view's UI runs after it and before the UI's layout. That can't wait for transform propagation
+/// (`base_station::exterior` lays out the UI before it), so it reads the `Transform`s of the
+/// camera and the bodies, which have no parents: their `GlobalTransform`s are still the last
+/// frame's.
 pub(crate) fn follow_target(
     time: Res<Time>,
     targets: Query<&Transform, Without<FollowCamera>>,

@@ -786,6 +786,12 @@ fn follow_ships(
     }
 }
 
+/// Whether any local ship hears what sounds at `at` to `hearing_range` (m).
+fn in_earshot(ears: &Query<&Transform, With<Ears>>, at: Vec2, hearing_range: f32) -> bool {
+    ears.iter()
+        .any(|ears| ears.translation.truncate().distance(at) < hearing_range)
+}
+
 /// How long (s) a loop that fell quiet keeps its voice, so the thrusters' release rings
 /// out and a source that flickers on and off doesn't restart its loop every time.
 const LOOP_HOLD: f32 = 1.0;
@@ -977,11 +983,8 @@ fn start_and_stop_loops(
             let Some(intensity) = state.intensity(sound) else {
                 continue;
             };
-            let hearing_range = sound.mix().hearing_range;
             let audible = intensity.level > 0.0
-                && ears.iter().any(|ears| {
-                    ears.translation.truncate().distance(state.position.0) < hearing_range
-                });
+                && in_earshot(&ears, state.position.0, sound.mix().hearing_range);
             let playing = children
                 .into_iter()
                 .flatten()
@@ -1107,6 +1110,7 @@ struct OneShots<'w, 's> {
     commands: Commands<'w, 's>,
     files: Res<'w, SoundFiles>,
     output: Res<'w, AudioOutput>,
+    ears: Query<'w, 's, &'static Transform, With<Ears>>,
 }
 
 impl OneShots<'_, '_> {
@@ -1115,12 +1119,17 @@ impl OneShots<'_, '_> {
     }
 
     /// Plays a variation of `file` at `at`, picked by `playing.seed`, so a burst doesn't
-    /// repeat one recording. Silent without an audio output.
+    /// repeat one recording. Silent without an audio output, and out of earshot, where it would
+    /// only take a voice from a sound that is heard.
     fn play(&mut self, file: SoundFile, at: Vec2, playing: Playing) {
+        if !in_earshot(&self.ears, at, file.mix().hearing_range) {
+            return;
+        }
         self.spawn(file, playing, Transform::from_translation(at.extend(0.0)));
     }
 
-    /// Like [`Self::play`], where `source` is, and only as long as it is there.
+    /// Like [`Self::play`], where `source` is, and only as long as it is there. Also out of
+    /// earshot: it is for long sounds, which a ship may come near enough to hear.
     fn play_on(&mut self, source: Entity, file: SoundFile, playing: Playing) {
         if let Some(sound) = self.spawn(file, playing, Transform::default()) {
             self.commands.entity(sound).insert(ChildOf(source));
@@ -2074,6 +2083,26 @@ mod tests {
             engine,
             "the engine pans through a node of its own"
         );
+    }
+
+    #[test]
+    fn a_one_shot_out_of_earshot_takes_no_voice() {
+        let mut app = app();
+        let hearing_range = SoundFile::Shot.mix().hearing_range;
+        app.insert_resource(SoundFiles(vec![
+            vec![Handle::default()];
+            SoundFile::ALL.len()
+        ]))
+        .add_systems(Update, move |mut sounds: OneShots| {
+            for distance in [hearing_range - 1.0, hearing_range + 1.0] {
+                sounds.play(SoundFile::Shot, Vec2::X * distance, Playing::new(0));
+            }
+        });
+        app.update();
+        let world = app.world_mut();
+        let mut voices = world.query_filtered::<&Transform, With<OneShotPool>>();
+        let distances: Vec<f32> = voices.iter(world).map(|at| at.translation.x).collect();
+        assert_eq!(distances, [hearing_range - 1.0]);
     }
 
     /// The audio graph without anything that plays it, as on a machine without an audio output.

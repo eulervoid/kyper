@@ -2880,11 +2880,21 @@ mod tests {
             ButtonLayout::Xbox,
         );
         world.flush();
+        let keys: Vec<KeyCode> = world
+            .query::<&Binding>()
+            .iter(world)
+            .filter_map(|binding| match *binding {
+                Binding::Keyboard { key, .. } => Some(key),
+                _ => None,
+            })
+            .collect();
+        // One of the ship's, one of the menus'.
+        for key in [KeyCode::KeyW, KeyCode::Enter] {
+            assert!(keys.contains(&key), "{key:?} is bound: {keys:?}");
+        }
         let controls = SavedControls::default();
-        for binding in world.query::<&Binding>().iter(world) {
-            if let Binding::Keyboard { key, .. } = *binding {
-                assert!(device_takeover::takes_over(&controls, key), "{key:?}");
-            }
+        for key in keys {
+            assert!(device_takeover::takes_over(&controls, key), "{key:?}");
         }
     }
 

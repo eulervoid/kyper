@@ -102,7 +102,7 @@ pub(super) fn is_charging(weapon: &Weapon, tick: SimTick, after_ticks: u32) -> b
 
 /// Whether to hold the trigger of `weapon` in a fight at `tick`, from `fire_from_tick` on, once
 /// the pilot has reacted. Guns fire in bursts; the charge cannon charges fully for every shot,
-/// which is pause enough; the laser burns for as long as it is `on_target`.
+/// which is pause enough; the laser burns without a pause for as long as it is `on_target`.
 pub(crate) fn fight_trigger(
     weapon: &Weapon,
     on_target: bool,
@@ -113,7 +113,7 @@ pub(crate) fn fight_trigger(
 ) -> bool {
     let since = tick.0.checked_sub(fire_from_tick);
     match weapon {
-        Weapon::MiningLaser(_) => on_target,
+        Weapon::MiningLaser(_) => on_target && since.is_some(),
         Weapon::ChargeCannon(_) => {
             let reacted = since.is_some();
             // It keeps a charge begun at another enemy: letting go would waste it.

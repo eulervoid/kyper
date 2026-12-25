@@ -506,7 +506,8 @@ fn drilling(
                     + config.drill_setup_secs
             };
             let own_rate = drill_config.rate(deposit.kind);
-            let total_rate = own_rate + operation::rigs_rate(world, rock, deposit.kind);
+            let total_rate = own_rate
+                + operation::rigs_rate(situation.name, situation.sight, world, rock, deposit.kind);
             let own_rig_drills = situation
                 .machines
                 .iter()

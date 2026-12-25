@@ -194,7 +194,7 @@ pub(super) fn leave_with_precious_cargo(
 }
 
 /// No transport to be had: put the hold somewhere safer than the ship, a canister on a mount
-/// first (no trip), else the nearest loose one (reeled onto a free mount once beamed,
+/// first (no trip), else the nearest loose one in sight (reeled onto a free mount once beamed,
 /// `flying::stash`). With the hold full enough, or, once at it, until the hold is empty.
 pub(super) fn stash(situation: &Situation, world: &GoalWorld, way_out: WayOut) -> Option<AiGoal> {
     let config = &world.config;
@@ -217,6 +217,7 @@ pub(super) fn stash(situation: &Situation, world: &GoalWorld, way_out: WayOut) -
                     .iter()
                     .filter(|(entity, canister, position)| {
                         canister.has_room(canister_config)
+                            && situation.sight.visible.contains(entity)
                             && situation
                                 .judgement
                                 .may_take(situation.name, &canister.custody)

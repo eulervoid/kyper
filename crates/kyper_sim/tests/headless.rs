@@ -7484,6 +7484,32 @@ fn ai_burns_an_enemy_with_the_laser_continuously() {
     );
 }
 
+/// With the mining laser, too, an AI opens fire only after its reaction time, though its turret
+/// is on the enemy before.
+#[test]
+fn ai_reacts_before_it_burns_an_enemy_with_the_laser() {
+    let mut app = empty_app();
+    app.world_mut().resource_mut::<AiConfig>().aim_error = 0.0;
+    let pilot = spawn_test_ai(&mut app, Vec2::ZERO);
+    fit_weapon(&mut app, pilot, WeaponKind::MiningLaser);
+    let enemy = spawn_test_ship(&mut app, Vec2::new(0.0, 12.0));
+    fit_weapon(&mut app, enemy, WeaponKind::MiningLaser);
+    run_until(&mut app, 32, |app| {
+        matches!(ai_goal(app, pilot), AiGoal::Engage { .. })
+    });
+    let AiGoal::Engage { fire_from_tick, .. } = ai_goal(&app, pilot) else {
+        panic!("{:?}", ai_goal(&app, pilot))
+    };
+    let fires = |app: &mut App| app.world().get::<ShipInput>(pilot).unwrap().fire;
+    run_until(&mut app, 64 * 3, fires);
+    assert!(fires(&mut app), "it does open fire");
+    assert!(
+        tick(&app) >= fire_from_tick,
+        "fires at tick {}, before {fire_from_tick}",
+        tick(&app)
+    );
+}
+
 /// An AI fights with the best weapon it carries.
 #[test]
 fn ai_swaps_to_its_best_weapon_to_fight() {
@@ -7998,6 +8024,41 @@ fn ai_stashes_a_heavy_hold_in_a_canister_and_mounts_it_while_it_cannot_call() {
     );
 }
 
+/// A pilot doesn't stash its hold in a canister that a rock hides from it.
+#[test]
+fn ai_does_not_stash_in_a_canister_it_cannot_see() {
+    for hidden in [false, true] {
+        let mut app = small_arena_app();
+        let ai = spawn_test_ai(&mut app, Vec2::new(10.0, 0.0));
+        spawn_test_transport_in(
+            &mut app,
+            ai,
+            Vec2::new(-20.0, 0.0),
+            TransportState::Aborted {
+                retry_tick: u64::MAX,
+            },
+        );
+        if hidden {
+            spawn_test_asteroid(&mut app, Vec2::new(10.0, -12.0), 5.0);
+        }
+        let canister = spawn_loose_canister(&mut app, Vec2::new(10.0, -24.0), 0);
+        app.update();
+        let heavy = heavy_load(&app, ai);
+        app.world_mut()
+            .get_mut::<Hold>(ai)
+            .unwrap()
+            .set_substances(brack(heavy));
+        run_ticks(&mut app, 20);
+        assert_eq!(sees(&app, ai, canister), !hidden);
+        assert_eq!(
+            matches!(ai_goal(&app, ai), AiGoal::Stash { .. }),
+            !hidden,
+            "hidden: {hidden}, {:?}",
+            ai_goal(&app, ai)
+        );
+    }
+}
+
 /// A rival's loaded transport at the arena centre is near enough to shoot down before it
 /// gets out: a pilot raids it, and once it is down, collects the spill.
 #[test]
@@ -8457,10 +8518,12 @@ fn ai_leaves_with_a_half_full_hold_before_time_out() {
 }
 
 /// Of two rocks as far off, a pilot drills the one that yields more to it: the richer one, or
-/// the one without rigs that share it.
+/// the one without rigs in sight that share it.
 #[test]
 fn ai_drills_the_rock_that_yields_more() {
-    for rigs_on_first in [0, 3] {
+    // Towards the pilot, so it sees them all.
+    let near_side = [-0.9, 0.0, 0.9].map(|angle| Rot2::radians(angle) * Vec2::NEG_Y);
+    for rigs_on_first in [&[][..], &near_side] {
         let mut app = empty_app();
         // Too far off to hear the rigs, or it would go and look.
         let first = spawn_test_asteroid(&mut app, Vec2::new(0.0, 70.0), 4.0);
@@ -8468,12 +8531,18 @@ fn ai_drills_the_rock_that_yields_more() {
         app.update();
         set_deposit_feeding(&mut app, first, DepositKind::Brack, 1.0);
         set_deposit_feeding(&mut app, second, DepositKind::Brack, 0.7);
-        set_rigs_round(&mut app, first, rigs_on_first);
+        for &direction in rigs_on_first {
+            spawn_rivals_rig(&mut app, first, direction);
+        }
         let ai = spawn_test_ai(&mut app, Vec2::ZERO);
         // One that leaves the rigs alone.
         temper(&mut app, ai, Temperament::Miner);
         run_ticks(&mut app, 32);
-        let expected = if rigs_on_first == 0 { first } else { second };
+        let expected = if rigs_on_first.is_empty() {
+            first
+        } else {
+            second
+        };
         assert_eq!(ai_goal(&app, ai), AiGoal::Mine { asteroid: expected });
     }
 }
@@ -14285,6 +14354,46 @@ fn an_abandoned_ship_becomes_a_derelict_holding_what_it_carried() {
     assert_eq!(velocity.0, Vec2::new(1.5, 0.0), "it drifts on");
 }
 
+/// The canisters on the mounts of a player who leaves mid-match come off loose with what they
+/// hold, for anyone to take.
+#[test]
+fn an_abandoned_ship_lets_its_mounted_canisters_go() {
+    use avian2d::prelude::Position;
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::new(3.0, 4.0));
+    app.update();
+    mount_canister(&mut app, ship, 0, 7);
+    mount_canister(&mut app, ship, 1, 5);
+    let hung = [0, 1].map(|mount| mount_flank(&app, ship, mount));
+
+    app.world_mut().trigger(AbandonShip { entity: ship });
+    app.world_mut().flush();
+
+    let mut canisters: Vec<(u32, Vec2)> = app
+        .world_mut()
+        .query::<(&Canister, &Position)>()
+        .iter(app.world())
+        .map(|(canister, position)| {
+            assert_eq!(canister.custody.owner(), None, "anyone's");
+            (canister.substances.units(), position.0)
+        })
+        .collect();
+    canisters.sort_by_key(|(units, _)| std::cmp::Reverse(*units));
+    assert_eq!(
+        canisters
+            .iter()
+            .map(|(units, _)| *units)
+            .collect::<Vec<_>>(),
+        [7, 5]
+    );
+    for ((_, position), hung) in canisters.iter().zip(hung) {
+        assert!(
+            position.distance(hung) < 1.5,
+            "{position} instead of {hung}"
+        );
+    }
+}
+
 /// Whoever salvages an abandoned free ship finds the cannon it had found, not its own.
 #[test]
 fn an_abandoned_free_ship_does_not_hold_its_cannon() {
@@ -15234,6 +15343,50 @@ fn ai_sets_its_rig_on_the_rock_that_pays_best() {
     // It notes its rig the next time it thinks.
     run_ticks(&mut app, 32);
     assert_eq!(own_rig_rock(&app, ai), Some(exotic));
+}
+
+/// A mining rig of "Rival" on the side of `rock` that faces `direction`.
+fn spawn_rivals_rig(app: &mut App, rock: Entity, direction: Vec2) -> Entity {
+    let position = pos(app, rock);
+    let section = app.world().get::<CrossSection>(rock).unwrap();
+    let (surface, normal) = section.nearest_surface(direction * 10.0).unwrap();
+    let spot = MachineSpot {
+        rock,
+        surface: position + surface,
+        normal,
+    };
+    let config = app.world().resource::<RigConfig>().clone();
+    let rig = kyper_sim::rig::spawn_rig(
+        &mut app.world_mut().commands(),
+        &config,
+        RigKind::Mining,
+        Name::new("Rival"),
+        spot,
+        Isometry2d::from_translation(position),
+    );
+    app.world_mut().flush();
+    rig
+}
+
+/// A rival's rig keeps a pilot from setting its own on that rock only once it sees it.
+#[test]
+fn ai_minds_only_the_rigs_it_sees() {
+    for hidden in [false, true] {
+        let (mut app, ai, RigSceneRocks { for_rig, .. }) = rig_scene();
+        // Peaceful, so it doesn't go and look into the noise of the rig.
+        temper(&mut app, ai, Temperament::Miner);
+        let near_side = if hidden { Vec2::Y } else { Vec2::NEG_Y };
+        let rig = spawn_rivals_rig(&mut app, for_rig, near_side);
+        // The scene as the pilot first thinks about it with everything in place.
+        run_ticks(&mut app, 20);
+        assert_eq!(sees(&app, ai, rig), !hidden);
+        let goal = ai_goal(&app, ai);
+        assert_eq!(
+            matches!(goal, AiGoal::SetMachine { rock, .. } if rock == for_rig),
+            hidden,
+            "hidden: {hidden}, {goal:?}"
+        );
+    }
 }
 
 /// A pilot doesn't give the only rock in reach to its rig: that would leave it idle.

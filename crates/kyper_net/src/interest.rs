@@ -605,6 +605,74 @@ mod tests {
         assert!(!sent.contains(&deep), "beyond the band");
     }
 
+    /// A client that comes near where a ship died long before is sent it destroyed, as if that had
+    /// just happened: only `at_tick` tells it from a fresh end.
+    #[test]
+    fn a_ship_destroyed_out_of_perception_arrives_with_the_tick_of_its_end() {
+        /// The ends that arrived: their tick, and the client's when they did.
+        #[derive(Resource, Default)]
+        struct ArrivedEnds(Vec<(u64, u64)>);
+
+        let mut session = Session::start_match(1);
+        let link = session.clients[0].1;
+        session.clients[0]
+            .0
+            .init_resource::<ArrivedEnds>()
+            .add_observer(
+                |add: On<Add<ShipInactive>>,
+                 tick: Res<SimTick>,
+                 ships: Query<&ShipInactive>,
+                 mut arrived: ResMut<ArrivedEnds>| {
+                    if let Ok(&ShipInactive::Destroyed { at_tick, .. }) = ships.get(add.entity) {
+                        arrived.0.push((at_tick, tick.0));
+                    }
+                },
+            );
+        let world = session.server.world_mut();
+        let ship_config = world.resource::<ShipConfig>().clone();
+        let [own, doomed] = [Vec2::ZERO, Vec2::new(0.0, 300.0)]
+            .map(|place| spawn_ship(&mut world.commands(), &ship_config, place));
+        world.flush();
+        world
+            .entity_mut(own)
+            .insert(player_ship(link, PeerId::Entity(1)));
+        world.get_mut::<Shield>(doomed).unwrap().charge = 0.0;
+        world.write_message(Damage {
+            target: doomed,
+            amount: 1e6,
+            point: Vec2::new(0.0, 300.0),
+            direction: Vec2::X,
+            area: HitArea::Point,
+            source: None,
+            kind: DamageKind::Force,
+        });
+        for _ in 0..2 * LINGER_TICKS {
+            session.tick();
+        }
+        let Some(&ShipInactive::Destroyed { at_tick, .. }) =
+            session.server.world().get::<ShipInactive>(doomed)
+        else {
+            panic!("the ship is destroyed");
+        };
+        let arrived = |clients: &[(App, Entity)]| {
+            let ends = clients[0].0.world().resource::<ArrivedEnds>();
+            ends.0.clone()
+        };
+        assert_eq!(arrived(&session.clients), [], "out of perception");
+
+        let world = session.server.world_mut();
+        world.get_mut::<Position>(own).unwrap().0 = Vec2::new(0.0, 290.0);
+        session.tick_until("the destroyed ship", |_, clients| {
+            !arrived(clients).is_empty()
+        });
+        let ends = arrived(&session.clients);
+        let [(arrived_at_tick, client_tick)] = ends[..] else {
+            panic!("one end, not {ends:?}");
+        };
+        assert_eq!(arrived_at_tick, at_tick);
+        assert!(client_tick - at_tick >= LINGER_TICKS);
+    }
+
     /// A transport shot down explodes for everyone: for the caller aboard, whose ship sees nothing
     /// any more, and for a player far out of its perception. Neither gets the ship's own explosion
     /// on top, which the client shows when a ship becomes inactive by being destroyed.

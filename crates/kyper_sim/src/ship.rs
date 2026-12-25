@@ -153,6 +153,8 @@ pub enum Brake {
 pub enum ShipInactive {
     Destroyed {
         at: Vec2,
+        /// A client may only be sent the ship long after, when it comes near where it died.
+        at_tick: u64,
         end: ShipEnd,
     },
     /// In the arms of its transport, which is on its way out of the arena. The run ends
@@ -160,9 +162,7 @@ pub enum ShipInactive {
     /// it is shot down first.
     Aboard,
     /// Ended the run by leaving on a transport or with a warp beacon, banking `banked`.
-    Extracted {
-        banked: Substances,
-    },
+    Extracted { banked: Substances },
 }
 
 impl ShipInactive {

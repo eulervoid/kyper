@@ -11,6 +11,8 @@ mod jobs;
 pub(super) mod operation;
 mod thefts;
 
+use std::cell::RefCell;
+
 use avian2d::prelude::*;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -25,7 +27,7 @@ use super::loot::LootSense;
 use super::routes::RouteMap;
 use super::sentries::{KnownSentry, SentryQuery, remember_sentries};
 use super::{
-    AiConfig, AiGoal, AiPilot, Alarm, FledRival, FleeReason, GivenUp, Leanings, OwnMachine,
+    AiConfig, AiGoal, AiPilot, Alarm, FledRival, FleeReason, GivenUp, Leanings, NoRoom, OwnMachine,
     Progress, Stance,
 };
 use crate::SimTick;
@@ -259,6 +261,8 @@ struct Situation<'a> {
     alarm: Option<Vec2>,
     /// What it gave up on for now.
     given_up: &'a [GivenUp],
+    /// Where it found no room for a machine lately: grows as it looks for some.
+    no_room: RefCell<Vec<NoRoom>>,
     /// The stronger rival it fled lately.
     fled_rival: Option<FledRival>,
     /// The sentries it knows of.
@@ -475,6 +479,8 @@ pub(crate) fn choose_goals(
                         output.can_strafe(&stats.whole),
                     )
                 });
+        let mut no_room = std::mem::take(&mut pilot.no_room);
+        no_room.retain(|no_room| tick < no_room.until_tick);
         let situation = Situation {
             ship,
             name,
@@ -513,6 +519,7 @@ pub(crate) fn choose_goals(
             machines: &pilot.machines,
             alarm,
             given_up: &pilot.given_up,
+            no_room: RefCell::new(no_room),
             fled_rival: pilot.fled_rival,
             sentries: &pilot.sentries,
             suspicions: &pilot.suspicions,
@@ -546,6 +553,7 @@ pub(crate) fn choose_goals(
             .or_else(|| operation::guard(&situation, &world))
             .or_else(|| extraction::leave_with_precious_cargo(&situation, &world, way_out))
             .unwrap_or_else(|| wander(&situation, &world, &mut rng));
+        pilot.no_room = situation.no_room.into_inner();
         // The reaction time holds for the items it fights and flees with, too.
         if goal.fights() && !pilot.goal.fights() {
             pilot.next_launch_tick = pilot

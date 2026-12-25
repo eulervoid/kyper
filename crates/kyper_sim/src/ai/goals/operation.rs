@@ -13,7 +13,7 @@ use super::jobs::{Job, approach_secs, best_rock_to_drill, is_open};
 use super::{GoalWorld, Situation, nearest};
 use crate::TICK_HZ;
 use crate::ai::flying::{RockSurface, safe_surface};
-use crate::ai::{AiGoal, OwnMachine};
+use crate::ai::{AiGoal, NoRoom, OwnMachine};
 use crate::extraction_zone::clear_of_zones;
 use crate::hold::{Hold, Thing};
 use crate::light::Sight;
@@ -227,7 +227,7 @@ pub(super) fn is_loaded(situation: &Situation) -> bool {
 
 /// Where on `rock` (in its frame) the pilot would set a machine of `kind`: the nearest spot with
 /// room for it that no sentry it knows of covers. It stays with the one it is heading for until
-/// a machine stands there.
+/// a machine stands there. After it found none, it doesn't look there again for a while.
 fn spot_on(
     situation: &Situation,
     world: &GoalWorld,
@@ -253,6 +253,14 @@ fn spot_on(
             )
         });
         return is_safe.then_some(surface);
+    }
+    let found_none = situation
+        .no_room
+        .borrow()
+        .iter()
+        .any(|no_room| (no_room.kind, no_room.rock) == (kind, rock));
+    if found_none {
+        return None;
     }
     let body = world.machine_bodies.of(kind);
     let has_room = |surface: &RockSurface| {
@@ -289,8 +297,15 @@ fn spot_on(
         &world.config,
         &world.sentry_config,
         *world.tick,
-    )?;
-    Some(pose.inverse() * surface.point)
+    );
+    if surface.is_none() {
+        situation.no_room.borrow_mut().push(NoRoom {
+            kind,
+            rock,
+            until_tick: world.tick.0 + world.config.no_room_ticks as u64,
+        });
+    }
+    Some(pose.inverse() * surface?.point)
 }
 
 /// The rocks in reach for the first rig, while it knows of no enemy near them and there is time

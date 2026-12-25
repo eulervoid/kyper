@@ -1490,7 +1490,15 @@ fn mine(
 ) -> FlightCourse {
     let config = &world.config;
     let here = cockpit.here;
-    let Some(surface) = nearest_safe_surface(cockpit, world, asteroid, sentries) else {
+    let surface = match *cockpit.clamp {
+        Clamp::Open => nearest_safe_surface(cockpit, world, asteroid, sentries),
+        // It has its spot.
+        Clamp::Approaching { .. }
+        | Clamp::Gripping { .. }
+        | Clamp::Clamped { .. }
+        | Clamp::Releasing { .. } => nearest_surface(world, asteroid, here),
+    };
+    let Some(surface) = surface else {
         return FlightCourse::STOP;
     };
     next.aim = surface.point - here;
@@ -1581,6 +1589,13 @@ fn nearest_safe_surface(
         &world.sentry_config,
         *world.tick,
     )
+}
+
+/// The surface of `rock` nearest to `point`.
+fn nearest_surface(world: &FlightWorld, rock: Entity, point: Vec2) -> Option<RockSurface> {
+    let (position, rotation, _) = world.asteroids.get(rock).ok()?;
+    let pose = Isometry2d::new(position.0, Rot2::from(*rotation));
+    surface_near(world, rock, pose.inverse() * point)
 }
 
 /// The surface of `rock` nearest to `local_point` (in its frame).

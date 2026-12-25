@@ -5010,6 +5010,56 @@ fn docking_takes_the_callers_beam_on_the_stern() {
     assert_eq!(refusal(&app, ship), Some(DockRefusal::NotWaiting));
 }
 
+/// A transport is kinematic: a rope to it is as firm as one to a heavy rock, so its caller
+/// can pull at full thrust without snapping it.
+#[test]
+fn a_beam_on_a_transport_holds_at_full_thrust() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let transport = spawn_test_transport(&mut app, ship, Vec2::new(0.0, 25.0));
+    app.update();
+    let transport_start = pos(&app, transport);
+    let stern = app.world().resource::<TransportConfig>().winch();
+    beam_transport(&mut app, ship, transport, stern);
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        beam: true,
+        aim: Vec2::Y,
+        steering: Steering::Absolute { thrust: -Vec2::Y },
+        ..default()
+    });
+
+    let mut most_stretch = f32::NEG_INFINITY;
+    for _ in 0..64 * 5 {
+        app.update();
+        let beam = *app.world().get::<TractorBeam>(ship).unwrap();
+        let TractorBeam::Attached {
+            target,
+            local_anchor,
+            pull: BeamPull::Rope { length },
+            ..
+        } = beam
+        else {
+            panic!("the rope should hold: {beam:?} after a stretch of {most_stretch} m");
+        };
+        assert_eq!(target, transport);
+        let anchor = app
+            .world()
+            .get::<Transform>(transport)
+            .unwrap()
+            .transform_point(local_anchor.extend(0.0))
+            .truncate();
+        most_stretch = most_stretch.max(anchor.distance(pos(&app, ship)) - length);
+    }
+    assert!(
+        (0.1..2.0).contains(&most_stretch),
+        "the rope should be taut but firm: {most_stretch} m"
+    );
+    assert!(
+        pos(&app, transport).distance(transport_start) < 0.01,
+        "the transport doesn't yield"
+    );
+}
+
 /// Coming close is not enough any more.
 #[test]
 fn a_ship_beside_its_transport_does_not_dock_by_itself() {

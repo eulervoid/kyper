@@ -13,6 +13,40 @@ use common::*;
 use kyper_sim::arena::{ArenaConfig, ArenaPart};
 use kyper_sim::prelude::*;
 
+/// Runs `scene` for each of `inputs`, as many at once as the machine has cores, and returns the
+/// results in the order of the inputs.
+fn on_all_cores<Input: Sync, Output: Send>(
+    inputs: &[Input],
+    scene: impl Fn(&Input) -> Output + Sync,
+) -> Vec<Output> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let results = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..threads_for(inputs.len()) {
+            scope.spawn(|| {
+                loop {
+                    let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(input) = inputs.get(index) else {
+                        break;
+                    };
+                    let result = scene(input);
+                    results.lock().unwrap().push((index, result));
+                }
+            });
+        }
+    });
+    let mut results = results.into_inner().unwrap();
+    results.sort_by_key(|(index, _)| *index);
+    results.into_iter().map(|(_, result)| result).collect()
+}
+
+/// How many threads [`on_all_cores`] runs `scenes` on.
+fn threads_for(scenes: usize) -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .min(scenes)
+}
+
 /// Full field, AI only, three simulated minutes. Run with `--ignored --nocapture` to see
 /// what the AI got up to and how long a tick takes; `KYPER_SEED=<n>` plays another world.
 #[test]
@@ -224,53 +258,50 @@ fn duel_over_seeds(
     let duels: Vec<(u64, f32)> = seeds
         .flat_map(|seed| [(seed, -12.0), (seed, 12.0)])
         .collect();
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let tally = std::sync::Mutex::new(DuelTally::default());
-    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-    std::thread::scope(|scope| {
-        for _ in 0..threads.min(duels.len()) {
-            scope.spawn(|| {
-                while let Some(&(seed, x)) =
-                    duels.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
-                {
-                    let mut app = duel_app(seed);
-                    // The left one goes first in every system, so they swap that too.
-                    let left = spawn_test_ai(&mut app, Vec2::new(-12.0, 0.0));
-                    let right = spawn_test_ai(&mut app, Vec2::new(12.0, 0.0));
-                    let (pilot, enemy) = if x < 0.0 {
-                        (left, right)
-                    } else {
-                        (right, left)
-                    };
-                    app.world_mut().entity_mut(enemy).insert(StationaryFighter);
-                    fit_weapon(&mut app, pilot, weapon);
-                    fit_weapon(&mut app, enemy, enemy_weapon);
-                    app.update();
-                    give_items(&mut app, pilot, ItemKind::ShieldCharge, 1);
-                    give_items(&mut app, enemy, ItemKind::ShieldCharge, 1);
-                    let is_over = |app: &mut App| is_out(app, pilot) || is_out(app, enemy);
-                    if !happens_within(&mut app, 64 * 60, is_over) {
-                        tally.lock().unwrap().undecided += 1;
-                        continue;
-                    }
-                    let broke_first = [pilot, enemy].into_iter().any(|ship| {
-                        is_out(&app, ship)
-                            && part_conditions(&app, ship, |_| true)
-                                .iter()
-                                .any(Health::is_gone)
-                    });
-                    let mut tally = tally.lock().unwrap();
-                    tally.broke_first += u32::from(broke_first);
-                    match (is_out(&app, pilot), is_out(&app, enemy)) {
-                        (false, true) => tally.won += 1,
-                        (true, false) => tally.lost += 1,
-                        (true, true) | (false, false) => tally.undecided += 1,
-                    }
-                }
-            });
+    let tallies = on_all_cores(&duels, |&(seed, x)| {
+        let mut app = duel_app(seed);
+        // The left one goes first in every system, so they swap that too.
+        let left = spawn_test_ai(&mut app, Vec2::new(-12.0, 0.0));
+        let right = spawn_test_ai(&mut app, Vec2::new(12.0, 0.0));
+        let (pilot, enemy) = if x < 0.0 {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        app.world_mut().entity_mut(enemy).insert(StationaryFighter);
+        fit_weapon(&mut app, pilot, weapon);
+        fit_weapon(&mut app, enemy, enemy_weapon);
+        app.update();
+        give_items(&mut app, pilot, ItemKind::ShieldCharge, 1);
+        give_items(&mut app, enemy, ItemKind::ShieldCharge, 1);
+        let mut tally = DuelTally::default();
+        let is_over = |app: &mut App| is_out(app, pilot) || is_out(app, enemy);
+        if !happens_within(&mut app, 64 * 60, is_over) {
+            tally.undecided = 1;
+            return tally;
         }
+        let broke_first = [pilot, enemy].into_iter().any(|ship| {
+            is_out(&app, ship)
+                && part_conditions(&app, ship, |_| true)
+                    .iter()
+                    .any(Health::is_gone)
+        });
+        tally.broke_first = u32::from(broke_first);
+        match (is_out(&app, pilot), is_out(&app, enemy)) {
+            (false, true) => tally.won = 1,
+            (true, false) => tally.lost = 1,
+            (true, true) | (false, false) => tally.undecided = 1,
+        }
+        tally
     });
-    tally.into_inner().unwrap()
+    tallies
+        .into_iter()
+        .fold(DuelTally::default(), |sum, duel| DuelTally {
+            won: sum.won + duel.won,
+            lost: sum.lost + duel.lost,
+            undecided: sum.undecided + duel.undecided,
+            broke_first: sum.broke_first + duel.broke_first,
+        })
 }
 
 /// How pilots do against the stationary ones they used to be, for pairs of weapons that take
@@ -314,6 +345,62 @@ fn ai_beats_a_stationary_fighter() {
     );
 }
 
+/// The damage a ship fired in a fight, and how much of it landed on the other.
+#[derive(Debug, Default, Clone, Copy)]
+struct FightDamage {
+    fired: f32,
+    landed: f32,
+}
+
+/// A fight in a [`duel_app`] on each of 6 seeds, `secs` long, between a ship with `weapon` and
+/// its target, each put at its place by `spawn_shooter` and `spawn_target`. `control` flies
+/// whichever of them (the shooter, the target) is no pilot, before each tick. Neither wears down.
+fn fight_over_seeds(
+    weapon: WeaponKind,
+    secs: u32,
+    spawn_shooter: impl Fn(&mut App, Vec2) -> Entity + Sync,
+    spawn_target: impl Fn(&mut App, Vec2) -> Entity + Sync,
+    control: impl Fn(&mut App, Entity, Entity, u32) + Sync,
+) -> Vec<FightDamage> {
+    let seeds: Vec<u64> = (0..6).collect();
+    on_all_cores(&seeds, |&seed| {
+        let mut app = duel_app(seed);
+        // Pilots stand their ground against any weapon.
+        app.world_mut().resource_mut::<AiConfig>().flee_odds = 0.0;
+        let shooter = spawn_shooter(&mut app, Vec2::new(-12.0, 0.0));
+        let target = spawn_target(&mut app, Vec2::new(12.0, 0.0));
+        fit_weapon(&mut app, shooter, weapon);
+        // By the tick a shot was fired in, as it is seen in many.
+        let mut fired = std::collections::HashMap::new();
+        let mut landed = 0.0;
+        for tick in 0..64 * secs {
+            control(&mut app, shooter, target, tick);
+            app.update();
+            for ship in [shooter, target] {
+                let mut shield = app.world_mut().get_mut::<Shield>(ship).unwrap();
+                if ship == target {
+                    landed += shield.max - shield.charge;
+                }
+                shield.charge = shield.max;
+            }
+            let mut shots = app.world_mut().query::<&Projectile>();
+            for shot in shots.iter(app.world()).filter(|p| p.shooter == shooter) {
+                let damage = match shot.payload {
+                    Payload::Impact { damage, .. } => damage,
+                    Payload::Ion { shield_damage, .. } => shield_damage,
+                    Payload::Burst(Burst::Blast(blast)) => blast.damage,
+                    Payload::Burst(Burst::Emp(_)) => 0.0,
+                };
+                fired.insert(shot.fired_tick, damage);
+            }
+        }
+        FightDamage {
+            fired: fired.values().sum(),
+            landed,
+        }
+    })
+}
+
 /// How a test shooter aims at a moving ship.
 #[derive(Debug, Clone, Copy)]
 enum ShooterAim {
@@ -327,94 +414,54 @@ enum ShooterAim {
 /// 20 s on each of 6 seeds, never misjudging. Neither wears down.
 fn damage_share_landed(weapon: WeaponKind, aim: ShooterAim, stationary: bool) -> f32 {
     use avian2d::prelude::{LinearVelocity, Position};
-    let seeds: Vec<u64> = (0..6).collect();
-    let shares: Vec<f32> = std::thread::scope(|scope| {
-        let runs: Vec<_> = seeds
-            .iter()
-            .map(|&seed| {
-                scope.spawn(move || {
-                    let mut app = duel_app(seed);
-                    // It stands its ground against any weapon.
-                    app.world_mut().resource_mut::<AiConfig>().flee_odds = 0.0;
-                    let shooter = spawn_test_ship(&mut app, Vec2::new(-12.0, 0.0));
-                    let pilot = spawn_test_ai(&mut app, Vec2::new(12.0, 0.0));
-                    fit_weapon(&mut app, shooter, weapon);
-                    if stationary {
-                        app.world_mut().entity_mut(pilot).insert(StationaryFighter);
-                    }
-                    let muzzle_speed = match weapon {
-                        WeaponKind::MiningLaser => f32::INFINITY,
-                        WeaponKind::Cannon => app.world().resource::<CannonConfig>().muzzle_speed,
-                        WeaponKind::ChargeCannon => {
-                            app.world().resource::<ChargeCannonConfig>().muzzle_speed
-                        }
-                        WeaponKind::GrenadeLauncher => {
-                            app.world().resource::<GrenadeLauncherConfig>().muzzle_speed
-                        }
-                        WeaponKind::IonCannon => {
-                            app.world().resource::<IonCannonConfig>().muzzle_speed
-                        }
-                    };
-                    // Slow enough not to overheat, or long enough for a full charge.
-                    let (period, held) = match weapon {
-                        WeaponKind::MiningLaser => (1, 1),
-                        WeaponKind::Cannon => (32, 1),
-                        WeaponKind::ChargeCannon => (132, 98),
-                        WeaponKind::GrenadeLauncher => (100, 1),
-                        WeaponKind::IonCannon => (50, 1),
-                    };
-                    let mut fired = std::collections::HashMap::new();
-                    let mut landed = 0.0;
-                    for tick in 0..64 * 20 {
-                        let (here, velocity) = (
-                            app.world().get::<Position>(shooter).unwrap().0,
-                            app.world().get::<LinearVelocity>(shooter).unwrap().0,
-                        );
-                        let (target, target_velocity) = (
-                            app.world().get::<Position>(pilot).unwrap().0,
-                            app.world().get::<LinearVelocity>(pilot).unwrap().0,
-                        );
-                        let offset = target - here;
-                        let lead = match aim {
-                            ShooterAim::Straight => Vec2::ZERO,
-                            ShooterAim::Led => {
-                                (target_velocity - velocity) * (offset.length() / muzzle_speed)
-                            }
-                        };
-                        app.world_mut().entity_mut(shooter).insert(ShipInput {
-                            aim: offset + lead,
-                            fire: tick % period < held,
-                            brake: true,
-                            ..default()
-                        });
-                        app.update();
-                        for ship in [shooter, pilot] {
-                            let mut shield = app.world_mut().get_mut::<Shield>(ship).unwrap();
-                            if ship == pilot {
-                                landed += shield.max - shield.charge;
-                            }
-                            shield.charge = shield.max;
-                        }
-                        let mut shots = app.world_mut().query::<&Projectile>();
-                        for shot in shots.iter(app.world()).filter(|p| p.shooter == shooter) {
-                            fired.insert(
-                                shot.fired_tick,
-                                match shot.payload {
-                                    Payload::Impact { damage, .. } => damage,
-                                    Payload::Ion { shield_damage, .. } => shield_damage,
-                                    Payload::Burst(Burst::Blast(blast)) => blast.damage,
-                                    Payload::Burst(Burst::Emp(_)) => 0.0,
-                                },
-                            );
-                        }
-                    }
-                    landed / fired.values().sum::<f32>()
-                })
-            })
-            .collect();
-        runs.into_iter().map(|run| run.join().unwrap()).collect()
-    });
-    shares.iter().sum::<f32>() / shares.len() as f32
+    // Slow enough not to overheat, or long enough for a full charge.
+    let (period, held) = match weapon {
+        WeaponKind::MiningLaser => (1, 1),
+        WeaponKind::Cannon => (32, 1),
+        WeaponKind::ChargeCannon => (132, 98),
+        WeaponKind::GrenadeLauncher => (100, 1),
+        WeaponKind::IonCannon => (50, 1),
+    };
+    let spawn_pilot = |app: &mut App, position| {
+        let pilot = spawn_test_ai(app, position);
+        if stationary {
+            app.world_mut().entity_mut(pilot).insert(StationaryFighter);
+        }
+        pilot
+    };
+    let shoot = |app: &mut App, shooter: Entity, pilot: Entity, tick: u32| {
+        let world = app.world();
+        let offset =
+            world.get::<Position>(pilot).unwrap().0 - world.get::<Position>(shooter).unwrap().0;
+        let lead = match aim {
+            ShooterAim::Straight => Vec2::ZERO,
+            ShooterAim::Led => {
+                let relative_velocity = world.get::<LinearVelocity>(pilot).unwrap().0
+                    - world.get::<LinearVelocity>(shooter).unwrap().0;
+                relative_velocity * (offset.length() / muzzle_speed(app, weapon))
+            }
+        };
+        app.world_mut().entity_mut(shooter).insert(ShipInput {
+            aim: offset + lead,
+            fire: tick % period < held,
+            brake: true,
+            ..default()
+        });
+    };
+    let fights = fight_over_seeds(weapon, 20, spawn_test_ship, spawn_pilot, shoot);
+    let shares = fights.iter().map(|fight| fight.landed / fight.fired);
+    shares.sum::<f32>() / fights.len() as f32
+}
+
+fn muzzle_speed(app: &App, weapon: WeaponKind) -> f32 {
+    let world = app.world();
+    match weapon {
+        WeaponKind::MiningLaser => f32::INFINITY,
+        WeaponKind::Cannon => world.resource::<CannonConfig>().muzzle_speed,
+        WeaponKind::ChargeCannon => world.resource::<ChargeCannonConfig>().muzzle_speed,
+        WeaponKind::GrenadeLauncher => world.resource::<GrenadeLauncherConfig>().muzzle_speed,
+        WeaponKind::IonCannon => world.resource::<IonCannonConfig>().muzzle_speed,
+    }
 }
 
 /// How much harder pilots are to hit than the stationary ones they used to be. Run with
@@ -436,60 +483,22 @@ fn ai_hit_chances() {
 
 /// The damage per second a pilot with `weapon` fires in a fight and lands on a ship that
 /// strafes back and forth, over 30 s on each of 6 seeds. Neither wears down.
-fn damage_rates_in_a_fight(weapon: WeaponKind) -> (f32, f32) {
+fn damage_rates_in_a_fight(weapon: WeaponKind) -> FightDamage {
     const SECS: u32 = 30;
-    let seeds: Vec<u64> = (0..6).collect();
-    let totals: Vec<(f32, f32)> = std::thread::scope(|scope| {
-        let runs: Vec<_> = seeds
-            .iter()
-            .map(|&seed| {
-                scope.spawn(move || {
-                    let mut app = duel_app(seed);
-                    // It stands its ground against any weapon.
-                    app.world_mut().resource_mut::<AiConfig>().flee_odds = 0.0;
-                    let pilot = spawn_test_ai(&mut app, Vec2::new(-12.0, 0.0));
-                    let target = spawn_test_ship(&mut app, Vec2::new(12.0, 0.0));
-                    fit_weapon(&mut app, pilot, weapon);
-                    let mut fired = std::collections::HashMap::new();
-                    let mut landed = 0.0;
-                    for tick in 0..64 * SECS {
-                        let way = if tick / 64 % 2 == 0 { 1.0 } else { -1.0 };
-                        app.world_mut().entity_mut(target).insert(ShipInput {
-                            steering: Steering::Absolute {
-                                thrust: Vec2::Y * way,
-                            },
-                            ..default()
-                        });
-                        app.update();
-                        for ship in [pilot, target] {
-                            let mut shield = app.world_mut().get_mut::<Shield>(ship).unwrap();
-                            if ship == target {
-                                landed += shield.max - shield.charge;
-                            }
-                            shield.charge = shield.max;
-                        }
-                        let mut shots = app.world_mut().query::<&Projectile>();
-                        for shot in shots.iter(app.world()).filter(|p| p.shooter == pilot) {
-                            let damage = match shot.payload {
-                                Payload::Impact { damage, .. } => damage,
-                                Payload::Ion { shield_damage, .. } => shield_damage,
-                                Payload::Burst(Burst::Blast(blast)) => blast.damage,
-                                Payload::Burst(Burst::Emp(_)) => 0.0,
-                            };
-                            fired.insert(shot.fired_tick, damage);
-                        }
-                    }
-                    (fired.values().sum::<f32>(), landed)
-                })
-            })
-            .collect();
-        runs.into_iter().map(|run| run.join().unwrap()).collect()
-    });
-    let secs = (SECS as usize * totals.len()) as f32;
-    let (fired, landed) = totals
-        .iter()
-        .fold((0.0, 0.0), |sum, run| (sum.0 + run.0, sum.1 + run.1));
-    (fired / secs, landed / secs)
+    let strafe = |app: &mut App, _shooter: Entity, target: Entity, tick: u32| {
+        let way = if tick / 64 % 2 == 0 { 1.0 } else { -1.0 };
+        let thrust = Vec2::Y * way;
+        app.world_mut().entity_mut(target).insert(ShipInput {
+            steering: Steering::Absolute { thrust },
+            ..default()
+        });
+    };
+    let fights = fight_over_seeds(weapon, SECS, spawn_test_ai, spawn_test_ship, strafe);
+    let secs = (SECS as usize * fights.len()) as f32;
+    FightDamage {
+        fired: fights.iter().map(|fight| fight.fired).sum::<f32>() / secs,
+        landed: fights.iter().map(|fight| fight.landed).sum::<f32>() / secs,
+    }
 }
 
 /// What pilots fire and land in a fight, against the sustained rate they reckon with when
@@ -499,7 +508,7 @@ fn damage_rates_in_a_fight(weapon: WeaponKind) -> (f32, f32) {
 fn ai_damage_rates() {
     use WeaponKind::{Cannon, ChargeCannon, GrenadeLauncher};
     for weapon in [Cannon, ChargeCannon, GrenadeLauncher] {
-        let (fired, landed) = damage_rates_in_a_fight(weapon);
+        let FightDamage { fired, landed } = damage_rates_in_a_fight(weapon);
         println!("{weapon:?}: fires {fired:.1} damage a second, lands {landed:.1}");
     }
 }
@@ -570,36 +579,19 @@ fn ai_scorecard() {
         .and_then(|count| count.parse().ok())
         .unwrap_or(16);
     let seeds: Vec<u64> = (1..=seed_count).collect();
-    let threads = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZero::get)
-        .min(seeds.len());
     let started = std::time::Instant::now();
-    let next_seed = std::sync::atomic::AtomicUsize::new(0);
-    let scores = std::sync::Mutex::new(Vec::new());
-    std::thread::scope(|scope| {
-        for _ in 0..threads {
-            scope.spawn(|| {
-                while let Some(&seed) =
-                    seeds.get(next_seed.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
-                {
-                    let score = play_scored_match(seed);
-                    scores.lock().unwrap().push(score);
-                }
-            });
-        }
-    });
-    let mut scores = scores.into_inner().unwrap();
-    scores.sort_by_key(|score| score.seed);
+    let scores = on_all_cores(&seeds, |&seed| play_scored_match(seed));
     let settings = scored_match_settings(0);
     let ticks: u32 = scores.iter().map(|score| score.ticks).sum();
     let ticking: Duration = scores.iter().map(|score| score.elapsed).sum();
     println!(
         "AI scorecard: seeds 1–{seed_count}, {} AI ships, {} s matches, Guards {:?}; \
-         {:.1} s on {threads} threads, {:?}/tick",
+         {:.1} s on {} threads, {:?}/tick",
         settings.ai_count,
         settings.duration.as_secs(),
         scored_guard_schedule(),
         started.elapsed().as_secs_f32(),
+        threads_for(seeds.len()),
         ticking / ticks.max(1)
     );
     if std::env::var_os("KYPER_SCORECARD_DETAIL").is_some() {
@@ -1683,7 +1675,7 @@ fn log_ai_deaths(app: &mut App) {
 }
 
 #[test]
-#[ignore = "prints towing speeds for tuning: cargo test --workspace towing_speeds -- --ignored --nocapture"]
+#[ignore = "prints towing speeds for tuning: cargo test --workspace --test ai_measurements towing_speeds -- --ignored --nocapture"]
 fn towing_speeds() {
     use kyper_sim::salvage::Loot;
     for boost in [0.0, ShipConfig::default().towing_boost] {

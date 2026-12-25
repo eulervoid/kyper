@@ -300,11 +300,7 @@ pub fn velocity(app: &App, entity: Entity) -> Vec2 {
 }
 
 pub fn speed(app: &App, ship: Entity) -> f32 {
-    app.world()
-        .get::<avian2d::prelude::LinearVelocity>(ship)
-        .unwrap()
-        .0
-        .length()
+    velocity(app, ship).length()
 }
 
 pub fn mass(app: &App, entity: Entity) -> f32 {
@@ -1205,14 +1201,15 @@ pub fn item_use(app: &App, ship: Entity) -> ItemUse {
 }
 
 pub fn press_use(app: &mut App, ship: Entity, kind: ItemKind) {
-    app.world_mut().entity_mut(ship).insert(ShipInput {
-        use_item: Some(kind),
-        ..default()
-    });
-    app.update();
-    app.world_mut()
-        .entity_mut(ship)
-        .insert(ShipInput::default());
+    let use_item = Some(kind);
+    press(
+        app,
+        ship,
+        ShipInput {
+            use_item,
+            ..default()
+        },
+    );
 }
 
 pub fn use_ticks(app: &App) -> u32 {

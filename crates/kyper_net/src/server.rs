@@ -6,9 +6,12 @@ use std::time::Duration;
 
 use bevy::prelude::*;
 use bevy_replicon::prelude::AppVisibilityExt;
+use kyper_sim::input::ShipInput;
 use kyper_sim::is_authoritative;
 use kyper_sim::prelude::*;
 use kyper_sim::transport::{Transport, WarpOut};
+use lightyear::prelude::input::native::NativeStateSequence;
+use lightyear::prelude::server::input::{InputValidationAppExt, authorize_controlled_targets};
 use lightyear::prelude::server::*;
 use lightyear::prelude::*;
 use lightyear_replication::control::ControlledByRemote;
@@ -42,6 +45,9 @@ impl Plugin for NetServerPlugin {
         .add_plugins(contacts::server_plugin)
         .add_plugins(finds::server_plugin)
         .add_visibility_filter::<KnowledgeOwner>()
+        // A client steers only the ships it controls. This lets inputs for pre-spawned entities
+        // through, but only shots are pre-spawned, and those take no input.
+        .add_input_validator(authorize_controlled_targets::<NativeStateSequence<ShipInput>>)
         // Replication send rate.
         .insert_resource(ReplicationMetadata::new(Duration::from_millis(50)))
         .add_systems(

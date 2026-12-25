@@ -78,11 +78,13 @@ impl Profiles {
         &self.stored(player).profile
     }
 
-    /// Changes `player`'s profile and saves it.
+    /// Changes `player`'s profile and saves it if that made a difference.
     pub fn change<R>(&mut self, player: AccountId, change: impl FnOnce(&mut Profile) -> R) -> R {
         let stored = self.stored(player);
+        let before = stored.profile.clone();
         let result = change(&mut stored.profile);
-        if let Some(path) = &stored.path
+        if stored.profile != before
+            && let Some(path) = &stored.path
             && let Err(error) = stored.profile.save(path)
         {
             warn!("{}: {error}", path.display());
@@ -161,9 +163,14 @@ fn send_profiles_to_new_players(
     }
 }
 
+/// How many of a player's requests the server takes per frame. The base station sends a few per
+/// key press, so only a modified client gets there.
+const MAX_REQUESTS_PER_FRAME: usize = 64;
+
 /// Players change their loadout, trade or have their station make things, within what their
 /// profile allows; they get the profile
-/// back either way, so they always see what the server keeps.
+/// back either way, so they always see what the server keeps. Requests beyond
+/// [`MAX_REQUESTS_PER_FRAME`] are dropped.
 fn receive_profile_requests(
     mut clients: Query<(Entity, &Account, &mut MessageReceiver<ProfileRequest>), With<ClientOf>>,
     hold_config: Res<HoldConfig>,
@@ -172,15 +179,20 @@ fn receive_profile_requests(
     mut senders: Query<&mut MessageSender<OwnProfile>>,
 ) {
     for (client, player, mut receiver) in &mut clients {
-        let requests: Vec<ProfileRequest> = receiver.receive().collect();
-        if requests.is_empty() {
+        if !receiver.has_messages() {
             continue;
         }
-        for request in requests {
-            profiles.change(player.0, |profile| {
-                request.apply(profile, &hold_config, &modules)
-            });
+        let dropped = receiver
+            .num_messages()
+            .saturating_sub(MAX_REQUESTS_PER_FRAME);
+        if dropped > 0 {
+            warn!("{}: dropped {dropped} profile requests", player.0);
         }
+        profiles.change(player.0, |profile| {
+            for request in receiver.receive().take(MAX_REQUESTS_PER_FRAME) {
+                request.apply(profile, &hold_config, &modules);
+            }
+        });
         send_profile(&mut senders, client, profiles.profile(player.0));
     }
 }
@@ -406,6 +418,20 @@ mod tests {
             std::fs::read_to_string(&unreadable).unwrap(),
             "not a profile"
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_profile_is_saved_only_when_it_changed() {
+        let dir = temp_dir("unchanged");
+        let mut profiles = Profiles::new(&dir);
+        profiles.change(player(1), |profile| *profile = stocked_profile());
+        let path = profiles.path(player(1));
+        std::fs::remove_file(&path).unwrap();
+        profiles.change(player(1), |_| ());
+        assert!(!path.exists());
+        profiles.change(player(1), |profile| profile.ship_color = ShipColor::Lime);
+        assert!(path.exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

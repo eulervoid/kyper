@@ -362,12 +362,13 @@ impl Stash {
     /// Makes one `part` whole for its [`repair_cost`]; returns whether it was there and the
     /// credits were enough. A loadout with that part takes the whole one ([`Self::fit`]).
     pub fn repair(&mut self, part: DamagedPart) -> bool {
+        if self.count(Thing::DamagedPart(part)) == 0 {
+            return false;
+        }
         let Some(credits) = self.credits.checked_sub(repair_cost(part)) else {
             return false;
         };
-        if self.take_up_to(Thing::DamagedPart(part), 1) == 0 {
-            return false;
-        }
+        self.take_up_to(Thing::DamagedPart(part), 1);
         self.credits = credits;
         self.put_things(Thing::Module(part.module), 1);
         true

@@ -609,6 +609,7 @@ mod tests {
 
     use bevy::state::app::StatesPlugin;
     use bevy_replicon::shared::server_entity_map::ServerEntityMap;
+    use kyper_sim::TICK_HZ;
     use kyper_sim::transport::WarpOutTraveller;
     use kyper_sim::weapon::ProjectileKind;
     use lightyear::prelude::server::ClientOf;
@@ -616,6 +617,7 @@ mod tests {
     use super::*;
     use crate::client::connect;
     use crate::server::{player_ship, start_server};
+    use crate::test_session::Session;
     use crate::{
         ClientTransport, NetClientPlugin, NetServerPlugin, NetSharedPlugin, ServerTransport,
     };
@@ -653,7 +655,36 @@ mod tests {
         }
     }
 
-    /// A server running a match, a client that joined it, and the client's ship in the middle.
+    /// A match in memory with one client, and the client's ship in the middle.
+    fn match_in_memory() -> (Session, Entity) {
+        let mut session = Session::start_match(1);
+        let link = session.clients[0].1;
+        let ship = spawn_client_ship(session.server.world_mut(), link, PeerId::Entity(1));
+        (session, ship)
+    }
+
+    /// Ticks a session of one client until `done` with the server's world and the client's.
+    fn tick_until(
+        session: &mut Session,
+        what: &str,
+        mut done: impl FnMut(&mut World, &mut World) -> bool,
+    ) {
+        session.tick_until(what, |server, clients| {
+            done(server, clients[0].0.world_mut())
+        });
+    }
+
+    fn spawn_client_ship(server: &mut World, link: Entity, peer: PeerId) -> Entity {
+        let ship_config = server.resource::<ShipConfig>().clone();
+        let ship = spawn_ship(&mut server.commands(), &ship_config, Vec2::ZERO);
+        server.flush();
+        server.entity_mut(ship).insert(player_ship(link, peer));
+        ship
+    }
+
+    /// A server running a match, a client that joined it over UDP, and the client's ship in the
+    /// middle. In real time, for tests in which the client sends input or its link is slow:
+    /// lightyear goes by the real clock there.
     fn joined_match() -> (App, App, Entity) {
         joined_match_with(None)
     }
@@ -699,10 +730,7 @@ mod tests {
             .single(world)
             .map(|(link, remote)| (link, remote.0))
             .expect("the client's link");
-        let ship_config = world.resource::<ShipConfig>().clone();
-        let ship = spawn_ship(&mut world.commands(), &ship_config, Vec2::ZERO);
-        world.flush();
-        world.entity_mut(ship).insert(player_ship(link, peer));
+        let ship = spawn_client_ship(world, link, peer);
         (server, client, ship)
     }
 
@@ -714,8 +742,8 @@ mod tests {
     /// A ship's colour reaches the clients, whether it comes with the ship or later.
     #[test]
     fn a_ships_color_reaches_other_clients() {
-        let (mut server, mut client, _) = joined_match();
-        let world = server.world_mut();
+        let (mut session, _) = match_in_memory();
+        let world = session.server.world_mut();
         world
             .resource_mut::<MatchSettings>()
             .ship_colors
@@ -728,11 +756,15 @@ mod tests {
             Replicate::to_clients(NetworkTarget::All),
         ));
         for color in [ShipColor::Pink, ShipColor::Lime] {
-            update_until(&mut server, &mut client, "the colour", |_, client| {
+            tick_until(&mut session, "the colour", |_, client| {
                 on_client(client, other)
                     .is_some_and(|copy| client.get::<ShipColor>(copy) == Some(&color))
             });
-            server.world_mut().entity_mut(other).insert(ShipColor::Lime);
+            session
+                .server
+                .world_mut()
+                .entity_mut(other)
+                .insert(ShipColor::Lime);
         }
     }
 
@@ -743,8 +775,8 @@ mod tests {
         use kyper_sim::asteroid::{AsteroidFieldConfig, AsteroidShape, asteroid_bundle};
         use kyper_sim::procedural_rock::RockFamily;
 
-        let (mut server, mut client, _) = joined_match();
-        let world = server.world_mut();
+        let (mut session, _) = match_in_memory();
+        let world = session.server.world_mut();
         let field = world.resource::<AsteroidFieldConfig>().clone();
         let shape = AsteroidShape::procedural(RockFamily::Boulder, 1, 2.0);
         let rock = world
@@ -754,25 +786,19 @@ mod tests {
                 AngularVelocity(0.1),
             ))
             .id();
-        update_until(
-            &mut server,
-            &mut client,
-            "the rock to sleep",
-            |server, client| {
-                server.get::<Sleeping>(rock).is_some()
-                    && server.get::<AngularVelocity>(rock) == Some(&AngularVelocity::ZERO)
-                    && on_client(client, rock).is_some()
-            },
-        );
-        let asleep_since = Instant::now();
-        update_until(&mut server, &mut client, "a while", |_, _| {
-            asleep_since.elapsed() > Duration::from_secs(2)
+        tick_until(&mut session, "the rock to sleep", |server, client| {
+            server.get::<Sleeping>(rock).is_some()
+                && server.get::<AngularVelocity>(rock) == Some(&AngularVelocity::ZERO)
+                && on_client(client, rock).is_some()
         });
-        assert!(server.world().get::<Sleeping>(rock).is_some());
-        let copy = on_client(client.world(), rock).unwrap();
-        let there = server.world().get::<Position>(rock).unwrap().0;
+        for _ in 0..2 * TICK_HZ as u32 {
+            session.tick();
+        }
+        assert!(session.server.world().get::<Sleeping>(rock).is_some());
+        let client = session.clients[0].0.world();
+        let copy = on_client(client, rock).unwrap();
+        let there = session.server.world().get::<Position>(rock).unwrap().0;
         let (_, here) = client
-            .world()
             .get::<ConfirmedHistory<Position>>(copy)
             .and_then(ConfirmedHistory::newest_present)
             .unwrap();
@@ -853,8 +879,8 @@ mod tests {
     /// the bodies of a match, and what marks a spot without being a body.
     #[test]
     fn everything_with_a_position_arrives_with_it() {
-        let (mut server, mut client, ship) = joined_match();
-        let world = server.world_mut();
+        let (mut session, ship) = match_in_memory();
+        let world = session.server.world_mut();
 
         // Near the ship, or the explosion and the break-up wouldn't be sent.
         let spot = Position(Vec2::new(12.5, -7.25));
@@ -898,27 +924,28 @@ mod tests {
             ("GuardArrival", world.spawn((guard_arrival, spot)).id()),
             ("ProjectileHit", world.spawn((projectile_hit, spot)).id()),
         ];
-        update_until(&mut server, &mut client, "the spots", |_, client| {
+        tick_until(&mut session, "the spots", |_, client| {
             marked_spots
                 .iter()
                 .all(|&(_, entity)| on_client(client, entity).is_some())
         });
 
+        let client = session.clients[0].0.world();
         for (kind, entity) in marked_spots {
-            let copy = on_client(client.world(), entity).expect("it arrived");
-            assert_eq!(client.world().get::<Position>(copy), Some(&spot), "{kind}");
+            let copy = on_client(client, entity).expect("it arrived");
+            assert_eq!(client.get::<Position>(copy), Some(&spot), "{kind}");
         }
-        let world = server.world_mut();
+        let world = session.server.world_mut();
         let mut positioned =
             world.query_filtered::<(Entity, &Position, NameOrEntity), With<Replicate>>();
         let mut bodies = 0;
         for (entity, position, name) in positioned.iter(world) {
             // The client isn't sent what its ship can't perceive.
-            let Some(copy) = on_client(client.world(), entity) else {
+            let Some(copy) = on_client(client, entity) else {
                 continue;
             };
             bodies += 1;
-            let arrived = client.world().get::<Position>(copy);
+            let arrived = client.get::<Position>(copy);
             // Bodies drift on while their state is under way.
             assert!(
                 arrived.is_some_and(|arrived| arrived.distance(position.0) < 2.0),
@@ -932,15 +959,17 @@ mod tests {
             (CollisionAssist::On, TurnAssist::Off),
             (CollisionAssist::Off, TurnAssist::On),
         ] {
-            server
+            session
+                .server
                 .world_mut()
                 .resource_mut::<CollisionAssistConfig>()
                 .player_ships = assist;
-            server
+            session
+                .server
                 .world_mut()
                 .resource_mut::<TurnAssistConfig>()
                 .player_ships = turn_assist;
-            update_until(&mut server, &mut client, "the switch", |_, client| {
+            tick_until(&mut session, "the switch", |_, client| {
                 on_client(client, ship).is_some_and(|copy| {
                     client.get::<CollisionAssist>(copy) == Some(&assist)
                         && client.get::<TurnAssist>(copy) == Some(&turn_assist)
@@ -975,37 +1004,46 @@ mod tests {
             });
         }
 
-        let (mut server, mut client, _) = joined_match();
-        let config = server.world().resource::<GrapplerConfig>().clone();
-        let [leaving, staying] = [Vec2::new(5.0, 3.0), Vec2::new(-5.0, 3.0)]
-            .map(|at| server.world_mut().spawn(grappler_bundle(&config, at)).id());
-        update_until(&mut server, &mut client, "the drones", |_, client| {
+        let (mut session, _) = match_in_memory();
+        let config = session.server.world().resource::<GrapplerConfig>().clone();
+        let [leaving, staying] = [Vec2::new(5.0, 3.0), Vec2::new(-5.0, 3.0)].map(|at| {
+            session
+                .server
+                .world_mut()
+                .spawn(grappler_bundle(&config, at))
+                .id()
+        });
+        tick_until(&mut session, "the drones", |_, client| {
             [leaving, staying]
                 .iter()
                 .all(|&drone| on_client(client, drone).is_some())
         });
 
         // Out of perception: gone from the client, still there on the server.
-        let mut position = server.world_mut().get_mut::<Position>(leaving).unwrap();
+        let mut position = session
+            .server
+            .world_mut()
+            .get_mut::<Position>(leaving)
+            .unwrap();
         position.0 = Vec2::new(0.0, 900.0);
-        update_until(&mut server, &mut client, "one to leave", |_, client| {
+        tick_until(&mut session, "one to leave", |_, client| {
             assert_eq!(breakups(client), []);
             on_client(client, leaving).is_none()
         });
-        assert!(server.world().get_entity(leaving).is_ok());
+        assert!(session.server.world().get_entity(leaving).is_ok());
 
         // Destroyed out there, nothing of it reaches the client. The one nearby, destroyed right
         // after, shows that what was sent has arrived.
-        destroy(server.world_mut(), leaving);
-        update_until(&mut server, &mut client, "it to break", |server, _| {
+        destroy(session.server.world_mut(), leaving);
+        tick_until(&mut session, "it to break", |server, _| {
             server.get_entity(leaving).is_err()
         });
-        assert_eq!(breakups(server.world_mut()).len(), 1);
-        destroy(server.world_mut(), staying);
-        update_until(&mut server, &mut client, "a break-up", |_, client| {
+        assert_eq!(breakups(session.server.world_mut()).len(), 1);
+        destroy(session.server.world_mut(), staying);
+        tick_until(&mut session, "a break-up", |_, client| {
             !breakups(client).is_empty()
         });
-        let broken = breakups(client.world_mut());
+        let broken = breakups(session.clients[0].0.world_mut());
         assert_eq!(broken.len(), 1, "{broken:?}");
         let (of, at) = broken[0];
         assert_eq!(of, Breakable::Grappler);
@@ -1043,9 +1081,9 @@ mod tests {
         use kyper_sim::asteroid::{AsteroidFieldConfig, asteroid_bundle};
         use kyper_sim::canister::canister_bundle;
 
-        let (mut server, mut client, ship) = joined_match();
-        clear_arena(&mut server);
-        let world = server.world_mut();
+        let (mut session, ship) = match_in_memory();
+        clear_arena(&mut session.server);
+        let world = session.server.world_mut();
         let rock_config = world.resource::<AsteroidFieldConfig>().clone();
         for (at, radius) in [(Vec2::new(25.0, 0.0), 8.0), (Vec2::new(25.0, 21.0), 5.0)] {
             let shape = AsteroidShape::procedural(RockFamily::Boulder, 7, radius);
@@ -1086,34 +1124,24 @@ mod tests {
         };
 
         // Behind the rock all along: no reason to send it.
-        fire(&mut server, Vec2::X, true);
-        update_until(
-            &mut server,
-            &mut client,
-            "the start to pass",
-            |server, _| {
-                sent(server) == [false; 2]
-                    && matches!(
-                        server.get::<TractorBeam>(rival),
-                        Some(TractorBeam::Searching { .. })
-                    )
-            },
-        );
-        let started = tick(server.world());
-        update_until(
-            &mut server,
-            &mut client,
-            "a second to pass",
-            |server, client| {
-                assert_eq!(sent(server), [false; 2], "its beam is out of view");
-                assert_unseen(server, client);
-                tick(server) > started + LINGER_TICKS
-            },
-        );
+        fire(&mut session.server, Vec2::X, true);
+        tick_until(&mut session, "the start to pass", |server, _| {
+            sent(server) == [false; 2]
+                && matches!(
+                    server.get::<TractorBeam>(rival),
+                    Some(TractorBeam::Searching { .. })
+                )
+        });
+        let started = tick(session.server.world());
+        tick_until(&mut session, "a second to pass", |server, client| {
+            assert_eq!(sent(server), [false; 2], "its beam is out of view");
+            assert_unseen(server, client);
+            tick(server) > started + LINGER_TICKS
+        });
 
         // Onto the canister, past the edge of the rock.
-        fire(&mut server, Vec2::Y, true);
-        update_until(&mut server, &mut client, "both ends", |server, client| {
+        fire(&mut session.server, Vec2::Y, true);
+        tick_until(&mut session, "both ends", |server, client| {
             assert_unseen(server, client);
             on_client(client, rival).is_some_and(|rival| {
                 let beam = client.get::<TractorBeam>(rival);
@@ -1122,13 +1150,13 @@ mod tests {
             })
         });
 
-        fire(&mut server, Vec2::Y, false);
-        let released = tick(server.world());
-        update_until(&mut server, &mut client, "both to go", |server, client| {
+        fire(&mut session.server, Vec2::Y, false);
+        let released = tick(session.server.world());
+        tick_until(&mut session, "both to go", |server, client| {
             assert_unseen(server, client);
             on_client(client, rival).is_none() && on_client(client, canister).is_none()
         });
-        let lingered = tick(server.world()) - released;
+        let lingered = tick(session.server.world()) - released;
         assert!(lingered >= LINGER_TICKS - 8, "{lingered}");
     }
 
@@ -1136,24 +1164,26 @@ mod tests {
     /// gives as little as the server's.
     #[test]
     fn damaged_parts_arrive_on_the_client() {
-        let (mut server, mut client, ship) = joined_match();
-        update_until(&mut server, &mut client, "the ship", |_, client| {
+        let (mut session, ship) = match_in_memory();
+        tick_until(&mut session, "the ship", |_, client| {
             on_client(client, ship).is_some_and(|copy| client.get::<PartConditions>(copy).is_some())
         });
         let shares = [0.0, 0.5];
-        server
+        session
+            .server
             .world_mut()
             .get_mut::<PartConditions>(ship)
             .expect("the ship's parts")
             .set_shares(&shares);
-        update_until(&mut server, &mut client, "the damage", |server, client| {
+        tick_until(&mut session, "the damage", |server, client| {
             let copy = on_client(client, ship).expect("the ship");
             server.get::<PartConditions>(ship) == client.get::<PartConditions>(copy)
                 && server.get::<ShipOutput>(ship) == client.get::<ShipOutput>(copy)
         });
-        let copy = on_client(client.world(), ship).expect("the ship");
-        let output = client.world().get::<ShipOutput>(copy).expect("its output");
-        let stats = client.world().get::<ShipStats>(copy).expect("its stats");
+        let client = session.clients[0].0.world();
+        let copy = on_client(client, ship).expect("the ship");
+        let output = client.get::<ShipOutput>(copy).expect("its output");
+        let stats = client.get::<ShipStats>(copy).expect("its stats");
         assert_ne!(output, &stats.whole);
     }
 
@@ -1177,6 +1207,9 @@ mod tests {
             loot: Loot::Valuable(Valuable::DataCore(Rarity::Legendary)),
             materials: Materials::of(MaterialKind::Scrap, 4),
         };
+        for app in [&mut server, &mut client] {
+            app.world_mut().resource_mut::<SalvageConfig>().wreck_ticks = 48;
+        }
         let world = server.world_mut();
         let salvage = world.resource::<SalvageConfig>().clone();
         let modules = world.resource::<ModuleConfig>().clone();
@@ -1240,20 +1273,26 @@ mod tests {
                 false
             });
             let mut last_worked = None;
-            update_until(&mut server, &mut client, "the contents", |_, client| {
-                let confirmed = client.get::<ConfirmedHistory<Salvage>>(own);
-                let confirmed = confirmed.and_then(|confirmed| confirmed.newest_present());
-                if confirmed.and_then(|(_, salvage)| salvage.hatch()) == Some((copy, 0)) {
-                    last_worked = Some(Instant::now());
-                }
-                let contents = client.get::<HatchContents>(copy).unwrap();
-                contents.revealed(0).is_some()
-            });
+            update_until(
+                &mut server,
+                &mut client,
+                "the contents",
+                |server, client| {
+                    let confirmed = client.get::<ConfirmedHistory<Salvage>>(own);
+                    let confirmed = confirmed.and_then(|confirmed| confirmed.newest_present());
+                    if confirmed.and_then(|(_, salvage)| salvage.hatch()) == Some((copy, 0)) {
+                        last_worked = Some(server.resource::<SimTick>().0);
+                    }
+                    let contents = client.get::<HatchContents>(copy).unwrap();
+                    contents.revealed(0).is_some()
+                },
+            );
             let contents = client.world().get::<HatchContents>(copy).unwrap();
             assert_eq!(contents.revealed(0), Some(loot));
             assert_eq!(contents.revealed(1), None, "the next one is still sealed");
-            let late_by = last_worked.expect("the ship opened it").elapsed();
-            assert!(late_by < Duration::from_millis(1000), "{late_by:?}");
+            let last_worked = last_worked.expect("the ship opened it");
+            let late_by = server.world().resource::<SimTick>().0 - last_worked;
+            assert!(late_by < TICK_HZ as u64, "{late_by} ticks");
             press(client.world_mut(), false);
             update_until(&mut server, &mut client, "the beam's end", |server, _| {
                 *server.get::<Salvage>(ship).unwrap() == Salvage::Idle

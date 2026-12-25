@@ -123,7 +123,7 @@ mod tests {
                 .insert(player_ship(link, PeerId::Entity(number)));
             world.get_mut::<Survey>(ship).unwrap().finds = finds;
         }
-        session.tick_until("the ships and the rock", |clients| {
+        session.tick_until("the ships and the rock", |_, clients| {
             clients.iter_mut().all(|(client, _)| {
                 let world = client.world_mut();
                 let ships = world.query::<&PlayerId>().iter(world).count();
@@ -157,7 +157,7 @@ mod tests {
             .entity_mut(rock)
             .remove::<HiddenVein>()
             .insert(deposit);
-        session.tick_until("the open vein", |clients| {
+        session.tick_until("the open vein", |_, clients| {
             clients.iter_mut().all(|(client, _)| knows(client).0 == 1)
         });
     }

@@ -1,6 +1,7 @@
 //! For tests: a server and its clients in one process, ticking in lockstep.
 
 use std::net::{Ipv4Addr, SocketAddr};
+use std::time::Duration;
 
 use aeronet_io::connection::{LocalAddr, PeerAddr};
 use bevy::prelude::*;
@@ -12,7 +13,7 @@ use lightyear::prelude::server::RawServer;
 use lightyear::prelude::*;
 
 use crate::client::NetClientPlugin;
-use crate::server::NetServerPlugin;
+use crate::server::{NetServerPlugin, server_session};
 use crate::shared::{NetSharedPlugin, tick_duration};
 
 /// The sim in this role, an empty arena.
@@ -76,6 +77,28 @@ impl Session {
         Self { server, clients }
     }
 
+    /// A session in a match without AI ships, its world placed and running on every side.
+    pub(crate) fn start_match(client_count: u8) -> Self {
+        let mut session = Self::start(client_count);
+        session.server.insert_resource(MatchSettings {
+            ai_count: 0,
+            duration: Duration::MAX,
+            seed: Some(1),
+            ..default()
+        });
+        let world = session.server.world_mut();
+        world.spawn(server_session());
+        world
+            .resource_mut::<NextState<MatchState>>()
+            .set(MatchState::Running);
+        session.tick_until("the match", |_, clients| {
+            clients.iter().all(|(client, _)| {
+                *client.world().resource::<State<MatchState>>().get() == MatchState::Running
+            })
+        });
+        session
+    }
+
     /// One tick on every side, and what they sent each other.
     pub(crate) fn tick(&mut self) {
         self.server.update();
@@ -99,11 +122,11 @@ impl Session {
     pub(crate) fn tick_until(
         &mut self,
         what: &str,
-        mut done: impl FnMut(&mut [(App, Entity)]) -> bool,
+        mut done: impl FnMut(&mut World, &mut [(App, Entity)]) -> bool,
     ) {
         for _ in 0..400 {
             self.tick();
-            if done(&mut self.clients) {
+            if done(self.server.world_mut(), &mut self.clients) {
                 return;
             }
         }

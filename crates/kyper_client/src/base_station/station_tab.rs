@@ -1395,6 +1395,8 @@ mod tests {
     use kyper_sim::fitting::{Bow, Core, Engine, Jets};
 
     use super::super::click::click;
+    use kyper_net::protocol::OwnProfile;
+
     use super::super::profiles::{LocalProfiles, ServerProfile};
     use super::*;
 
@@ -1586,7 +1588,10 @@ mod tests {
         let news = |app: &mut App, profile: &Profile| {
             app.world_mut()
                 .entity_mut(client)
-                .insert(ServerProfile(profile.clone()));
+                .insert(ServerProfile(OwnProfile {
+                    profile: profile.clone(),
+                    unreadable_file: None,
+                }));
             app.update();
             let mut messages = app.world_mut().resource_mut::<Messages<StationNews>>();
             messages.drain().collect::<Vec<_>>()
@@ -1628,7 +1633,7 @@ mod tests {
             .id();
         let made = |app: &App| {
             let profiles = app.world().resource::<LocalProfiles>();
-            profiles.0[0].profile.stash.count(jets)
+            profiles.0[0].profile().stash.count(jets)
         };
         click(&mut app, row);
         assert_eq!(made(&app), 0);

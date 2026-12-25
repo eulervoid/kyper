@@ -3,8 +3,8 @@
 //! [`Station`] that makes things for it.
 //!
 //! Plain data, no sim: the match only sees the [`Loadout`] a ship takes in and returns the
-//! [`Haul`] it brought out. Profiles live in local files for now ([`Profile::load`],
-//! [`Profile::save`]); later the server owns them, so they can't be edited.
+//! [`Haul`] it brought out. Profiles live in files, each a [`StoredProfile`]: the
+//! local players' on their machine, those of players on a server there, so they can't edit them.
 //!
 //! A match settles a profile in two steps: the loadout leaves the stash when the match
 //! starts ([`Profile::take_loadout`]), and the haul comes in when it ends ([`Profile::settle`]).
@@ -13,8 +13,11 @@
 //! can still give it back. What the match did to the stash's worth is its [`MatchBalance`].
 
 mod station;
+mod stored_profile;
 
 use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use kyper_sim::fitting::Module;
@@ -37,6 +40,7 @@ pub use station::{
     Cost, FabricatorKind, FabricatorLevel, Recipe, Source, Station, fabricator_cost, source,
     things_with_recipe,
 };
+pub use stored_profile::StoredProfile;
 
 /// Whether the trader has it: of what the station can make only the common things, so credits
 /// alone don't buy the rest, and nothing that has to be found.
@@ -462,19 +466,6 @@ impl Profile {
     pub fn sell(&mut self, thing: Thing, count: u32) -> u32 {
         self.stash.sell(thing, count.min(self.spare_count(thing)))
     }
-
-    /// Loads the profile at `path`; a new one if there is no file yet. If the game or server
-    /// ended mid-match, its loadout is still in that match: the caller decides whether to
-    /// return ([`Self::return_loadout`]) or forfeit it ([`Self::forfeit_loadout`]).
-    pub fn load(path: &Path) -> Result<Self, SaveFileError> {
-        load_or_default(path)
-    }
-
-    /// Writes the profile to `path`, replacing the old file only once the new one is
-    /// complete.
-    pub fn save(&self, path: &Path) -> Result<(), SaveFileError> {
-        save(self, path)
-    }
 }
 
 /// Loads what [`save`] wrote to `path`; the default if there is no file yet.
@@ -486,16 +477,31 @@ pub fn load_or_default<T: Default + DeserializeOwned>(path: &Path) -> Result<T, 
     }
 }
 
-/// Writes `value` to `path` as RON, replacing the old file only once the new one is complete.
+/// Writes `value` to `path` as RON, replacing the old file only once the new one is complete and
+/// on the disk, so that neither a crash nor a power loss leaves half of it.
 pub fn save<T: Serialize>(value: &T, path: &Path) -> Result<(), SaveFileError> {
     let text = ron::ser::to_string_pretty(value, ron::ser::PrettyConfig::default())?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let partial = path.with_extension("ron.partial");
-    std::fs::write(&partial, text)?;
+    let mut file = File::create(&partial)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
     std::fs::rename(&partial, path)?;
     Ok(())
+}
+
+/// Moves the file at `path`, which can't be read, out of the way of a new one: to
+/// `<name>.broken-1.ron` beside it, or the first number that is free. Returns where it is now.
+pub fn move_aside(path: &Path) -> std::io::Result<PathBuf> {
+    let aside = (1..)
+        .map(|number| path.with_extension(format!("broken-{number}.ron")))
+        .find(|aside| !aside.exists())
+        .expect("a free number");
+    std::fs::rename(path, &aside)?;
+    Ok(aside)
 }
 
 /// The file of the profile of local player `index` (0 for the first), in [`data_dir`].
@@ -833,7 +839,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("kyper_profile_test_{}", std::process::id()));
         let path = dir.join("profile-1.ron");
         assert_eq!(
-            Profile::load(&path).unwrap(),
+            load_or_default::<Profile>(&path).unwrap(),
             Profile::default(),
             "no file yet"
         );
@@ -855,8 +861,8 @@ mod tests {
             },
         };
         profile.ship_color = ShipColor::Pink;
-        profile.save(&path).unwrap();
-        assert_eq!(Profile::load(&path).unwrap(), profile);
+        save(&profile, &path).unwrap();
+        assert_eq!(load_or_default::<Profile>(&path).unwrap(), profile);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -881,12 +887,12 @@ mod tests {
         let mut in_match = before.clone();
         in_match.take_loadout(&hold, &modules);
         assert!(!in_match.stash.holds(&loadout.gear()));
-        in_match.save(&path).unwrap();
+        save(&in_match, &path).unwrap();
         for _ in 0..2 {
-            let mut loaded = Profile::load(&path).unwrap();
+            let mut loaded = load_or_default::<Profile>(&path).unwrap();
             loaded.return_loadout();
             assert_eq!(loaded, before);
-            loaded.save(&path).unwrap();
+            save(&loaded, &path).unwrap();
         }
 
         let mut settled = in_match.clone();
@@ -895,8 +901,8 @@ mod tests {
         forfeited.forfeit_loadout();
         forfeited.refit(&hold, &modules);
         for over in [settled, forfeited] {
-            over.save(&path).unwrap();
-            let mut loaded = Profile::load(&path).unwrap();
+            save(&over, &path).unwrap();
+            let mut loaded = load_or_default::<Profile>(&path).unwrap();
             loaded.return_loadout();
             assert_eq!(loaded, over);
             assert_eq!(loaded.stash, Stash::default(), "lost");

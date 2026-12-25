@@ -2,11 +2,9 @@
 //! the player's profile on the server ([`ServerProfile`]), which owns it, so every change is a
 //! request the server checks (`ProfileRequest`).
 
-use std::path::PathBuf;
-
 use bevy::{ecs::system::SystemParam, prelude::*};
 use kyper_net::protocol::{LobbyChannel, OwnProfile, ProfileRequest};
-use kyper_profile::{Profile, profile_path};
+use kyper_profile::{Profile, StoredProfile, profile_path};
 use kyper_sim::prelude::*;
 use lightyear::prelude::client::Client;
 use lightyear::prelude::{MessageReceiver, MessageSender};
@@ -17,14 +15,7 @@ use crate::roster::MAX_LOCAL_PLAYERS;
 
 /// The profiles of the local players, by their place among the local players.
 #[derive(Resource)]
-pub(super) struct LocalProfiles(pub(super) Vec<LocalProfile>);
-
-pub(super) struct LocalProfile {
-    /// Where it is saved; `None` if there is nowhere, or its file didn't load (so it isn't
-    /// overwritten).
-    path: Option<PathBuf>,
-    pub(super) profile: Profile,
-}
+pub(super) struct LocalProfiles(pub(super) Vec<StoredProfile>);
 
 impl Default for LocalProfiles {
     fn default() -> Self {
@@ -33,28 +24,12 @@ impl Default for LocalProfiles {
                 .map(|index| {
                     let Some(path) = profile_path(index) else {
                         warn!("no place for profile {}: it won't be kept", index + 1);
-                        return LocalProfile {
-                            path: None,
-                            profile: Profile::default(),
-                        };
+                        return StoredProfile::unsaved(Profile::default());
                     };
-                    match Profile::load(&path) {
-                        Ok(mut profile) => {
-                            // Quitting a local game mid-match loses what was taken in.
-                            profile.forfeit_loadout();
-                            LocalProfile {
-                                path: Some(path),
-                                profile,
-                            }
-                        }
-                        Err(error) => {
-                            warn!("{}: {error}; playing without it", path.display());
-                            LocalProfile {
-                                path: None,
-                                profile: Profile::default(),
-                            }
-                        }
-                    }
+                    let mut stored = StoredProfile::load(path);
+                    // Quitting a local game mid-match loses what was taken in.
+                    stored.adjust(Profile::forfeit_loadout);
+                    stored
                 })
                 .collect(),
         )
@@ -65,34 +40,21 @@ impl Default for LocalProfiles {
 impl LocalProfiles {
     /// One player's, which no file keeps.
     pub(super) fn unsaved(profile: Profile) -> Self {
-        Self(vec![LocalProfile {
-            path: None,
-            profile,
-        }])
-    }
-}
-
-impl LocalProfile {
-    pub(super) fn save(&self) {
-        if let Some(path) = &self.path
-            && let Err(error) = self.profile.save(path)
-        {
-            warn!("{}: {error}", path.display());
-        }
+        Self(vec![StoredProfile::unsaved(profile)])
     }
 }
 
 /// The profile of the player of a game that joined a server, on its client entity, as the
 /// server last sent it.
 #[derive(Component, Debug, Clone)]
-pub(crate) struct ServerProfile(pub(crate) Profile);
+pub(crate) struct ServerProfile(pub(crate) OwnProfile);
 
 pub(super) fn receive_own_profile(
     mut clients: Query<(Entity, &mut MessageReceiver<OwnProfile>), With<Client>>,
     mut commands: Commands,
 ) {
     for (client, mut receiver) in &mut clients {
-        if let Some(OwnProfile(profile)) = receiver.receive().last() {
+        if let Some(profile) = receiver.receive().last() {
             commands.entity(client).insert(ServerProfile(profile));
         }
     }
@@ -114,16 +76,36 @@ impl Profiles<'_, '_> {
     /// none until the server sent it.
     pub(crate) fn get(&self, player: usize) -> Option<&Profile> {
         match *self.session {
-            net::Session::Local => self.local.0.get(player).map(|local| &local.profile),
-            net::Session::Join { client } => {
-                let profile = self
-                    .server_profiles
-                    .get(client)
-                    .ok()
-                    .map(|server| &server.0);
-                profile.filter(|_| player == 0)
-            }
+            net::Session::Local => self.local.0.get(player).map(StoredProfile::profile),
+            net::Session::Join { client } => self.on_server(client, player).map(|own| &own.profile),
         }
+    }
+
+    /// The profile the server sent this game, whose only player there is the first.
+    fn on_server(&self, client: Entity, player: usize) -> Option<&OwnProfile> {
+        let server_profile = self.server_profiles.get(client).ok();
+        server_profile
+            .map(|server| &server.0)
+            .filter(|_| player == 0)
+    }
+
+    /// Tells the `player`th local player that their earlier profile couldn't be read, and where
+    /// it is; `None` if there is nothing to tell.
+    pub(super) fn unreadable_notice(&self, player: usize) -> Option<String> {
+        let place = match *self.session {
+            net::Session::Local => {
+                let file = self.local.0.get(player)?.unreadable_file()?;
+                format!("IS KEPT IN {}", file.display())
+            }
+            net::Session::Join { client } => {
+                let own = self.on_server(client, player)?;
+                let file = own.unreadable_file.as_ref()?;
+                format!("IS KEPT ON THE SERVER AS {file}")
+            }
+        };
+        Some(format!(
+            "YOUR PROFILE COULDN'T BE READ, SO THIS IS A NEW ONE. THE OLD ONE {place}"
+        ))
     }
 
     /// What the ship of the `player`th local player is painted in.
@@ -143,10 +125,11 @@ impl Profiles<'_, '_> {
                 let Some(local) = self.local.0.get_mut(player) else {
                     return;
                 };
-                for request in requests {
-                    request.apply(&mut local.profile, &self.hold_config, &self.modules);
-                }
-                local.save();
+                local.change(|profile| {
+                    for request in requests {
+                        request.apply(profile, &self.hold_config, &self.modules);
+                    }
+                });
             }
             net::Session::Join { client } => {
                 if let Ok(mut sender) = self.senders.get_mut(client) {
@@ -156,5 +139,50 @@ impl Profiles<'_, '_> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+
+    use super::*;
+
+    #[test]
+    fn a_player_hears_where_their_unreadable_profile_is() {
+        let path = std::env::temp_dir().join(format!("kyper-notice-{}.ron", std::process::id()));
+        std::fs::write(&path, "not a profile").unwrap();
+        let mut world = World::new();
+        world.insert_resource(LocalProfiles(vec![
+            StoredProfile::load(path.clone()),
+            StoredProfile::unsaved(Profile::default()),
+        ]));
+        std::fs::remove_file(&path).unwrap();
+        world.init_resource::<net::Session>();
+        world.init_resource::<HoldConfig>();
+        world.init_resource::<ModuleConfig>();
+        let notices = |world: &mut World| {
+            let notices = |profiles: Profiles| [0, 1].map(|n| profiles.unreadable_notice(n));
+            world.run_system_once(notices).unwrap()
+        };
+        let [first, second] = notices(&mut world);
+        assert!(first.unwrap().contains(&path.display().to_string()));
+        assert_eq!(second, None);
+
+        // On a server it is about the profile there.
+        let client = world.spawn_empty().id();
+        world.insert_resource(net::Session::Join { client });
+        assert_eq!(notices(&mut world), [None, None], "nothing sent yet");
+        world.entity_mut(client).insert(ServerProfile(OwnProfile {
+            profile: Profile::default(),
+            unreadable_file: Some("iroh-1.broken-1.ron".into()),
+        }));
+        let [first, second] = notices(&mut world);
+        assert!(
+            first
+                .unwrap()
+                .ends_with("ON THE SERVER AS iroh-1.broken-1.ron")
+        );
+        assert_eq!(second, None);
     }
 }

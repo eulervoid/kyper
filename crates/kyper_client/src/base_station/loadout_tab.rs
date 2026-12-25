@@ -1839,7 +1839,7 @@ mod tests {
 
         fn loadout(&self) -> &Loadout {
             &self.app.world().resource::<LocalProfiles>().0[0]
-                .profile
+                .profile()
                 .loadout
         }
     }
@@ -1994,7 +1994,7 @@ mod tests {
         );
         let color = |bench: &Bench| {
             let profiles = bench.app.world().resource::<LocalProfiles>();
-            profiles.0[0].profile.ship_color
+            profiles.0[0].profile().ship_color
         };
         assert_eq!(bench.hints(cyan), [], "it is cyan already");
         assert_eq!(bench.hints(pink), [KeyHint::Confirm("PAINT")]);
@@ -2049,11 +2049,12 @@ mod tests {
             stashed.extend(things);
             let mut bench = Self::new(&stashed);
             let mut profiles = bench.app.world_mut().resource_mut::<LocalProfiles>();
-            let profile = &mut profiles.0[0].profile;
             let mut substances = Gear::default();
             substances.add(Thing::Substance(SubstanceKind::Brack), credits);
-            profile.stash.put(&substances);
-            profile.sell(Thing::Substance(SubstanceKind::Brack), u32::MAX);
+            profiles.0[0].change(|profile| {
+                profile.stash.put(&substances);
+                profile.sell(Thing::Substance(SubstanceKind::Brack), u32::MAX);
+            });
             let (row, slot) = (bench.row(worn()), bench.slot(ShipSlot::SternEngine));
             bench.confirm(row);
             bench.confirm(slot);
@@ -2063,7 +2064,7 @@ mod tests {
 
         fn stash(&self) -> &kyper_profile::Stash {
             &self.app.world().resource::<LocalProfiles>().0[0]
-                .profile
+                .profile()
                 .stash
         }
     }

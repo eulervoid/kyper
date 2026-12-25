@@ -11,12 +11,12 @@
 //! they took in, unless their run had ended: then they get their haul at the end like everyone.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
 use kyper_net::account::AccountId;
 use kyper_net::protocol::{LobbyChannel, OwnProfile, ProfileRequest};
-use kyper_profile::Profile;
+use kyper_profile::{Profile, StoredProfile};
 use kyper_sim::prelude::*;
 use lightyear::prelude::server::ClientOf;
 use lightyear::prelude::*;
@@ -53,12 +53,6 @@ pub struct Profiles {
     loaded: HashMap<AccountId, StoredProfile>,
 }
 
-struct StoredProfile {
-    /// Where it is saved; `None` if its file didn't load (so it isn't overwritten).
-    path: Option<PathBuf>,
-    profile: Profile,
-}
-
 impl Profiles {
     /// The profiles in `dir`, one file each.
     pub fn new(dir: impl Into<PathBuf>) -> Self {
@@ -75,47 +69,22 @@ impl Profiles {
 
     /// `player`'s profile: from their file, or a new one if they have none yet.
     pub fn profile(&mut self, player: AccountId) -> &Profile {
-        &self.stored(player).profile
+        self.stored(player).profile()
     }
 
     /// Changes `player`'s profile and saves it if that made a difference.
     pub fn change<R>(&mut self, player: AccountId, change: impl FnOnce(&mut Profile) -> R) -> R {
-        let stored = self.stored(player);
-        let before = stored.profile.clone();
-        let result = change(&mut stored.profile);
-        if stored.profile != before
-            && let Some(path) = &stored.path
-            && let Err(error) = stored.profile.save(path)
-        {
-            warn!("{}: {error}", path.display());
-        }
-        result
+        self.stored(player).change(change)
     }
 
     fn stored(&mut self, player: AccountId) -> &mut StoredProfile {
         let path = self.path(player);
-        self.loaded.entry(player).or_insert_with(|| load(path))
-    }
-}
-
-/// Loads the profile at `path`. A loadout still in a match goes back into the stash: the server
-/// that ran the match crashed.
-fn load(path: PathBuf) -> StoredProfile {
-    match Profile::load(&path) {
-        Ok(mut profile) => {
-            profile.return_loadout();
-            StoredProfile {
-                path: Some(path),
-                profile,
-            }
-        }
-        Err(error) => {
-            warn!("{}: {error}; the player plays without it", path.display());
-            StoredProfile {
-                path: None,
-                profile: Profile::default(),
-            }
-        }
+        self.loaded.entry(player).or_insert_with(|| {
+            let mut stored = StoredProfile::load(path);
+            // A loadout still in a match: the server that ran it crashed.
+            stored.adjust(Profile::return_loadout);
+            stored
+        })
     }
 }
 
@@ -141,14 +110,24 @@ enum HaulSource {
     Leaver(Haul),
 }
 
-/// Sends `player` their profile, if they are still linked through `client`.
+/// Sends the player linked through `client` their profile, if they still are.
 fn send_profile(
     senders: &mut Query<&mut MessageSender<OwnProfile>>,
     client: Entity,
-    profile: &Profile,
+    stored: &StoredProfile,
 ) {
     if let Ok(mut sender) = senders.get_mut(client) {
-        sender.send::<LobbyChannel>(OwnProfile(profile.clone()));
+        sender.send::<LobbyChannel>(own_profile(stored));
+    }
+}
+
+/// What a player gets to see of what the server keeps for them.
+fn own_profile(stored: &StoredProfile) -> OwnProfile {
+    // The name is enough to find it by, and the rest of the path is not the players' business.
+    let unreadable_file = stored.unreadable_file().and_then(Path::file_name);
+    OwnProfile {
+        profile: stored.profile().clone(),
+        unreadable_file: unreadable_file.map(|name| name.to_string_lossy().into_owned()),
     }
 }
 
@@ -159,7 +138,7 @@ fn send_profiles_to_new_players(
     mut senders: Query<&mut MessageSender<OwnProfile>>,
 ) {
     for (client, player) in &new_players {
-        send_profile(&mut senders, client, profiles.profile(player.0));
+        send_profile(&mut senders, client, profiles.stored(player.0));
     }
 }
 
@@ -193,7 +172,7 @@ fn receive_profile_requests(
                 request.apply(profile, &hold_config, &modules);
             }
         });
-        send_profile(&mut senders, client, profiles.profile(player.0));
+        send_profile(&mut senders, client, profiles.stored(player.0));
     }
 }
 
@@ -219,11 +198,11 @@ fn take_loadouts(
         let loadout = profiles.change(player.0, |profile| {
             profile.take_loadout(&hold_config, &modules)
         });
-        let profile = profiles.profile(player.0);
-        send_profile(&mut senders, controlled_by.owner, profile);
+        let stored = profiles.stored(player.0);
+        send_profile(&mut senders, controlled_by.owner, stored);
         settings
             .ship_colors
-            .insert(name.to_string(), profile.ship_color);
+            .insert(name.to_string(), stored.profile().ship_color);
         settings.loadouts.insert(name.to_string(), loadout);
         taken.push(TakenLoadout {
             player: player.0,
@@ -285,7 +264,7 @@ fn settle_profiles(
     let configs = (&*hold_config, &*modules);
     settle(&taken, results.as_deref(), configs, &mut profiles);
     for (client, player) in &players {
-        send_profile(&mut senders, client, profiles.profile(player.0));
+        send_profile(&mut senders, client, profiles.stored(player.0));
     }
     commands.remove_resource::<TakenLoadouts>();
 }
@@ -408,30 +387,25 @@ mod tests {
             &Profile::default(),
             "a new player"
         );
-
-        // An unreadable file is played around, never overwritten.
-        let unreadable = profiles.path(player(3));
-        std::fs::write(&unreadable, "not a profile").unwrap();
-        let mut profiles = Profiles::new(&dir);
-        profiles.change(player(3), |profile| *profile = stocked_profile());
-        assert_eq!(
-            std::fs::read_to_string(&unreadable).unwrap(),
-            "not a profile"
-        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn a_profile_is_saved_only_when_it_changed() {
-        let dir = temp_dir("unchanged");
+    fn a_player_hears_that_their_profile_could_not_be_read() {
+        let dir = temp_dir("unreadable");
         let mut profiles = Profiles::new(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(profiles.path(player(1)), "not a profile").unwrap();
+        let mut told = |n| own_profile(profiles.stored(player(n))).unreadable_file;
+        assert_eq!(told(1), Some(format!("{}.ron", player(1))));
+        assert_eq!(told(2), None);
+
         profiles.change(player(1), |profile| *profile = stocked_profile());
-        let path = profiles.path(player(1));
-        std::fs::remove_file(&path).unwrap();
-        profiles.change(player(1), |_| ());
-        assert!(!path.exists());
-        profiles.change(player(1), |profile| profile.ship_color = ShipColor::Lime);
-        assert!(path.exists());
+        let own = own_profile(profiles.stored(player(1)));
+        assert_eq!(own.profile, stocked_profile());
+        let aside = format!("{}.broken-1.ron", player(1));
+        assert_eq!(own.unreadable_file.as_ref(), Some(&aside));
+        assert!(dir.join(aside).exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

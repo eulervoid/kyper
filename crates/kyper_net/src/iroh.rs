@@ -148,17 +148,22 @@ pub fn load_or_create_secret_key(path: &Path) -> io::Result<SecretKey> {
     }
 }
 
-/// Writes the key readable by its owner only, replacing no file that is there.
+/// Writes the key readable by its owner only, replacing no file that is there. The file is there
+/// once it is complete, so a crash leaves no half a key.
 fn write_secret_key(path: &Path, secret_key: &SecretKey) -> io::Result<()> {
     use std::io::Write;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path)?.write_all(&secret_key.to_bytes())
+    // On the same file system, so it can move into place. `--key server.key` has an empty parent.
+    let dir = match path.parent() {
+        Some(dir) if dir != Path::new("") => dir,
+        _ => Path::new("."),
+    };
+    std::fs::create_dir_all(dir)?;
+    // Only its owner can read a `NamedTempFile`.
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(&secret_key.to_bytes())?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber(path)?;
+    Ok(())
 }
 
 /// Marks the endpoint a host or client opened as its child.
@@ -619,6 +624,16 @@ mod tests {
         let created = load_or_create_secret_key(&path).unwrap();
         let loaded = load_or_create_secret_key(&path).unwrap();
         assert_eq!(loaded.public(), created.public());
+        let other = SecretKey::generate();
+        assert!(write_secret_key(&path, &other).is_err(), "never replaced");
+        let files = std::fs::read_dir(&dir).unwrap().count();
+        assert_eq!(files, 1, "nothing temporary stays");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
 
         std::fs::write(&path, b"not a key").unwrap();
         assert!(load_or_create_secret_key(&path).is_err());

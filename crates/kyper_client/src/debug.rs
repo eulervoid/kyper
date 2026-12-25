@@ -149,7 +149,8 @@
 //!
 //! To measure frame cost: `KYPER_RENDER_STATS=1` logs the frame time every second, and in
 //! `KYPER_SCREENSHOT` runs renders as fast as it can instead of at 60 Hz, so in a release
-//! build `frame_time` shows what a frame costs. (Bevy's `RenderDiagnosticsPlugin` can't time
+//! build `frame_time` shows what a frame costs, on the CPU or the GPU, whichever takes longer
+//! (`debug/frames_in_flight.rs`). (Bevy's `RenderDiagnosticsPlugin` can't time
 //! passes on Metal, which has no timestamps inside encoders, and uncapped it runs out of
 //! counter sample buffers and loses the device.) `KYPER_NO_FOG=1` leaves the fog clouds
 //! undrawn, to compare. `KYPER_PIPELINE_REPORT=1` logs which pipelines compile in which
@@ -230,6 +231,7 @@ use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster};
 use crate::ui::{self, UiFont, colors};
 use crate::{GameState, LocalShip, LocalShips, net};
 
+mod frames_in_flight;
 mod motion_report;
 mod pipeline_report;
 mod tuning_panel;
@@ -261,6 +263,7 @@ pub fn plugin(app: &mut App) {
     app.add_plugins((
         EguiPlugin::default(),
         WorldInspectorPlugin::new().run_if(input_toggle_active(false, KeyCode::F1)),
+        frames_in_flight::plugin,
         motion_report::plugin,
         pipeline_report::plugin,
         tuning_panel::plugin,

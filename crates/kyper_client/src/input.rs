@@ -27,6 +27,7 @@ use kyper_sim::prelude::*;
 use kyper_sim::salvage::HatchContents;
 use lightyear::prelude::PredictionSystems;
 use lightyear::prelude::input::native::ActionState;
+use serde::{Deserialize, Serialize};
 
 use crate::bindings::{
     BoundInput, DeviceBindings, Reeling, SavedControls, ShipAction, ShipBindings,
@@ -490,7 +491,7 @@ impl Default for LightSwitch {
 
 /// How a local player steers (`docs/PLAN.md` §11.6): what the thrust stick (or WASD)
 /// means.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SteeringScheme {
     /// Twin-stick: push where to go; the hull turns that way.
     Absolute,
@@ -503,7 +504,8 @@ pub enum SteeringScheme {
 }
 
 /// The steering scheme of the local players on each kind of device. Set at the base station
-/// or in the in-match menu, or both at once with `KYPER_STEERING=absolute|relative|point`.
+/// or in the in-match menu, which `preferences` keeps between runs, or both at once for one run
+/// with `KYPER_STEERING=absolute|relative|point`.
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SteeringByDevice {
     pub keyboard_mouse: SteeringScheme,
@@ -520,13 +522,6 @@ impl Default for SteeringByDevice {
 }
 
 impl SteeringByDevice {
-    fn from_env() -> Option<Self> {
-        SteeringScheme::from_env().map(|scheme| Self {
-            keyboard_mouse: scheme,
-            gamepad: scheme,
-        })
-    }
-
     pub fn scheme(&self, device: InputDevice) -> SteeringScheme {
         match device {
             InputDevice::KeyboardMouse => self.keyboard_mouse,
@@ -536,7 +531,8 @@ impl SteeringByDevice {
 }
 
 impl SteeringScheme {
-    fn from_env() -> Option<Self> {
+    /// `KYPER_STEERING=absolute|relative|point`.
+    pub fn from_env() -> Option<Self> {
         match std::env::var("KYPER_STEERING").ok()?.as_str() {
             "absolute" => Some(SteeringScheme::Absolute),
             "relative" => Some(SteeringScheme::Relative),
@@ -730,7 +726,7 @@ pub fn plugin(app: &mut App) {
         .add_message::<ItemUsed>()
         .add_input_context::<PlayerController>()
         .init_resource::<SavedControls>()
-        .insert_resource(SteeringByDevice::from_env().unwrap_or_default())
+        .init_resource::<SteeringByDevice>()
         .add_systems(
             PreUpdate,
             (

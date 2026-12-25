@@ -35,7 +35,7 @@ rand_chacha.workspace = true
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 # Reads the letters on the buttons out of the pixel font (`icons/caps.rs`).
 skrifa = "0.44"
-# The controls file (`bindings.rs`).
+# The files of the controls and the preferences (`bindings.rs`, `preferences.rs`).
 serde.workspace = true
 ron = "0.12"
 # Only for `std`, which Bevy leaves off: without it, threads that compile shaders at the same

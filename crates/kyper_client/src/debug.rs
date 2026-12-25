@@ -28,8 +28,8 @@
 //! the first one has a gamepad (`KYPER_CONTROLLER`). `KYPER_PRESS=e,down,enter` presses those keys
 //! there one after the other, or on the results or the in-match menu, to check in a screenshot
 //! run where the focus goes (`up`, `down`, `left`, `right`, `enter`, `escape` or a letter; `wait`
-//! waits a second; `launch` holds the button that launches, for the rest of the run). `KYPER_PROFILE_DIR=<dir>` keeps the profiles
-//! and the identity key there instead of the user's data directory. `KYPER_STATION_TURN=<degrees>`
+//! waits a second; `launch` holds the button that launches, for the rest of the run). `KYPER_PROFILE_DIR=<dir>` keeps the profiles,
+//! the controls, the preferences and the identity key there instead of the user's data directory. `KYPER_STATION_TURN=<degrees>`
 //! holds the station beside the panel still, turned that far.
 //!
 //! `KYPER_SHIP=light|medium|heavy` sets the stock fitting of a local quickstart match's
@@ -40,7 +40,8 @@
 //! `KYPER_SHIP_COLOR=pink,lime` paints the ships of a local quickstart match's players, in
 //! their order (the names of `ShipColor`).
 //! `KYPER_STEERING=absolute|relative|point` presets the steering scheme of the local
-//! players, on keyboard and mouse as well as on gamepads.
+//! players, on keyboard and mouse as well as on gamepads. Like `KYPER_GRAPHICS` and
+//! `KYPER_RENDER_SCALE`, it goes before what is saved in `preferences.ron`, for this run only.
 //! `KYPER_CONTROLLER=xbox|playstation|switch` sets the type of every controller: what prompts
 //! call its buttons, and which ones confirm and cancel. In `KYPER_SCREENSHOT` runs the first
 //! local player then plays with a made-up one, so the prompts show with none connected, and

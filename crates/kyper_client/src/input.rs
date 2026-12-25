@@ -33,7 +33,7 @@ use crate::bindings::{
 };
 use crate::button_labels::PadButton;
 use crate::camera::ViewArea;
-use crate::device_takeover::DeviceTakeover;
+use crate::device_takeover::{DeviceReplaced, DeviceTakeover};
 use crate::inventory_overlay::{
     Beamed, BeamedStores, CursorOver, InventoryOverlay, Listing, OverlayCommand, OverlayControls,
     OverlayNodes,
@@ -971,13 +971,14 @@ fn spawn_ship_actions<'a>(
 }
 
 /// The ship of a player who is alone goes on with the device they took over with, and every
-/// ship with the inputs its player changed, or its gamepad's layout did. Whatever was held is let
+/// ship with the gamepad that replaced its player's lost one, the inputs its player changed, or its gamepad's layout did. Whatever was held is let
 /// go, and the buttons stay off until released, so the press that took over, or one that means
 /// something else now, does nothing. The lights, an open inventory overlay and a beam it
 /// locked stay as they are.
 fn follow_device(
     mut commands: Commands,
     roster: Res<Roster>,
+    mut replaced: MessageReader<DeviceReplaced>,
     device_bindings: DeviceBindings,
     mut controllers: Query<
         (
@@ -995,6 +996,7 @@ fn follow_device(
         With<PlayerController>,
     >,
 ) {
+    let replaced: Vec<_> = replaced.read().collect();
     for (
         controller,
         &old_device,
@@ -1010,7 +1012,10 @@ fn follow_device(
     {
         let device = match roster.local_players() {
             LocalPlayers::One(device) => device,
-            LocalPlayers::AddingSecond { .. } | LocalPlayers::Two { .. } => old_device,
+            LocalPlayers::AddingSecond { .. } => old_device,
+            LocalPlayers::Two { .. } => replaced
+                .iter()
+                .fold(old_device, |device, replaced| replaced.follow(device)),
         };
         let bindings = device_bindings.of_device(device);
         if (device, bindings) == (old_device, old_bindings) {
@@ -3120,6 +3125,44 @@ mod tests {
         assert!(!input(&app, ship).attach);
         set_trigger(&mut app, gamepad, south, 1.0);
         assert!(input(&app, ship).attach);
+    }
+
+    /// The second player's gamepad comes back as a new entity in a match.
+    #[test]
+    fn a_reconnected_gamepad_flies_its_players_ship() {
+        let (mut app, ship, lost) = app_with_takeover();
+        app.world_mut()
+            .resource_mut::<Roster>()
+            .add_second(InputDevice::Gamepad(lost));
+        let gamepad_ship = spawn_player(&mut app, InputDevice::Gamepad(lost));
+        set_left_stick(&mut app, lost, Vec2::X);
+        let thrust = |app: &App, ship| match input(app, ship).steering {
+            Steering::Absolute { thrust } => thrust,
+            steering => panic!("{steering:?}"),
+        };
+        assert_eq!(thrust(&app, gamepad_ship), Vec2::X);
+
+        app.world_mut().write_message(GamepadConnectionEvent::new(
+            lost,
+            GamepadConnection::Disconnected,
+        ));
+        app.update();
+        app.update();
+        assert_eq!(thrust(&app, gamepad_ship), Vec2::ZERO);
+
+        let InputDevice::Gamepad(returned) = connect_gamepad(&mut app) else {
+            unreachable!()
+        };
+        app.update();
+        let trigger = GamepadButton::RightTrigger2;
+        set_trigger(&mut app, returned, trigger, 1.0);
+        assert!(!input(&app, gamepad_ship).fire, "it only takes over");
+        set_left_stick(&mut app, returned, Vec2::Y);
+        assert_eq!(thrust(&app, gamepad_ship), Vec2::Y);
+        set_trigger(&mut app, returned, trigger, 0.0);
+        set_trigger(&mut app, returned, trigger, 1.0);
+        assert!(input(&app, gamepad_ship).fire);
+        assert!(!input(&app, ship).fire, "the keyboard player's");
     }
 
     /// In split-screen the one's choice leaves the other's buttons alone.

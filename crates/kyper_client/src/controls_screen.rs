@@ -28,7 +28,7 @@ use crate::GameState;
 use crate::base_station;
 use crate::bindings::{BindingSet, ControllerTypes, DeviceBindings, SavedControls, ShipBindings};
 use crate::button_labels::{ButtonCaps, ButtonLayout, ButtonLayouts, LayoutChoice};
-use crate::device_takeover::DeviceTakeover;
+use crate::device_takeover::{DeviceReplaced, DeviceTakeover};
 use crate::headline::{HeadlineKind, HeadlineSize, headline};
 use crate::input::{PlayerController, SteeringByDevice, SteeringScheme};
 use crate::key_hints::{KeyHint, hint_line};
@@ -278,10 +278,24 @@ fn close(mut screen: ResMut<ControlsScreen>) {
     *screen = ControlsScreen::Closed;
 }
 
-/// Alone, the player goes on with the device they used last.
-fn follow_player(roster: Option<Res<Roster>>, mut screen: ResMut<ControlsScreen>) {
-    if let Some(LocalPlayers::One(device)) = roster.map(|roster| roster.local_players())
-        && screen.opened().is_some_and(|open| open.viewer != device)
+/// Alone, the player goes on with the device they used last; one of two with the gamepad that
+/// replaced their lost one.
+fn follow_player(
+    roster: Res<Roster>,
+    mut replaced: MessageReader<DeviceReplaced>,
+    mut screen: ResMut<ControlsScreen>,
+) {
+    let Some(viewer) = screen.opened().map(|open| open.viewer) else {
+        return;
+    };
+    let device = match roster.local_players() {
+        LocalPlayers::One(device) => device,
+        LocalPlayers::AddingSecond { .. } => viewer,
+        LocalPlayers::Two { .. } => replaced
+            .read()
+            .fold(viewer, |device, replaced| replaced.follow(device)),
+    };
+    if device != viewer
         && let Some(open) = screen.opened_mut()
     {
         open.viewer = device;

@@ -106,6 +106,24 @@ impl Roster {
         }
     }
 
+    /// The player whose gamepad `lost` is gone goes on with `replacement`.
+    pub fn replace_device(&mut self, lost: InputDevice, replacement: InputDevice) {
+        match &mut self.local_players {
+            LocalPlayers::One(first) | LocalPlayers::AddingSecond { first } => {
+                if *first == lost {
+                    *first = replacement;
+                }
+            }
+            LocalPlayers::Two { first, second } => {
+                if *first == lost {
+                    *first = replacement;
+                } else if *second == lost {
+                    *second = replacement;
+                }
+            }
+        }
+    }
+
     /// The next other device used is a second player's.
     pub fn start_adding_second(&mut self) {
         if let LocalPlayers::One(first) = self.local_players {

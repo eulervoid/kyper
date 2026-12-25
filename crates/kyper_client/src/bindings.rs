@@ -514,8 +514,8 @@ impl ShipBindings {
 }
 
 /// Which controller a type was chosen for. Two of the same model can't be told apart between
-/// runs, so they share it.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+/// runs, so they share it. As a component of a gamepad it stays when the gamepad disconnects.
+#[derive(Component, Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ControllerModel {
     name: String,
     vendor_id: Option<u16>,
@@ -523,7 +523,7 @@ pub struct ControllerModel {
 }
 
 impl ControllerModel {
-    fn new(name: &Name, gamepad: &Gamepad) -> Self {
+    pub(crate) fn new(name: &Name, gamepad: &Gamepad) -> Self {
         Self {
             name: name.to_string(),
             vendor_id: gamepad.vendor_id(),
@@ -804,8 +804,9 @@ pub struct ControllerTypes<'w, 's> {
 
 impl ControllerTypes<'_, '_> {
     pub fn choose(&mut self, entity: Entity, choice: LayoutChoice) {
-        self.commands.entity(entity).insert(choice);
+        // A gamepad that just disconnected may be gone.
         if let Ok((name, gamepad)) = self.gamepads.get(entity) {
+            self.commands.entity(entity).insert(choice);
             let model = ControllerModel::new(name, gamepad);
             self.controls.set_controller_type(model, choice);
         }

@@ -448,7 +448,7 @@ pub(crate) fn run_clamps(
             &Rotation,
             &LinearVelocity,
             (&ShipStats, &ShipOutput),
-            (&Hold, &Survey),
+            (Option<&Hold>, &Survey),
             &mut Exposure,
             Has<ShipInactive>,
         ),

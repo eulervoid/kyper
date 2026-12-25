@@ -35,8 +35,8 @@ pub struct ServerContact {
 }
 
 /// The link (on the server) of the client that what a ship knows goes to: its
-/// [`ServerContacts`] and [`ServerFinds`], what its scanner bow found out ([`CargoScan`]) and
-/// that it was scanned itself ([`LastScanned`]).
+/// [`ServerContacts`] and [`ServerFinds`], what is in its [`Hold`], what its scanner bow found
+/// out ([`CargoScan`]) and that it was scanned itself ([`LastScanned`]).
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 #[component(immutable)]
 pub struct KnowledgeOwner(pub Entity);
@@ -44,7 +44,7 @@ pub struct KnowledgeOwner(pub Entity);
 // Decided by the link alone; links carry no `KnowledgeOwner`.
 impl VisibilityFilter for KnowledgeOwner {
     type ClientComponent = Self;
-    type Scope = (ServerContacts, ServerFinds, CargoScan, LastScanned);
+    type Scope = (ServerContacts, ServerFinds, Hold, CargoScan, LastScanned);
 
     fn is_visible(&self, client: Entity, _: Option<&Self>) -> bool {
         self.0 == client

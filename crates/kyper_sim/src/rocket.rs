@@ -110,14 +110,13 @@ pub(crate) fn launch_rockets(
             &LinearVelocity,
             &Turret,
             &ShipStats,
-            &mut Hold,
+            Option<&mut Hold>,
             &mut Exposure,
         ),
         (With<Ship>, Without<ShipInactive>),
     >,
 ) {
-    for (ship, input, previous, position, velocity, turret, stats, mut hold, mut exposure) in
-        &mut ships
+    for (ship, input, previous, position, velocity, turret, stats, hold, mut exposure) in &mut ships
     {
         let (item, kind, burst) = match pressed_item(input, previous) {
             Some(item @ ItemKind::Rocket) => {
@@ -128,7 +127,7 @@ pub(crate) fn launch_rockets(
             }
             _ => continue,
         };
-        if !hold.remove_item(item) {
+        if !hold.is_none_or(|mut hold| hold.remove_item(item)) {
             continue;
         }
         let direction = turret.direction();

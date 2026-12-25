@@ -351,7 +351,12 @@ pub(crate) fn transfer_canisters(
     config: Res<CanisterConfig>,
     hold_config: Res<HoldConfig>,
     mut ships: Query<
-        (&ShipInput, &TractorBeam, &mut Hold, &mut CanisterMounts),
+        (
+            &ShipInput,
+            &TractorBeam,
+            Option<&mut Hold>,
+            &mut CanisterMounts,
+        ),
         (With<Ship>, Without<ShipInactive>),
     >,
     synthesizer_config: Res<SynthesizerConfig>,
@@ -390,16 +395,23 @@ pub(crate) fn transfer_canisters(
         let has_room = room_in_store.map_or(substances.units() < config.capacity, |room| room > 0);
         match transfer {
             CanisterTransfer::Fill if has_room => {
-                let unit = hold.take_substances_of(kind, 1);
+                let unit = hold.as_mut().map_or(Substances::of(kind, 1), |hold| {
+                    hold.take_substances_of(kind, 1)
+                });
                 if !unit.is_empty() {
                     substances.add(unit);
                 }
             }
             CanisterTransfer::Empty
-                if hold.room_for_substances(&hold_config) > 0 && substances.units_of(kind) > 0 =>
+                if substances.units_of(kind) > 0
+                    && hold
+                        .as_ref()
+                        .is_none_or(|hold| hold.room_for_substances(&hold_config) > 0) =>
             {
                 let unit = substances.take_of(kind, 1);
-                hold.add_substances(unit, &hold_config);
+                if let Some(hold) = &mut hold {
+                    hold.add_substances(unit, &hold_config);
+                }
             }
             CanisterTransfer::Fill | CanisterTransfer::Empty => {}
         }

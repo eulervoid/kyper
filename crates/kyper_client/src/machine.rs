@@ -83,7 +83,9 @@ fn update_prompts(
 ) {
     let content = |ship: Entity| {
         let (name, beam, clamp, hold, packing) = ships.get(ship).ok()?;
-        let to_pack = machine_to_pack(beam, hold, &hold_config, |entity| machines.get(entity).ok());
+        let to_pack = machine_to_pack(beam, Some(hold), &hold_config, |entity| {
+            machines.get(entity).ok()
+        });
         let (entity, machine) = match to_pack {
             Ok(to_pack) => to_pack,
             // The canister's prompt says what to do with a synthesizer that isn't (`canister`).

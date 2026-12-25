@@ -2670,7 +2670,7 @@ fn draw_beams<const VIEW: usize>(
     config: Res<BeamConfig>,
     holders: Query<(Entity, &TractorBeam, &BeamClarity, &Transform)>,
     targets: Query<&Transform>,
-    holds: Query<(&Hold, &Salvage)>,
+    holds: Query<(Option<&Hold>, &Salvage)>,
     hold_config: Res<HoldConfig>,
     inputs: Query<&ShipInput>,
     stores: BeamedStores,
@@ -2739,13 +2739,15 @@ fn draw_beams<const VIEW: usize>(
                 let (filling, emptying) = match (transfer, stores.get(target), hold) {
                     (Some((_, transfer, kind)), Some(store), Some((hold, _))) => match transfer {
                         CanisterTransfer::Fill => (
-                            hold.substances().units_of(kind) > 0 && store.takes(kind),
+                            hold.is_none_or(|hold| hold.substances().units_of(kind) > 0)
+                                && store.takes(kind),
                             false,
                         ),
                         CanisterTransfer::Empty => (
                             false,
                             store.substances.units_of(kind) > 0
-                                && hold.room_for_substances(&hold_config) > 0,
+                                && hold
+                                    .is_none_or(|hold| hold.room_for_substances(&hold_config) > 0),
                         ),
                     },
                     _ => (false, false),

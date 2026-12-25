@@ -149,7 +149,9 @@ fn explain_refused_attaching(
             Ok(_) => continue,
             Err(refusal) => refusal_text(refusal),
         };
-        match machine_to_pack(beam, hold, &hold_config, |entity| machines.get(entity).ok()) {
+        match machine_to_pack(beam, Some(hold), &hold_config, |entity| {
+            machines.get(entity).ok()
+        }) {
             Ok(_) => continue,
             Err(PackRefusal::NoRoom(kind)) => {
                 notices.write(HudNotice {

@@ -80,12 +80,13 @@ pub(crate) struct SeenItemUse {
 }
 
 /// A use that ended took effect if it used the item up: leaving play cancels it and keeps
-/// the item, and one thrown out of the hold meanwhile was gone before.
+/// the item, and one thrown out of the hold meanwhile was gone before. Of a rival, whose hold a
+/// client doesn't know, every use that ended in play counts.
 pub(crate) fn detect_item_effects(
     mut ships: Query<(
         Entity,
         (&ItemUse, Option<&ConfirmedHistory<ItemUse>>),
-        (&Hold, Option<&ConfirmedHistory<Hold>>),
+        Option<(&Hold, Option<&ConfirmedHistory<Hold>>)>,
         (Has<ShipInactive>, Option<&ConfirmedHistory<ShipInactive>>),
         Option<&mut SeenItemUse>,
     )>,
@@ -93,11 +94,15 @@ pub(crate) fn detect_item_effects(
     mut commands: Commands,
 ) {
     for (ship, item_use, hold, inactive, seen) in &mut ships {
-        let (Some(&item_use), Some(hold)) = (
-            confirmed_state(item_use.0, item_use.1),
-            confirmed_state(hold.0, hold.1),
-        ) else {
+        let Some(&item_use) = confirmed_state(item_use.0, item_use.1) else {
             continue;
+        };
+        let hold = match hold {
+            Some((hold, confirmed)) => match confirmed_state(hold, confirmed) {
+                Some(hold) => Some(hold),
+                None => continue,
+            },
+            None => None,
         };
         // A ship that is destroyed spills its hold, which would look like using it up.
         let inactive = inactive.0
@@ -108,7 +113,7 @@ pub(crate) fn detect_item_effects(
             item_use,
             count: match item_use {
                 ItemUse::Idle => 0,
-                ItemUse::Using { kind, .. } => hold.count(kind),
+                ItemUse::Using { kind, .. } => hold.map_or(0, |hold| hold.count(kind)),
             },
         };
         let Some(mut seen) = seen else {
@@ -117,7 +122,7 @@ pub(crate) fn detect_item_effects(
         };
         if let ItemUse::Using { kind, .. } = seen.item_use
             && item_use != seen.item_use
-            && hold.count(kind) < seen.count
+            && hold.is_none_or(|hold| hold.count(kind) < seen.count)
             && !inactive
         {
             effects.write(ItemTookEffect { ship, kind });

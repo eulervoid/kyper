@@ -1086,7 +1086,7 @@ fn fill_strips(
         &mut MeshMaterial3d<SceneMaterial>,
     )>,
     materials: Res<FillMaterials>,
-    ships: Query<&Hold>,
+    ships: Query<&HoldFill>,
     transports: Query<&Transport>,
     canisters: Query<&Canister>,
     mounted_canisters: Query<&MountedCanisterModel>,
@@ -1101,8 +1101,8 @@ fn fill_strips(
     for (fill, parent, mut transform, mut visibility, mut material) in &mut fills {
         // Of the whole the pods share, in order.
         let pod_share = |filled: f32| filled * fill.pods as f32 - fill.index as f32;
-        let (share, shown) = if let Ok(hold) = ships.get(parent.parent()) {
-            (pod_share(hold.fill(&hold_config)), None)
+        let (share, shown) = if let Ok(hold_fill) = ships.get(parent.parent()) {
+            (pod_share(hold_fill.share()), None)
         } else if let Ok(transport) = transports.get(parent.parent()) {
             let container = transport.containers.get(fill.index);
             let substances = container.map_or(Substances::NONE, |container| container.substances());

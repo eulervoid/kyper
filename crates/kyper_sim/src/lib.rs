@@ -126,13 +126,14 @@ pub mod prelude {
     pub use crate::fog::{FogBlob, FogCloud, FogConfig, FogKind};
     pub use crate::grappler::{Grappler, GrapplerConfig};
     pub use crate::guards::{
-        AttackRole, DataCoreOdds, GuardAlert, GuardArrival, GuardConfig, GuardContact, GuardIntel,
-        GuardOrder, GuardPilot, GuardProbe, GuardRole, GuardSchedule, GuardScout, GuardScoutConfig,
-        GuardShip, GuardSquad, GuardStageConfig, IntelSource, NextGuardAlert, SquadTask,
-        guard_scout_bundle, spawn_guard_probe, spawn_guard_ship, spawn_squad_at,
+        AttackRole, DataCoreAboard, DataCoreOdds, GuardAlert, GuardArrival, GuardConfig,
+        GuardContact, GuardIntel, GuardOrder, GuardPilot, GuardProbe, GuardRole, GuardSchedule,
+        GuardScout, GuardScoutConfig, GuardShip, GuardSquad, GuardStageConfig, IntelSource,
+        NextGuardAlert, SquadTask, guard_scout_bundle, spawn_guard_probe, spawn_guard_ship,
+        spawn_squad_at,
     };
     pub use crate::health::{DamageKind, Health, HitArea, HitZone, HitZones, Shield, ShieldBroken};
-    pub use crate::hold::{Hold, HoldConfig, Thing, kilograms};
+    pub use crate::hold::{Hold, HoldConfig, HoldFill, Thing, kilograms};
     pub use crate::impact::ImpactConfig;
     pub use crate::input::{CarriedCanister, InventoryAction, PointHeading, ShipInput, Steering};
     pub use crate::inventory::InventoryConfig;

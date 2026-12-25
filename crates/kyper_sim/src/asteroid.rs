@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::f32::consts::TAU;
 
 use avian2d::prelude::*;
@@ -536,7 +537,9 @@ pub(crate) fn plugin(app: &mut App) {
         .register_type::<AsteroidFieldConfig>()
         .init_resource::<AsteroidFieldConfig>()
         .init_resource::<AsteroidModels>()
+        .init_resource::<BrokenRocks>()
         .add_observer(build_rock)
+        .add_observer(keep_broken_rock)
         .add_systems(
             FixedUpdate,
             (
@@ -556,10 +559,36 @@ pub(crate) fn plugin(app: &mut App) {
         );
 }
 
+/// The meshes of the last few rocks to despawn, for [`build_rock`] to carve their pieces from.
+/// A rock is gone by the time its pieces spawn, on the server ([`split_asteroids`]) and on
+/// network clients, where replication applies a tick's despawns first.
+#[derive(Resource, Default)]
+struct BrokenRocks(VecDeque<RockMesh>);
+
+impl BrokenRocks {
+    /// More than a big explosion breaks at once.
+    const CAPACITY: usize = 16;
+}
+
+fn keep_broken_rock(
+    trigger: On<Despawn<RockMesh>>,
+    meshes: Query<&RockMesh>,
+    mut broken: ResMut<BrokenRocks>,
+) {
+    let Ok(mesh) = meshes.get(trigger.entity) else {
+        return;
+    };
+    if broken.0.len() == BrokenRocks::CAPACITY {
+        broken.0.pop_front();
+    }
+    broken.0.push_back(mesh.clone());
+}
+
 /// Builds an asteroid's mesh from its shape, and its slices from the mesh: the
 /// cross-section is its collider (Avian recomputes the mass from it) and blocks light and
 /// sight, the part above the plane casts its star shadow (PLAN §7.4). Rebuilt whenever the
-/// shape changes (chips), carving only the new cuts. An observer rather than part of
+/// shape changes (chips), carving only the new cuts; a new piece of a rock starts from that
+/// rock's mesh. An observer rather than part of
 /// [`asteroid_bundle`], so replicated asteroids on network clients get it too.
 ///
 /// A rock whose mesh can't be built (an unknown model, or cuts that leave nothing by
@@ -568,12 +597,22 @@ pub(crate) fn plugin(app: &mut App) {
 fn build_rock(
     trigger: On<Insert<AsteroidShape>>,
     rocks: Query<(&AsteroidShape, Option<&RockMesh>)>,
+    meshes: Query<&RockMesh>,
+    broken: Res<BrokenRocks>,
     models: Res<AsteroidModels>,
     mut commands: Commands,
 ) {
-    let Ok((shape, previous)) = rocks.get(trigger.entity) else {
+    let Ok((shape, own_mesh)) = rocks.get(trigger.entity) else {
         return;
     };
+    // Of the rocks a new piece lies in, the one with the most cuts leaves the fewest to make.
+    let previous = own_mesh.or_else(|| {
+        meshes
+            .iter()
+            .chain(&broken.0)
+            .filter(|mesh| mesh.contains(shape))
+            .max_by_key(|mesh| mesh.cut_count())
+    });
     let mesh = RockMesh::new(shape, &models, previous);
     let section = mesh
         .as_ref()

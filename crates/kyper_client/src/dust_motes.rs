@@ -51,9 +51,9 @@ pub struct DustMoteLooks {
 impl Default for DustMoteLooks {
     fn default() -> Self {
         Self {
-            density: 0.25,
+            density: 0.15,
             layers: [-12.0, 1.0, 12.0],
-            brightness: 4.0,
+            brightness: 1.0,
         }
     }
 }

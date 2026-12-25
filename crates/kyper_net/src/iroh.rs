@@ -574,23 +574,6 @@ mod tests {
     }
 
     #[test]
-    fn the_hosts_link_knows_the_clients_endpoint() {
-        let mut app = app();
-        let secret_key = SecretKey::generate();
-        let endpoint_id = secret_key.public();
-        let (_, _, link) = linked_pair_with(&mut app, secret_key);
-        let world = app.world();
-        assert_eq!(
-            world.get::<RemoteEndpointId>(link),
-            Some(&RemoteEndpointId(endpoint_id))
-        );
-        assert_eq!(
-            world.get::<RemoteId>(link).map(|remote| remote.0),
-            Some(peer_id(endpoint_id))
-        );
-    }
-
-    #[test]
     fn a_host_refuses_a_client_of_another_version() {
         let mut app = app();
         let (_, host_addr) = open_host(&mut app);
@@ -642,10 +625,20 @@ mod tests {
     }
 
     #[test]
-    fn datagrams_go_both_ways() {
+    fn a_link_knows_its_client_and_carries_datagrams_both_ways() {
         let mut app = app();
-        let (_, client, link) = linked_pair(&mut app);
+        let secret_key = SecretKey::generate();
+        let endpoint_id = secret_key.public();
+        let (_, client, link) = linked_pair_with(&mut app, secret_key);
         let world = app.world_mut();
+        assert_eq!(
+            world.get::<RemoteEndpointId>(link),
+            Some(&RemoteEndpointId(endpoint_id))
+        );
+        assert_eq!(
+            world.get::<RemoteId>(link).map(|remote| remote.0),
+            Some(peer_id(endpoint_id))
+        );
         assert_eq!(world.get::<Link>(link).unwrap().mtu(), IROH_MTU);
         world
             .get_mut::<Link>(client)

@@ -7484,6 +7484,32 @@ fn ai_burns_an_enemy_with_the_laser_continuously() {
     );
 }
 
+/// With the mining laser, too, an AI opens fire only after its reaction time, though its turret
+/// is on the enemy before.
+#[test]
+fn ai_reacts_before_it_burns_an_enemy_with_the_laser() {
+    let mut app = empty_app();
+    app.world_mut().resource_mut::<AiConfig>().aim_error = 0.0;
+    let pilot = spawn_test_ai(&mut app, Vec2::ZERO);
+    fit_weapon(&mut app, pilot, WeaponKind::MiningLaser);
+    let enemy = spawn_test_ship(&mut app, Vec2::new(0.0, 12.0));
+    fit_weapon(&mut app, enemy, WeaponKind::MiningLaser);
+    run_until(&mut app, 32, |app| {
+        matches!(ai_goal(app, pilot), AiGoal::Engage { .. })
+    });
+    let AiGoal::Engage { fire_from_tick, .. } = ai_goal(&app, pilot) else {
+        panic!("{:?}", ai_goal(&app, pilot))
+    };
+    let fires = |app: &mut App| app.world().get::<ShipInput>(pilot).unwrap().fire;
+    run_until(&mut app, 64 * 3, fires);
+    assert!(fires(&mut app), "it does open fire");
+    assert!(
+        tick(&app) >= fire_from_tick,
+        "fires at tick {}, before {fire_from_tick}",
+        tick(&app)
+    );
+}
+
 /// An AI fights with the best weapon it carries.
 #[test]
 fn ai_swaps_to_its_best_weapon_to_fight() {

@@ -1036,6 +1036,9 @@ mod tests {
                     let to = openings.point(centre + to_along, -side * 50.0);
                     let mut here = from;
                     for _ in 0..2000 {
+                        if here == to {
+                            break;
+                        }
                         let target = openings.waypoint(here, to, 4.0, &arena).unwrap_or(to);
                         here += (target - here).clamp_length_max(0.5);
                         for part in &sections {

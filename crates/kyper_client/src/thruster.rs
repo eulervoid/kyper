@@ -7,7 +7,8 @@
 //! when strafing and turning. Any body can use this: give it a layout and a `Propulsion`.
 //!
 //! Each flame also casts a blue pool of light (`LightPool`) as strong as it burns, so
-//! thrusting lights up the rocks and smoke around a ship.
+//! thrusting lights up the rocks and smoke around a ship. Flames show even if their ship is
+//! hidden (PLAN §7.3).
 
 use avian2d::prelude::Rotation;
 use bevy::{
@@ -18,6 +19,7 @@ use bevy::{
 use kyper_sim::prelude::*;
 use kyper_sim::ship_stats::{FLAME_FLICKER, FLAME_LENGTH, FLAME_WIDTH, output_share};
 
+use crate::glimpse::shines_by_itself;
 use crate::lighting::{
     LightPool, SceneBuffers, SceneMaterial, SightFog, additive_glow, scene_material,
 };
@@ -202,7 +204,7 @@ fn add_flames(
             }
         }
         let glow = |color: LinearRgba| {
-            scene_material(&scene_buffers, additive_glow(color), SightFog::Fogged)
+            scene_material(&scene_buffers, additive_glow(color), SightFog::Covered)
         };
         let flame_color = thrusters.color.mix(&Color::WHITE, 0.1).to_linear() * 2.5;
         let flame_material = materials.add(glow(flame_color));
@@ -222,6 +224,7 @@ fn add_flames(
                         .with_rotation(Quat::from_rotation_z(Vec2::Y.angle_to(thruster.exhaust)))
                         .with_scale(Vec3::ZERO),
                     Visibility::Hidden,
+                    shines_by_itself(),
                     LightPool {
                         radius: ENGINE_LIGHT_RADIUS * thruster.size.sqrt(),
                         brightness: 0.0,

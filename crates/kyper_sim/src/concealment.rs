@@ -3,6 +3,8 @@
 //! a share off. An observer sees a target when its [`Optics`], at that distance, beat the
 //! target's concealment against it ([`Optics::reach`]); `update_sight` applies the rule.
 
+use std::ops::Range;
+
 use avian2d::prelude::*;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -195,15 +197,78 @@ impl Surroundings<'_, '_> {
         })
     }
 
-    /// Whether an observer at `observer` has the tractor beam from `from` to `to` in view: a
-    /// part of it within `range` (m) that no cross-section hides. A beam shines by itself,
-    /// so shadow and fog don't hide it. It is then to be seen, not its holder nor what it
-    /// holds (PLAN §7.3).
-    pub fn beam_shows(&self, from: Vec2, to: Vec2, observer: Vec2, range: f32) -> bool {
+    /// The parts of the tractor beam from `from` to `to` that an observer at `observer` has in
+    /// view, as shares of the way: what a client draws of it. A beam shines by itself, so shadow and
+    /// fog don't hide it, only cross-sections and the distance (`range`, m).
+    pub fn beam_in_view(
+        &self,
+        from: Vec2,
+        to: Vec2,
+        observer: Vec2,
+        range: f32,
+    ) -> Vec<Range<f32>> {
         let filter = SpatialQueryFilter::default();
-        beam_spots(from, to).any(|spot| {
+        let length = from.distance(to);
+        // Its very end lies on the surface of what it holds and might count as hidden by it.
+        let last = 1.0 - (BEAM_END_GAP / length.max(1e-3)).min(0.5);
+        let shows = |share: f32| {
+            let spot = from.lerp(to, share.min(last));
             observer.distance_squared(spot) <= range * range
                 && !self.blocked(observer, spot, &filter)
+        };
+        let count = (length / BEAM_PART_SPACING).ceil().max(1.0) as usize;
+        let mut parts: Vec<Range<f32>> = Vec::new();
+        let mut before: Option<(f32, bool)> = None;
+        for share in (0..=count).map(|index| index as f32 / count as f32) {
+            let is_seen = shows(share);
+            // Where it comes into view, or goes out of it, between the two spots.
+            let edge = before.filter(|&(_, was_seen)| was_seen != is_seen).map(
+                |(share_before, was_seen)| {
+                    let (mut near, mut far) = (share_before, share);
+                    for _ in 0..BEAM_EDGE_STEPS {
+                        let middle = 0.5 * (near + far);
+                        if shows(middle) == was_seen {
+                            near = middle;
+                        } else {
+                            far = middle;
+                        }
+                    }
+                    0.5 * (near + far)
+                },
+            );
+            match parts.last_mut() {
+                Some(part) if before.is_some_and(|(_, was_seen)| was_seen) => {
+                    part.end = edge.unwrap_or(share);
+                }
+                Some(_) | None if is_seen => parts.push(edge.unwrap_or(share)..share),
+                Some(_) | None => {}
+            }
+            before = Some((share, is_seen));
+        }
+        parts
+    }
+
+    /// Whether an observer at `observer` sees any of what shines from `from` to `to` (a flame or
+    /// flash at a point, a shot's way, a laser or tractor beam) and lights what lies within `reach`
+    /// (m) of it: a spot of it or one it lights within `range` (m) that nothing hides. It is then to be
+    /// seen, not what gives it off (PLAN §7.3).
+    pub fn glow_shows(&self, glow: Glow, observer: Vec2, range: f32) -> bool {
+        let filter = SpatialQueryFilter::default();
+        let seen = |spot: Vec2| {
+            observer.distance_squared(spot) <= range * range
+                && !self.blocked(observer, spot, &filter)
+        };
+        let Glow { from, to, reach } = glow;
+        spots_along(from, to, reach.max(GLOW_SPOT_SPACING)).any(|source| {
+            observer.distance(source) <= range + reach
+                && (seen(source)
+                    || reach > 0.0
+                        && (0..GLOW_SPOTS).any(|index| {
+                            let angle = std::f32::consts::TAU * index as f32 / GLOW_SPOTS as f32;
+                            let spot =
+                                source + Vec2::from_angle(angle) * reach * GLOW_SPOT_DISTANCE;
+                            seen(spot) && !self.blocked(source, spot, &filter)
+                        }))
         })
     }
 
@@ -214,15 +279,49 @@ impl Surroundings<'_, '_> {
     }
 }
 
-/// Longest distance (m) between the spots [`Surroundings::beam_shows`] checks along a beam.
-const BEAM_SPOT_SPACING: f32 = 2.0;
+/// Longest distance (m) between the spots [`Surroundings::glow_shows`] checks along a glow that
+/// lights less than that round it.
+const GLOW_SPOT_SPACING: f32 = 2.0;
 
-/// Spots spread evenly along a beam. None sits at its very end, which lies on the surface of
-/// what it holds and might count as hidden by it.
-fn beam_spots(from: Vec2, to: Vec2) -> impl Iterator<Item = Vec2> {
-    let count = (from.distance(to) / BEAM_SPOT_SPACING).ceil().max(1.0) as usize;
+/// Spots at most `spacing` (m) apart, the first and the last half of that from the ends: a beam's
+/// end lies on the surface of what it holds and might count as hidden by it.
+fn spots_along(from: Vec2, to: Vec2, spacing: f32) -> impl Iterator<Item = Vec2> {
+    let count = (from.distance(to) / spacing).ceil().max(1.0) as usize;
     (0..count).map(move |index| from.lerp(to, (index as f32 + 0.5) / count as f32))
 }
+
+/// How [`Surroundings::beam_in_view`] finds the parts: it checks spots at most this far (m)
+/// apart, halves the way between two this often where the beam comes into view or goes out of it
+/// (to 2 cm), and stops this far (m) short of the beam's end.
+const BEAM_PART_SPACING: f32 = 1.0;
+const BEAM_EDGE_STEPS: usize = 6;
+const BEAM_END_GAP: f32 = 0.05;
+
+/// Something that shines by itself for a moment, or as long as something acts: what
+/// [`Surroundings::glow_shows`] looks for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Glow {
+    pub from: Vec2,
+    /// The same as `from` for a point.
+    pub to: Vec2,
+    /// How far (m) its light falls. 0 for what lights nothing but shows itself.
+    pub reach: f32,
+}
+
+impl Glow {
+    pub fn at(point: Vec2, reach: f32) -> Self {
+        Self {
+            from: point,
+            to: point,
+            reach,
+        }
+    }
+}
+
+/// How many spots round each of its own a [`Glow`] is taken to light, and how far out, as a share
+/// of its reach: at the reach itself hardly any light is left.
+const GLOW_SPOTS: usize = 6;
+const GLOW_SPOT_DISTANCE: f32 = 0.6;
 
 pub(crate) fn plugin(app: &mut App) {
     app.register_type::<ConcealmentConfig>()

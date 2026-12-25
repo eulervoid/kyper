@@ -1,11 +1,9 @@
 //! The game's lamps as Bevy lights (PLAN §7.4). A sim `LightSource` (ship lights, flares, sentry
 //! searchlights, mining rigs' work lights) shines as a `PointLight` (its pool) and a `SpotLight` (its cone); a
 //! client `LightPool` (flashes, engines, projectiles, the laser's spot, shield bursts) as a
-//! `PointLight`. Both are children of what gives them off and take its `MeshTag`: each view
-//! scales the light by how clearly it draws the owner (`slice_visibility.wesl`). A pool takes
-//! its owner's render layers too, so only the views that draw the owner get its light. A
-//! `LightSource`'s lamps are on every view's: one that doesn't draw the owner still draws the
-//! light where its ship sees it ([`LampShows::InSight`]). Their shape is the
+//! `PointLight`. Both are children of what gives them off, but on every view's render layers,
+//! whatever views draw that: each view draws their light wherever its ship sees what they
+//! light (`lamp_shown` in `slice_visibility.wesl`, PLAN §7.3). Their shape is the
 //! sim's (`kyper_sim::Lamp`), so what looks lit is lit: they shine from their owner, in the
 //! plane, softened near their source as the sim's lamps are ([`PlaneLamp`]).
 //!
@@ -17,14 +15,16 @@
 use std::f32::consts::PI;
 
 use bevy::{
-    app::PropagateOver, camera::visibility::RenderLayers, prelude::*, transform::TransformSystems,
+    app::{Propagate, PropagateOver},
+    camera::visibility::RenderLayers,
+    prelude::*,
+    transform::TransformSystems,
 };
 use kyper_sim::prelude::*;
 
 use super::{
     DEPOT_LIGHT_COLOR, FLARE_LIGHT_COLOR, LightPool, RIG_LIGHT_COLOR, SHIP_LIGHT_COLOR,
-    SYNTHESIZER_LIGHT_COLOR,
-    slice_rows::{LampShows, PlaneLamp},
+    SYNTHESIZER_LIGHT_COLOR, slice_rows::PlaneLamp,
 };
 use crate::camera::FollowCamera;
 use crate::graphics::GraphicsMode;
@@ -167,7 +167,6 @@ fn shine_sim_lights(
             };
             lamp.set_if_neq(PlaneLamp {
                 softening: pool.softening,
-                shows: LampShows::InSight,
             });
         }
         if let (Ok((mut light, mut lamp, mut transform)), Some(cone)) =
@@ -184,7 +183,6 @@ fn shine_sim_lights(
             };
             lamp.set_if_neq(PlaneLamp {
                 softening: cone.lamp.softening,
-                shows: LampShows::InSight,
             });
             let along = to_local * cone.direction.extend(0.0);
             transform.set_if_neq(Transform::default().looking_to(along, Vec3::Z));
@@ -197,13 +195,16 @@ fn shine_sim_lights(
 #[derive(Component, Debug)]
 struct PoolLamp(Entity);
 
+/// A pool's light keeps off the render layers of what the pool belongs to, like
+/// [`shine_sim_lights`]'s, unless the pool itself names its views (`Propagate`): then it is
+/// a mark for them alone (`crate::discovery`).
 fn light_pool_lamp(
     add: On<Add<LightPool>>,
     looks: Res<LampLooks>,
-    pools: Query<&LightPool>,
+    pools: Query<(&LightPool, Has<Propagate<RenderLayers>>)>,
     mut commands: Commands,
 ) {
-    let Ok(pool) = pools.get(add.entity) else {
+    let Ok((pool, names_its_views)) = pools.get(add.entity) else {
         return;
     };
     let lamp = commands
@@ -213,6 +214,11 @@ fn light_pool_lamp(
             ChildOf(add.entity),
         ))
         .id();
+    if !names_its_views {
+        commands
+            .entity(lamp)
+            .insert(PropagateOver::<RenderLayers>::default());
+    }
     commands.entity(add.entity).insert(PoolLamp(lamp));
 }
 
@@ -235,7 +241,6 @@ fn pool_light(pool: &LightPool, looks: &LampLooks) -> (PointLight, PlaneLamp, Vi
     };
     let lamp = PlaneLamp {
         softening: shape.softening,
-        shows: LampShows::WithOwner,
     };
     (light, lamp, visibility)
 }
@@ -286,5 +291,42 @@ fn budget_shadow_maps(
         if light.shadow_maps_enabled != shadowed {
             light.shadow_maps_enabled = shadowed;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::app::HierarchyPropagatePlugin;
+
+    use super::*;
+
+    /// A pool's light is on the layer of every view, whatever views draw its owner, but for one
+    /// that names its views itself.
+    #[test]
+    fn a_pools_light_shines_in_views_that_do_not_draw_its_owner() {
+        let mut app = App::new();
+        app.init_resource::<LampLooks>()
+            .add_plugins(HierarchyPropagatePlugin::<RenderLayers>::new(PostUpdate))
+            .add_observer(light_pool_lamp);
+        let only_view = RenderLayers::layer(3);
+        let owner = app.world_mut().spawn(Propagate(RenderLayers::none())).id();
+        let pool = LightPool {
+            radius: 3.0,
+            brightness: 1.0,
+            color: LinearRgba::WHITE,
+        };
+        let glow = app.world_mut().spawn((pool, ChildOf(owner))).id();
+        let mark = app
+            .world_mut()
+            .spawn((pool, Propagate(only_view.clone()), ChildOf(owner)))
+            .id();
+        app.update();
+        let layers = |pool: Entity| {
+            let lamp = app.world().get::<PoolLamp>(pool).unwrap().0;
+            let layers = app.world().get::<RenderLayers>(lamp);
+            layers.cloned().unwrap_or_default()
+        };
+        assert_eq!(layers(glow), RenderLayers::default());
+        assert_eq!(layers(mark), only_view);
     }
 }

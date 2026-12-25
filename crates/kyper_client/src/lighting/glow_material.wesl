@@ -29,6 +29,8 @@ struct GlowParams {
 /// sheet), the specks are the dust motes.
 const GLOW_GROUND: u32 = 1u;
 const GLOW_SPECKS: u32 = 2u;
+/// Not drawn at all out of sight.
+const GLOW_EFFECT: u32 = 3u;
 
 /// A speck is drawn at least this wide (its radius, in pixels).
 const SPECK_MIN_RADIUS: f32 = 0.7;
@@ -137,7 +139,11 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
         color *= speck_brightness(mesh.uv, length(dpdx(mesh.uv)));
     }
     let fog = 1.0 - in_sight(view, point.xy);
-    color = mix(color, out_of_sight(color), fog);
+    if params.kind == GLOW_EFFECT {
+        color *= 1.0 - fog;
+    } else {
+        color = mix(color, out_of_sight(color), fog);
+    }
     // The edge line's width in metres along the screen's axes, taken here, where every
     // pixel runs (derivatives).
     let width = occlusion_looks().edge.a;
@@ -149,7 +155,7 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
         color += ground.rgb;
         cover = ground.a;
     }
-    // Glimpsed things (a faint ship's flames, its shield's shimmer) fade with it.
+    // Glimpsed things fade with it.
     let clarity = drawn_clarity(mesh.instance_index, i32(view));
     let opacity = glimpse_opacity(params.glimpse, clarity);
     color = glimpsed(params.glimpse, color, clarity) * opacity;

@@ -11,6 +11,7 @@ use bevy::{
 use kyper_sim::{prelude::*, ship_stats::ShipStats};
 
 use crate::GameState;
+use crate::glimpse::shines_by_itself;
 use crate::hud::HudNotice;
 use crate::lighting::{
     LightPool, SceneBuffers, SceneMaterial, SightFog, additive_glow, scene_material,
@@ -56,7 +57,7 @@ impl FromWorld for ArcAssets {
             materials.add(scene_material(
                 &scene_buffers,
                 additive_glow(fault.color().to_linear() * fault.arc_brightness()),
-                SightFog::Fogged,
+                SightFog::Covered,
             ))
         };
         Self {
@@ -187,6 +188,7 @@ fn show_ship_faults(
                             1.0,
                         )),
                         fault.light(),
+                        shines_by_itself(),
                         ChildOf(ship),
                     ));
                 }

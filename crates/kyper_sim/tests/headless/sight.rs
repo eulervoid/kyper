@@ -283,10 +283,10 @@ fn a_headlight_shows_past_a_rock_without_its_ship() {
     assert!(!light_shows(&mut app), "shining at the rock");
 }
 
-/// A tractor beam is in view if any part of it is within range and past the rock, however
-/// dark it is there.
+/// What shines by itself, here a tractor beam without lights, is in view if any part of it is
+/// within range and past the rock, however dark it is there.
 #[test]
-fn a_beam_shows_where_no_cross_section_hides_it() {
+fn a_glow_shows_where_no_cross_section_hides_it() {
     use bevy::ecs::system::RunSystemOnce;
     let mut app = empty_app();
     spawn_test_asteroid(&mut app, Vec2::ZERO, 8.0);
@@ -294,7 +294,12 @@ fn a_beam_shows_where_no_cross_section_hides_it() {
     let mut shows = |from: Vec2, to: Vec2, range: f32| {
         app.world_mut()
             .run_system_once(move |surroundings: Surroundings| {
-                surroundings.beam_shows(from, to, Vec2::new(-30.0, 0.0), range)
+                let beam = Glow {
+                    from,
+                    to,
+                    reach: 0.0,
+                };
+                surroundings.glow_shows(beam, Vec2::new(-30.0, 0.0), range)
             })
             .unwrap()
     };
@@ -319,6 +324,62 @@ fn a_beam_shows_where_no_cross_section_hides_it() {
         shows(Vec2::new(-20.0, 0.0), Vec2::new(-8.0, 0.0), 100.0),
         "held onto the rock's near side"
     );
+}
+
+/// A flame behind the rock shows by what it lights beside the rock, but not through the rock.
+#[test]
+fn a_glow_shows_by_what_it_lights() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut app = empty_app();
+    spawn_test_asteroid(&mut app, Vec2::ZERO, 8.0);
+    app.update();
+    let mut shows = |glow: Glow| {
+        app.world_mut()
+            .run_system_once(move |surroundings: Surroundings| {
+                surroundings.glow_shows(glow, Vec2::new(-60.0, 0.0), 100.0)
+            })
+            .unwrap()
+    };
+    // The rock's cross-section, about 5.5 m big, hides what lies within 6.6 m of the axis there.
+    let close_to_the_edge = Vec2::new(12.0, 5.0);
+    assert!(!shows(Glow::at(close_to_the_edge, 0.0)), "itself hidden");
+    assert!(shows(Glow::at(close_to_the_edge, 8.0)));
+    assert!(!shows(Glow::at(Vec2::new(12.0, 0.0), 5.0)), "too weak");
+}
+
+/// A client draws the parts of a beam its ship has in line of sight: up to where the rock hides
+/// it, and from where it comes out again.
+#[test]
+fn a_beam_is_in_view_up_to_the_rocks_edges() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut app = empty_app();
+    spawn_test_asteroid(&mut app, Vec2::ZERO, 8.0);
+    app.update();
+    let mut parts = |from: Vec2, to: Vec2, range: f32| {
+        app.world_mut()
+            .run_system_once(move |surroundings: Surroundings| {
+                surroundings.beam_in_view(from, to, Vec2::new(-30.0, 0.0), range)
+            })
+            .unwrap()
+    };
+    let [above, below] = [40.0, -40.0].map(|y| Vec2::new(15.0, y));
+    let across = parts(above, below, 100.0);
+    let [first, second] = &across[..] else {
+        panic!("a part on either side of the rock, not {across:?}");
+    };
+    assert_eq!((first.start, second.end), (0.0, 1.0));
+    // The rock's cross-section is about 5.5 m big, which hides some 8.3 m to either side.
+    let hidden = [first.end, second.start].map(|share| above.lerp(below, share).y);
+    assert!((hidden[0] - 8.3).abs() < 0.8, "{hidden:?}");
+    assert!((hidden[1] + 8.3).abs() < 0.8, "{hidden:?}");
+    assert_eq!(parts(above, Vec2::new(15.0, 20.0), 100.0), [0.0..1.0]);
+    assert_eq!(
+        parts(Vec2::new(15.0, 3.0), Vec2::new(15.0, -3.0), 100.0),
+        []
+    );
+    assert_eq!(parts(above, below, 20.0), [], "out of range");
+    let onto_the_rock = parts(Vec2::new(-20.0, 0.0), Vec2::new(-8.0, 0.0), 100.0);
+    assert_eq!(onto_the_rock, [0.0..1.0], "held onto its near side");
 }
 
 /// B starts lit and in A's view at (4, -12), then slips into the rock's shadow.

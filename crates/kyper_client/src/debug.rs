@@ -80,7 +80,9 @@
 //! clouds lie. `KYPER_DRIFTER=<x>,<y>,<vx>,<vy>` adds an unpiloted ship there that flies at
 //! that velocity (m/s) for the whole match, to watch a ship cross shadows, fog and the
 //! glimpse band in a screenshot sequence (local matches only); `<x>,<y>,<vx>,<vy>,<aim x>,<aim y>`
-//! has its lights on, the headlight pointing that way.
+//! has its lights on, the headlight pointing that way. `KYPER_DRIFTER_HOLD=fire,beam,thrust` holds
+//! buttons for it (`thrust` along its aim, without moving it any faster), with `KYPER_WEAPON` fitted
+//! and its lights off, to look at the effects of a hidden ship.
 //! `KYPER_SHIP_COLORS_AT=<x>,<y>` lines up an unpiloted ship of every colour round there, in two
 //! rows of five, to compare the liveries in starlight, shadow or a headlight (local matches only).
 //! `KYPER_ROCKS=<x>,<y>,<radius>[,<substances>[,<family>[,<drills>]]][;...]` adds rocks at rest there, to
@@ -528,12 +530,29 @@ fn spawn_drifter(mut commands: Commands, config: Res<ShipConfig>) {
         }
     };
     let ship = spawn_ship(&mut commands, &config, Vec2::new(x, y));
+    let held = std::env::var("KYPER_DRIFTER_HOLD").ok();
+    let holds = |button: &str| {
+        let mut held = held.iter().flat_map(|held| held.split(','));
+        held.any(|name| name.trim() == button)
+    };
     if let Some(aim) = lit_aim {
         commands.entity(ship).insert(ShipInput {
             aim,
-            lights: true,
+            lights: held.is_none(),
+            fire: holds("fire"),
+            beam: holds("beam"),
+            steering: Steering::Absolute {
+                thrust: if holds("thrust") {
+                    aim.normalize_or_zero()
+                } else {
+                    Vec2::ZERO
+                },
+            },
             ..default()
         });
+        if let Some(weapon) = weapon_from_env() {
+            commands.entity(ship).insert(Weapons::new(weapon));
+        }
     }
     commands.entity(ship).insert(Drifter(Vec2::new(vx, vy)));
     info!("KYPER_DRIFTER: a ship flies from ({x}, {y}) at ({vx}, {vy}) m/s");

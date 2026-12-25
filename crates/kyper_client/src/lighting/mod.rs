@@ -49,7 +49,6 @@ pub use fog_sheets::{FogSheetsMaps, FogSheetsMaterial, FogStyle};
 pub use haze::HazeLooks;
 pub use lamps::LampLooks;
 pub use materials::GlowMaterial;
-pub(crate) use media_grid::MediaFrame;
 pub use media_grid::MediaGrid;
 pub use model_texture::ModelTexture;
 pub use mote_motion::MoteMotionMaterial;
@@ -227,9 +226,9 @@ impl FromWorld for SceneBuffers {
 
 /// A pool of coloured light that only the client draws: an explosion's flash, an engine's
 /// glow, a projectile's. Lights the scene like a sim `LightSource` pool, but the sim knows
-/// nothing of it, so it never reveals anyone; and like everything drawn, it is left out
-/// while hidden, and out of the views that don't draw it (a ship's engines cast no light for
-/// a player who can't see the ship).
+/// nothing of it, so it never reveals anyone to the game's rules. It does to players: each
+/// view draws its light wherever the view's ship sees what it lights, also if what gives it
+/// off is hidden (PLAN §7.3).
 #[derive(Component, Debug, Clone, Copy)]
 #[require(Transform, Visibility)]
 pub struct LightPool {

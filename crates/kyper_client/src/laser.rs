@@ -8,18 +8,17 @@
 //! surface: orange off rock, yellow off a hull, blue off a shield, where the beam stops at
 //! the shield's outline. Both dim with the beam's strength there.
 //!
-//! The beam and its light are children of the turret model, so they show only in the
-//! views that see the shooter; the sparks go into the same views.
+//! The beam and its light are children of the turret model, but show whether the shooter does
+//! or not (`shines_by_itself`).
 //!
 //! Its steady wear on a shield isn't a hit: [`LaserTargets`] tells the shield effects
 //! which drops in charge are the laser's (`crate::shield`).
 
 use avian2d::prelude::{Position, SpatialQuery};
-use bevy::{
-    app::Propagate, camera::visibility::RenderLayers, ecs::entity::EntityHashSet, prelude::*,
-};
+use bevy::{ecs::entity::EntityHashSet, prelude::*};
 use kyper_sim::prelude::*;
 
+use crate::glimpse::shines_by_itself;
 use crate::hit::{HIT_Z, HitAssets, ROCK_HIT_Z, spawn_sparks};
 use crate::lighting::{LightPool, SceneBuffers, SceneMaterial, SightFog, scene_material};
 use crate::render::{MINING_LASER_COLOR, TurretModel};
@@ -92,7 +91,7 @@ impl FromWorld for LaserAssets {
         let scene_buffers = world.resource::<SceneBuffers>().clone();
         let mut materials = world.resource_mut::<Assets<SceneMaterial>>();
         let mut add = |base: StandardMaterial| {
-            materials.add(scene_material(&scene_buffers, base, SightFog::Fogged))
+            materials.add(scene_material(&scene_buffers, base, SightFog::Covered))
         };
         let core = add(StandardMaterial {
             base_color: Color::srgb(1.0, 0.85, 0.8),
@@ -205,6 +204,7 @@ fn add_laser_beams(
                     },
                     Transform::from_xyz(0.0, config.muzzle_offset, LASER_AXIS_Z),
                     Visibility::Hidden,
+                    shines_by_itself(),
                 ))
                 .with_children(|beam| {
                     for index in 0..BEAM_LIGHTS {
@@ -256,14 +256,7 @@ fn aim_laser_beams(
     spatial: SpatialQuery,
     config: Res<MiningLaserConfig>,
     hit_assets: Res<HitAssets>,
-    ships: Query<(
-        &Weapons,
-        &ShipInput,
-        &Turret,
-        &Position,
-        Has<ShipInactive>,
-        Option<&Propagate<RenderLayers>>,
-    )>,
+    ships: Query<(&Weapons, &ShipInput, &Turret, &Position, Has<ShipInactive>)>,
     turrets: Query<(&ChildOf, &Children), With<TurretModel>>,
     mut beams: Query<(
         &mut LaserBeamModel,
@@ -305,7 +298,7 @@ fn aim_laser_beams(
         };
         let spot_entity = children.iter().find(|&child| spots.contains(child));
         let ship = child_of.parent();
-        let Ok((weapons, input, turret, position, inactive, layers)) = ships.get(ship) else {
+        let Ok((weapons, input, turret, position, inactive)) = ships.get(ship) else {
             continue;
         };
         let (mut model, mut beam_transform, mut visibility, beam_children) =
@@ -386,7 +379,7 @@ fn aim_laser_beams(
         }
         model.next_sparks_secs = now + 1.0 / (SPARKS_PER_SECOND * strength);
         let seed = ship.to_bits() as u32 ^ now.to_bits();
-        let sparks = spawn_sparks(
+        spawn_sparks(
             &mut commands,
             &hit_assets,
             surface,
@@ -395,8 +388,5 @@ fn aim_laser_beams(
             SPARK_STRENGTH * strength,
             seed,
         );
-        if let Some(Propagate(layers)) = layers {
-            commands.entity(sparks).insert(layers.clone());
-        }
     }
 }

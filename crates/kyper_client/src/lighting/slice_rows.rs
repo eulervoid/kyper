@@ -70,24 +70,13 @@ pub(super) fn plugin(app: &mut App) {
 
 /// A Bevy light of the game's lamps (`crate::lighting::lamps`), shining from the plane as
 /// the sim's `kyper_sim::Lamp` does: the cross-sections block it, and it is softened near
-/// its source like the sim's lamp (`lamp_softening` in `slice_visibility.wesl`).
+/// its source like the sim's lamp (`lamp_softening` in `slice_visibility.wesl`). Each view
+/// draws its light wherever the view's ship sees what it lights (`lamp_shown` there), whether
+/// or not the view draws what gives it off: a flash behind a rock shows on the rocks around.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
 pub struct PlaneLamp {
     /// `kyper_sim::Lamp::softening` (m).
     pub softening: f32,
-    pub shows: LampShows,
-}
-
-/// Where a view that doesn't draw a lamp's owner still draws its light.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum LampShows {
-    /// Nowhere: the light is as faint as its owner is drawn, so a glow never tells of a
-    /// hidden ship.
-    #[default]
-    WithOwner,
-    /// Wherever the view's ship sees what it lights: a headlight shines out from behind a
-    /// rock that hides its ship.
-    InSight,
 }
 
 /// A lamp as the rows and the media grid see it, in the render world.
@@ -103,9 +92,8 @@ pub struct ExtractedSliceLamp {
     pub(super) softening: f32,
     /// A spotlight's cone; none for a point light.
     pub(super) cone: Option<ExtractedCone>,
-    /// Per view, a byte of how faint its owner is drawn (`DrawnClarity::mesh_tag`).
-    pub(super) faintness: u32,
-    pub(super) shows: LampShows,
+    /// The occluder id of the body it is fixed to, 0 for none ([`tag_occluder`]).
+    pub(super) occluder: u32,
     /// The views that draw it: only they get its light.
     pub(super) layers: RenderLayers,
 }
@@ -175,10 +163,7 @@ impl ExtractComponent<RenderApp> for PlaneLamp {
             radius,
             softening: lamp.softening,
             cone,
-            // The upper half carries the occluder id of the body it is a child of
-            // (`tag_occluder`).
-            faintness: tag.map_or(0, |tag| tag.value & 0xffff),
-            shows: lamp.shows,
+            occluder: tag.map_or(0, |tag| tag.value >> 16),
             layers: layers.cloned().unwrap_or_default(),
         })
     }
@@ -215,19 +200,18 @@ pub(super) struct GpuSliceView {
 /// Must match `LampSlice` in `slice_visibility.wesl`.
 #[derive(ShaderType, Clone, Copy, Debug)]
 pub(super) struct GpuLampSlice {
+    pub(super) position: Vec2,
     pub(super) row: u32,
-    pub(super) faintness: u32,
+    pub(super) occluder: u32,
     pub(super) softening: f32,
-    /// 1 for [`LampShows::InSight`], else 0.
-    pub(super) shows_in_sight: u32,
 }
 
 impl GpuLampSlice {
     pub(super) const NONE: Self = Self {
+        position: Vec2::ZERO,
         row: NO_ROW,
-        faintness: 0,
+        occluder: 0,
         softening: 0.0,
-        shows_in_sight: 0,
     };
 }
 

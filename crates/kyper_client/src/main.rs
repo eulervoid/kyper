@@ -51,6 +51,7 @@ mod mining;
 mod models;
 mod net;
 mod part_damage;
+mod particles;
 mod preferences;
 mod prompt;
 mod prospecting;
@@ -172,6 +173,7 @@ fn main() -> AppExit {
                 explosion::plugin,
                 breakup::plugin,
                 part_damage::plugin,
+                particles::plugin,
                 ship_breakdown::plugin,
                 rock_dust::plugin,
             ),

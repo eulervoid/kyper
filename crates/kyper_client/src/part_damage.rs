@@ -6,7 +6,7 @@
 //! All of it follows the replicated [`PartConditions`], not the sim's messages, which can be
 //! sent again during a rollback.
 
-use bevy::{camera::visibility::RenderLayers, prelude::*};
+use bevy::prelude::*;
 use kyper_sim::fitting::Module;
 use kyper_sim::prelude::*;
 
@@ -15,7 +15,6 @@ use crate::hit::{HIT_Z, HitAssets, spawn_damage_smoke, spawn_sparks};
 use crate::hud::HudNotice;
 use crate::lighting::SceneMaterial;
 use crate::random::decoration_random;
-use crate::render::LocalSight;
 use crate::ship_model::{BreakablePartModel, ShipModelAssets};
 use crate::ui::colors;
 
@@ -73,23 +72,15 @@ fn spark_and_smoke_rates(condition: &Health) -> (f32, f32) {
 
 fn spark_and_smoke(
     time: Res<Time>,
-    ships: Query<
-        (Entity, &PartConditions, &ShipStats, &Transform),
-        (With<Ship>, Without<ShipInactive>),
-    >,
-    sight: LocalSight,
+    ships: Query<(&PartConditions, &ShipStats, &Transform), (With<Ship>, Without<ShipInactive>)>,
     assets: Res<HitAssets>,
     mut random_state: Local<u32>,
     mut commands: Commands,
 ) {
     let delta = time.delta_secs();
     let mut random = decoration_random(*random_state | 1);
-    for (ship, conditions, stats, transform) in &ships {
+    for (conditions, stats, transform) in &ships {
         if conditions.iter().all(|condition| condition.damage() <= 0.0) {
-            continue;
-        }
-        let seeing = sight.layers_drawing(ship);
-        if seeing == RenderLayers::none() {
             continue;
         }
         for (part, condition) in stats.breakable_parts.iter().zip(conditions.iter()) {
@@ -114,7 +105,7 @@ fn spark_and_smoke(
             let (at, direction, seed) = spot();
             let roll = seed as f32 / u32::MAX as f32;
             if roll < sparks_hz * delta {
-                let sparks = spawn_sparks(
+                spawn_sparks(
                     &mut commands,
                     &assets,
                     HitSurface::Hull,
@@ -123,7 +114,6 @@ fn spark_and_smoke(
                     1.0,
                     seed.rotate_left(7),
                 );
-                commands.entity(sparks).insert(seeing.clone());
             }
             let (at, direction, seed) = spot();
             let roll = seed as f32 / u32::MAX as f32;
@@ -135,7 +125,6 @@ fn spark_and_smoke(
                     direction,
                     1.0,
                     seed.rotate_left(11),
-                    seeing.clone(),
                 );
             }
         }

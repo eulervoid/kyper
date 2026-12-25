@@ -18,9 +18,7 @@
 use std::f32::consts::{PI, TAU};
 
 use avian2d::prelude::{Position, SpatialQuery};
-use bevy::{
-    app::Propagate, camera::visibility::RenderLayers, ecs::entity::EntityHashMap, prelude::*,
-};
+use bevy::{ecs::entity::EntityHashMap, prelude::*};
 use kyper_sim::prelude::*;
 use kyper_sim::weld::{Weld, Welded};
 
@@ -648,13 +646,13 @@ fn switch_rig_lamps(
 fn run_rig_bits(
     time: Res<Time>,
     hit_assets: Res<HitAssets>,
-    rigs: Query<(&Machine, &GlobalTransform, Option<&Propagate<RenderLayers>>), With<Rig>>,
+    rigs: Query<(&Machine, &GlobalTransform), With<Rig>>,
     mut bits: Query<(&mut RigBit, &ChildOf, &mut Transform)>,
     mut commands: Commands,
 ) {
     let now = time.elapsed_secs();
     for (mut bit, child_of, mut transform) in &mut bits {
-        let Ok((rig, rig_transform, layers)) = rigs.get(child_of.parent()) else {
+        let Ok((rig, rig_transform)) = rigs.get(child_of.parent()) else {
             continue;
         };
         let MachineKind::Rig(kind) = rig.kind else {
@@ -669,9 +667,7 @@ fn run_rig_bits(
         let plunge = RIG_PLUNGE.0 + (RIG_PLUNGE.1 - RIG_PLUNGE.0) * phase;
         transform.translation.y = bit_seat - plunge;
         transform.rotation = Quat::from_rotation_y(now * BIT_SPIN);
-        if now >= bit.next_dust_secs
-            && let Some(Propagate(layers)) = layers
-        {
+        if now >= bit.next_dust_secs {
             bit.next_dust_secs = now + DUST_SECS;
             let down = rig_transform.rotation() * Vec3::NEG_Y;
             let bite = rig_transform.translation() + down * -bit_seat;
@@ -681,7 +677,6 @@ fn run_rig_bits(
                 bite.truncate(),
                 -down.truncate(),
                 (now * 1000.0) as u32 ^ child_of.parent().to_bits() as u32,
-                layers.clone(),
             );
         }
     }
@@ -944,7 +939,6 @@ fn run_ship_drills(
         &ShipStats,
         &mut ShipDrillLook,
         &GlobalTransform,
-        Option<&Propagate<RenderLayers>>,
     )>,
     rocks: Query<&CrossSection, With<Asteroid>>,
     mut parts: ParamSet<(
@@ -956,7 +950,7 @@ fn run_ship_drills(
 ) {
     let now = time.elapsed_secs();
     let ease = 1.0 - (-12.0 * time.delta_secs()).exp();
-    for (ship, clamp, stats, mut look, ship_transform, layers) in &mut ships {
+    for (ship, clamp, stats, mut look, ship_transform) in &mut ships {
         let (arms, bit) = clamp_pose(clamp, tick.0, &config, &drill_config);
         let arms_rate = if look.arms > ARMS_OPEN {
             ARMS_GRIP_RATE
@@ -1030,10 +1024,7 @@ fn run_ship_drills(
             };
         }
 
-        if spinning
-            && now >= look.next_dust_secs
-            && let Some(Propagate(layers)) = layers
-        {
+        if spinning && now >= look.next_dust_secs {
             look.next_dust_secs = now + DUST_SECS;
             let forward = (ship_transform.rotation() * Vec3::Y).truncate();
             let bite = ship_transform.translation().truncate() + forward * surface;
@@ -1043,7 +1034,6 @@ fn run_ship_drills(
                 bite,
                 -forward,
                 (now * 1000.0) as u32 ^ ship.to_bits() as u32,
-                layers.clone(),
             );
         }
     }

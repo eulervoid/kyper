@@ -8,18 +8,14 @@
 //! `Breakup` for each would be traffic for nothing.
 
 use avian2d::prelude::{LinearVelocity, Position, Rotation};
-use bevy::{camera::visibility::RenderLayers, prelude::*};
+use bevy::prelude::*;
 use kyper_sim::asteroid::AsteroidFieldConfig;
 use kyper_sim::prelude::*;
 
 use crate::blast_dust::{HAZE_ALBEDO, MOTE_ALBEDO};
 use crate::breakup::{BreakupAssets, BreakupLook, Dust, spawn_burst};
+use crate::camera::PlayerView;
 use crate::hit::HitAssets;
-use crate::render::SpotSight;
-
-/// How far (m) past the rock's edge the cloud surely spreads: enough to show from behind a
-/// surviving piece.
-const CLOUD_SPREAD: f32 = 1.0;
 
 pub fn plugin(app: &mut App) {
     app.add_message::<CrumbledRock>()
@@ -39,7 +35,7 @@ pub(crate) struct CrumbledRock {
 
 /// Bigger rocks split in two instead. Shown later in the frame: the match's end and leaving a
 /// server despawn all rocks too, but by then the match has ended or the ships are gone as well,
-/// so no view sees the spot.
+/// so no view has one to see it from.
 fn note_crumbled_rock(
     trigger: On<Despawn<Asteroid>>,
     rocks: Query<(&AsteroidShape, &Position, &Rotation, &LinearVelocity)>,
@@ -82,32 +78,29 @@ fn rock_look(area: f32) -> BreakupLook {
     }
 }
 
-/// Each burst once, in the views whose ship has line of sight to where the
-/// rock was: to its middle or to where the cloud spreads on either side, as a surviving piece
-/// right in front may hide the middle.
+/// Each burst once.
 fn show_rock_dust(
     mut crumbled: MessageReader<CrumbledRock>,
-    sight: SpotSight,
+    views: Query<&PlayerView>,
+    ships: Query<(), With<Ship>>,
     assets: Res<BreakupAssets>,
     hit_assets: Res<HitAssets>,
     mut commands: Commands,
 ) {
+    if !views.iter().any(|view| ships.contains(view.ship)) {
+        crumbled.clear();
+        return;
+    }
     for rock in crumbled.read() {
-        let at = rock.position;
         let radius = (rock.area / std::f32::consts::PI).sqrt();
-        let seeing = sight.layers_seeing(at, radius + CLOUD_SPREAD, None);
-        if seeing == RenderLayers::none() {
-            continue;
-        }
         spawn_burst(
             &mut commands,
             &assets,
             &hit_assets,
             &rock_look(rock.area),
-            at,
+            rock.position,
             rock.velocity,
             radius,
-            seeing,
         );
     }
 }

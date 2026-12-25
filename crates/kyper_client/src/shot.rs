@@ -9,7 +9,8 @@ use bevy::platform::collections::HashSet;
 use bevy::prelude::*;
 use kyper_sim::{TICK_HZ, prelude::*};
 
-/// A shot no copy of which was added before.
+/// A shot no copy of which was added before. Not one of a shooter the client isn't sent: that
+/// comes into sight in mid-flight, and it was fired elsewhere, unseen and unheard.
 #[derive(EntityEvent, Debug)]
 pub struct ShotFired {
     pub entity: Entity,
@@ -23,16 +24,24 @@ const REMEMBER_TICKS: u64 = 2 * TICK_HZ as u64;
 #[derive(Resource, Default)]
 struct FiredShots(HashSet<(Entity, u64)>);
 
+/// New shots whose shooter wasn't here when they arrived. It may follow in the same message.
+#[derive(Resource, Default)]
+struct ShotsWithoutShooter(Vec<Entity>);
+
 pub fn plugin(app: &mut App) {
     app.init_resource::<FiredShots>()
-        .add_observer(fire_new_shot);
+        .init_resource::<ShotsWithoutShooter>()
+        .add_observer(fire_new_shot)
+        .add_systems(Update, fire_shots_of_arrived_shooters);
 }
 
 fn fire_new_shot(
     add: On<Add<Projectile>>,
     projectiles: Query<&Projectile>,
+    shooters: Query<(), With<Observable>>,
     tick: Res<SimTick>,
     mut fired: ResMut<FiredShots>,
+    mut without_shooter: ResMut<ShotsWithoutShooter>,
     mut commands: Commands,
 ) {
     let Ok(projectile) = projectiles.get(add.entity) else {
@@ -42,8 +51,32 @@ fn fire_new_shot(
     fired
         .0
         .retain(|(_, fired_tick)| fired_tick.abs_diff(tick.0) <= REMEMBER_TICKS);
-    if fired.0.insert((projectile.shooter, projectile.fired_tick)) {
+    if !fired.0.insert((projectile.shooter, projectile.fired_tick)) {
+        return;
+    }
+    if shooters.contains(projectile.shooter) {
         commands.trigger(ShotFired { entity: add.entity });
+    } else {
+        without_shooter.0.push(add.entity);
+    }
+}
+
+fn fire_shots_of_arrived_shooters(
+    mut without_shooter: ResMut<ShotsWithoutShooter>,
+    projectiles: Query<&Projectile>,
+    shooters: Query<(), With<Observable>>,
+    mut commands: Commands,
+) {
+    if without_shooter.0.is_empty() {
+        return;
+    }
+    for shot in without_shooter.0.drain(..) {
+        if projectiles
+            .get(shot)
+            .is_ok_and(|projectile| shooters.contains(projectile.shooter))
+        {
+            commands.trigger(ShotFired { entity: shot });
+        }
     }
 }
 
@@ -74,8 +107,8 @@ mod tests {
             .init_resource::<Fired>()
             .add_plugins(plugin);
         app.add_observer(|_: On<ShotFired>, mut fired: ResMut<Fired>| fired.0 += 1);
-        let shooter = app.world_mut().spawn_empty().id();
-        let other = app.world_mut().spawn_empty().id();
+        let shooter = app.world_mut().spawn(Observable).id();
+        let other = app.world_mut().spawn(Observable).id();
 
         // A rollback replay spawns it again, after the first copy was dropped.
         let first = app.world_mut().spawn(shot(shooter, 10)).id();
@@ -90,5 +123,24 @@ mod tests {
             3,
             "other ticks and shooters are other shots"
         );
+    }
+
+    /// A shot that comes into sight in mid-flight, its shooter unknown, wasn't fired there; one
+    /// that arrives together with its shooter was.
+    #[test]
+    fn a_shot_without_its_shooter_was_not_fired_here() {
+        let mut app = App::new();
+        app.init_resource::<SimTick>()
+            .init_resource::<Fired>()
+            .add_plugins(plugin);
+        app.add_observer(|_: On<ShotFired>, mut fired: ResMut<Fired>| fired.0 += 1);
+        let [unknown, arriving] = [(); 2].map(|_| app.world_mut().spawn_empty().id());
+        app.world_mut().spawn(shot(unknown, 10));
+        app.world_mut().spawn(shot(arriving, 10));
+        app.world_mut().entity_mut(arriving).insert(Observable);
+        app.update();
+        app.world_mut().entity_mut(unknown).insert(Observable);
+        app.update();
+        assert_eq!(app.world().resource::<Fired>().0, 1);
     }
 }

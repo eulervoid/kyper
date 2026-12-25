@@ -12,7 +12,7 @@
 //! On top of that, `SixWaySmokeModifier` reads the media grid (`crate::lighting::MediaGrid`)
 //! at each fragment and shades with the media's model (`media.wesl`): smoke in a rock's star
 //! shadow or under a fog cloud goes dark, ship lights and blast flashes light it up in their
-//! colours, and out of the view's sight it is fogged. Puffs erode as they age, so they thin out into wisps instead of fading as
+//! colours, and out of the view's sight it isn't drawn. Puffs erode as they age, so they thin out into wisps instead of fading as
 //! a whole. Fire is the particle's emissive colour, brightest where the smoke is thick, and
 //! it lights the smoke's underside.
 
@@ -405,7 +405,7 @@ impl RenderModifier for SixWaySmokeModifier {
         {source_gain:.3},
         {ambient_gain:.3} * {ambient_color} * all_around * (1.0 - 0.5 * core * thickness),
     );
-    let smoke = {albedo} * mix(fogged(lit), lit, in_sight) * color.a;
+    let smoke = {albedo} * lit * color.a;
     // Fire glows brightest in the thick parts and the cloud's core, and lights the smoke's
     // underside.
     let fire = color.rgb * (positive.a * positive.a + {underglow:.3} * negative.b) * (0.45 + 1.1 * core);
@@ -418,7 +418,7 @@ impl RenderModifier for SixWaySmokeModifier {
     // Erosion: the thin parts go first, so the cloud breaks up into wisps, with a soft edge.
     let erosion = smoothstep({erosion_start:.3}, 1.0, progress) * {erosion_end:.3};
     let kept = smoothstep(erosion - 0.15, erosion + 0.3, density) * min(breakup, 1.0);
-    color = vec4<f32>(smoke + fire, positive.a * color.a) * kept;
+    color = vec4<f32>(smoke + fire, positive.a * color.a) * kept * in_sight;
 }}
 "#,
             grid = SMOKE_GRID as f32,

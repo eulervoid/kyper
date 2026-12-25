@@ -33,9 +33,10 @@
 - Run the full suite only before a merge or if you made a large refactor
 - Keep checks in proportion to the change: once they answer the question, stop and submit. Several agents share this machine, so every long run slows down all the others
   - Combine name filters in one run (`cargo test --workspace -- cannon loadout`) instead of one run per filter
-  - Run the AI measurements (`ai_scorecard`, `ai_duels`, the soaks) only if the task asks for them or the change is meant to alter how the AI plays: once at the end with the default 16 seeds, against the numbers already in `docs/PLAN.md` or the task where they still apply. While working, use a headless test or 2–3 seeds
+  - Run the AI measurements (`crates/kyper_sim/tests/ai_measurements.rs`: `ai_scorecard`, `ai_duels`, the soaks; `cargo test --release --workspace --test ai_measurements <name> -- --ignored --nocapture`) only if the task asks for them or the change is meant to alter how the AI plays: once at the end with the default 16 seeds, against the numbers already in `docs/PLAN.md` or the task where they still apply. While working, use a headless test or 2–3 seeds
   - A result within chance is a valid result: report it as such, don't add seeds or keep tuning until it looks clear
   - Never run two measurements at once, and use `--release` only for measurements
+- The sim's headless tests are one target, `crates/kyper_sim/tests/headless/`, with a module per topic (`cargo test --workspace --test headless rigs::` runs one). Before writing a helper, look in `tests/common/mod.rs`, which holds those that several modules use
 - Always build, check and test with `--workspace`, never `-p <crate>`; narrow test runs with a name filter instead (`cargo test --workspace beam`)
   - Cargo resolves features per build, so `-p` compiles a separate copy of Bevy that misses the shared build cache and bloats `target/`
 - `cargo run` has no `--workspace` and `cargo run --bin <name>` builds a single package, so to run a binary, `cargo build --workspace` and start it from `target/debug/`

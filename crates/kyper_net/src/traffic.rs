@@ -60,7 +60,7 @@ pub fn plugin(app: &mut App) {
                     count::<Haul>,
                     count::<Exposure>,
                     count::<SubstanceDeposit>,
-                    count::<Hold>,
+                    (count::<Hold>, count::<HoldFill>),
                     count::<CanisterMounts>,
                     count::<ItemUse>,
                     count::<Clamp>,

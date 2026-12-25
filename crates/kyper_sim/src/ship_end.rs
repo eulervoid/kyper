@@ -254,6 +254,7 @@ pub(crate) fn destroy_ships(
             .entity(event.entity)
             .insert(ShipInactive::Destroyed {
                 at: position.0,
+                at_tick: tick.0,
                 end,
             });
     }

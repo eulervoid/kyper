@@ -209,7 +209,7 @@ pub fn insert_guard_model(
         .cloned()
         .map(|material| materials.add(material))
         .unwrap_or_else(|| assets.accent.clone());
-    entity.insert((Visibility::default(), GuardAccent(accent.clone())));
+    entity.insert(GuardAccent(accent.clone()));
     let Some(ship) = &assets.ship else {
         return;
     };
@@ -287,16 +287,12 @@ struct CoreLight(Rarity);
 /// A GuardShip with a data core aboard shows it in the colour of its class, until it is
 /// destroyed and the core is out of its hold.
 fn show_data_cores(
-    guards: Query<(Entity, &Hold, &ShipStats, Option<&Children>), With<GuardShip>>,
+    guards: Query<(Entity, &DataCoreAboard, &ShipStats, Option<&Children>), With<GuardShip>>,
     lights: Query<&CoreLight>,
     assets: Res<GuardModelAssets>,
     mut commands: Commands,
 ) {
-    for (guard, hold, stats, children) in &guards {
-        let aboard = hold.valuables().iter().find_map(|kind| match kind {
-            Valuable::DataCore(class) => Some(*class),
-            Valuable::Relic => None,
-        });
+    for (guard, &DataCoreAboard(aboard), stats, children) in &guards {
         let shown = || {
             let children = children.into_iter().flatten().copied();
             children.filter_map(|child| Some((child, lights.get(child).ok()?.0)))

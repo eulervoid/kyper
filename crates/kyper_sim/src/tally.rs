@@ -22,6 +22,9 @@ pub struct Tally {
     /// Who destroyed it the last time it was; `None` if nothing has, or it was its own
     /// doing or the arena's (a rock, a mine).
     pub destroyed_by: Option<Killer>,
+    /// Runs it flew before the one it is on or flew last: only AI pilots fly another
+    /// ([`AiConfig::next_run`](crate::ai::AiConfig::next_run)).
+    pub earlier_runs: u32,
 }
 
 /// Who destroyed a ship.

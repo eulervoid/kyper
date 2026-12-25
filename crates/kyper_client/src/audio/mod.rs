@@ -37,7 +37,7 @@ use bevy_seedling::{
     prelude::*,
 };
 use kyper_sim::{
-    breakup::BREAKUP_HEARING_RANGE, health::Health, impact::PreStepVelocity, prelude::*,
+    TICK_HZ, breakup::BREAKUP_HEARING_RANGE, health::Health, impact::PreStepVelocity, prelude::*,
     seeker::Seeker,
 };
 
@@ -665,9 +665,7 @@ fn play_discoveries(
         return;
     }
     let in_hatches = hatches.read().map(|hatch| (hatch.ship, hatch.class));
-    let in_rocks = prospector_finds
-        .read()
-        .map(|find| (find.ship, Thing::Substance(find.kind).rarity()));
+    let in_rocks = prospector_finds.read().map(|find| (find.ship, find.class));
     for (ship, class) in in_hatches.chain(in_rocks) {
         let sample = match class {
             // In a hatch never told, in a rock it chirps ([`play_common_finds`]).
@@ -1238,11 +1236,23 @@ fn play_shot(
     sounds.play(file, position.0, playing);
 }
 
-fn play_ship_end(add: On<Add<ShipInactive>>, ships: Query<&ShipInactive>, mut sounds: OneShots) {
+/// How long (ticks) after a ship's end its sound still plays: time for the news to arrive.
+const SHIP_END_NEWS_TICKS: u64 = TICK_HZ as u64;
+
+/// Only if the ship was just destroyed: a client that comes near where one died long ago is
+/// sent it then, `ShipInactive` and all.
+fn play_ship_end(
+    add: On<Add<ShipInactive>>,
+    tick: Res<SimTick>,
+    ships: Query<&ShipInactive>,
+    mut sounds: OneShots,
+) {
     let Ok(&inactive) = ships.get(add.entity) else {
         return;
     };
     match inactive {
+        ShipInactive::Destroyed { at_tick, .. }
+            if tick.0.abs_diff(at_tick) > SHIP_END_NEWS_TICKS => {}
         // Deeper than a mine or seeker going off.
         ShipInactive::Destroyed {
             at,
@@ -1733,7 +1743,7 @@ fn play_slowed_engines(mut slowed: MessageReader<EnginesSlowed>, mut sounds: One
 /// Better ones are discoveries ([`play_discoveries`]).
 fn play_common_finds(mut found: MessageReader<ProspectorFound>, mut sounds: OneShots) {
     for find in found.read() {
-        if Thing::Substance(find.kind).rarity() == Rarity::Common {
+        if find.class == Rarity::Common {
             sounds.play(
                 SoundFile::ScavengerSpots,
                 find.ship_position,
@@ -2022,6 +2032,34 @@ mod tests {
             .spawn((Position::from_xy(10.0, 0.0), searching));
         advance(&mut app, 0.1);
         assert_eq!(voices(&mut app), [BEAM]);
+    }
+
+    /// A client that comes near where a ship died long ago is only sent it then.
+    #[test]
+    fn a_ship_end_is_heard_only_while_it_is_news() {
+        for (end, sounds) in [(ShipEnd::Explosion, 1), (ShipEnd::Derelict, 3)] {
+            for (age, heard) in [
+                (0, sounds),
+                (SHIP_END_NEWS_TICKS, sounds),
+                (SHIP_END_NEWS_TICKS + 1, 0),
+            ] {
+                let mut app = app();
+                app.insert_resource(SimTick(1000))
+                    .insert_resource(SoundFiles(
+                        SoundFile::ALL.map(|_| vec![Handle::default()]).into(),
+                    ))
+                    .add_observer(play_ship_end);
+                app.world_mut().spawn(ShipInactive::Destroyed {
+                    at: Vec2::ZERO,
+                    at_tick: 1000 - age,
+                    end,
+                });
+                app.world_mut().flush();
+                let world = app.world_mut();
+                let played = world.query::<&OneShotPool>().iter(world).count();
+                assert_eq!(played, heard, "{end:?}, {age} ticks ago");
+            }
+        }
     }
 
     #[test]

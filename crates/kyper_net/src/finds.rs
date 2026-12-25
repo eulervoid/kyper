@@ -1,5 +1,5 @@
 //! What a player's prospectors found, over the network (PLAN §2.3, §3.4). The server keeps each
-//! ship's `Survey`, and never sends a `HiddenVein`. A player gets the finds of their own ships
+//! ship's `Survey`, and never sends a `HiddenVein` or a `GasPocket`. A player gets the finds of their own ships
 //! ([`ServerFinds`]), nobody else's, and their client copies them into the ship's `Survey`, where
 //! the sim and the views look them up as in a local game.
 
@@ -21,7 +21,7 @@ pub struct ServerFinds(pub Vec<ServerFind>);
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct ServerFind {
     pub rock: Entity,
-    pub deposit: SubstanceDeposit,
+    pub finding: Finding,
 }
 
 impl MapEntities for ServerFinds {
@@ -55,7 +55,7 @@ fn publish_finds(mut ships: Query<(&Survey, &mut ServerFinds), Changed<Survey>>)
         let finds = survey
             .finds
             .iter()
-            .map(|&Find { rock, deposit }| ServerFind { rock, deposit })
+            .map(|&Find { rock, finding }| ServerFind { rock, finding })
             .collect();
         server_finds.set_if_neq(ServerFinds(finds));
     }
@@ -66,7 +66,7 @@ fn take_in_finds(mut ships: Query<(&ServerFinds, &mut Survey), Changed<ServerFin
         survey.finds = server_finds
             .0
             .iter()
-            .map(|&ServerFind { rock, deposit }| Find { rock, deposit })
+            .map(|&ServerFind { rock, finding }| Find { rock, finding })
             .collect();
     }
 }
@@ -93,7 +93,7 @@ mod tests {
         (showing, finds)
     }
 
-    /// No client is sent a hidden vein; what one player's prospector found reaches that player
+    /// No client is sent a hidden vein or a gas pocket; what one player's prospector found reaches that player
     /// only; laid bare, the vein shows to both.
     #[test]
     fn only_the_finder_is_told_of_a_hidden_vein() {
@@ -112,7 +112,22 @@ mod tests {
                 HiddenVein(deposit),
             ))
             .id();
-        let finds = [vec![Find { rock, deposit }], Vec::new()];
+        let gas = GasPocket { units: 90 };
+        let shape = AsteroidShape::procedural(RockFamily::Boulder, 8, 6.0);
+        let gas_rock = world
+            .spawn((
+                asteroid_bundle(shape, &field, Vec2::new(0.0, 60.0), 0.0),
+                gas,
+            ))
+            .id();
+        let found = [
+            (rock, Finding::Substances(deposit)),
+            (gas_rock, Finding::Gas(gas)),
+        ];
+        let finds = [
+            found.map(|(rock, finding)| Find { rock, finding }).to_vec(),
+            Vec::new(),
+        ];
         for ((link, finds), number) in links.into_iter().zip(finds).zip(1..) {
             let config = world.resource::<ShipConfig>().clone();
             let place = Vec2::X * 10.0 * number as f32;
@@ -128,7 +143,7 @@ mod tests {
                 let world = client.world_mut();
                 let ships = world.query::<&PlayerId>().iter(world).count();
                 let rocks = world.query::<&Asteroid>().iter(world).count();
-                (ships, rocks) == (2, 1)
+                (ships, rocks) == (2, 2)
             }) && !knows(&mut clients[0].0).1.is_empty()
         });
         // Long enough for anything else to arrive.
@@ -140,8 +155,8 @@ mod tests {
         };
         let (showing, finds) = knows(finder);
         assert_eq!(showing, 0);
-        assert_eq!(finds.len(), 1);
-        assert_eq!(finds[0].deposit, deposit);
+        let findings: Vec<Finding> = finds.iter().map(|find| find.finding).collect();
+        assert_eq!(findings, found.map(|(_, finding)| finding));
         assert!(finder.world().get::<Asteroid>(finds[0].rock).is_some());
         assert_eq!(knows(other), (0, Vec::new()));
         for client in [finder, other] {
@@ -149,6 +164,7 @@ mod tests {
             let known_ships = world.query::<&ServerFinds>().iter(world).count();
             assert_eq!(known_ships, 1, "its own ship's only");
             assert_eq!(world.query::<&HiddenVein>().iter(world).count(), 0);
+            assert_eq!(world.query::<&GasPocket>().iter(world).count(), 0);
         }
 
         session

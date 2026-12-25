@@ -364,7 +364,7 @@ pub(crate) fn run_docking(
             &Position,
             &Rotation,
             &LinearVelocity,
-            &mut Hold,
+            Option<&mut Hold>,
             &mut CanisterMounts,
         ),
         (With<Ship>, Without<ShipInactive>),
@@ -395,15 +395,8 @@ pub(crate) fn run_docking(
         };
         let wait_on = TransportState::Waiting { departs_tick };
         // Out of play, it is gone: `fly_transports` sees to that.
-        let Ok((
-            mut beam,
-            stats,
-            ship_position,
-            ship_rotation,
-            ship_velocity,
-            mut hold,
-            mut mounts,
-        )) = ships.get_mut(transport.caller)
+        let Ok((mut beam, stats, ship_position, ship_rotation, ship_velocity, hold, mut mounts)) =
+            ships.get_mut(transport.caller)
         else {
             continue;
         };
@@ -446,6 +439,9 @@ pub(crate) fn run_docking(
                 if tick.0 < until_tick || !role.is_authoritative() {
                     continue;
                 }
+                let Some(mut hold) = hold else {
+                    continue;
+                };
                 board(&mut transport, &mut hold, &mut mounts, &config);
                 *beam = TractorBeam::Idle;
                 commands

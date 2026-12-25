@@ -22,6 +22,7 @@ use crate::part_damage::PartConditions;
 use crate::rng::SimRng;
 use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipControls, ShipInactive, Turret, find_free_spot};
+use crate::tally::Tally;
 
 /// When a pilot whose run ended flies the next one, on the free loadout.
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,7 +75,7 @@ pub(crate) fn start_next_runs(
         (
             Entity,
             &Name,
-            &mut AiPilot,
+            (&mut AiPilot, &mut Tally),
             (&mut Health, &mut PartConditions),
             &mut Shield,
             (&mut Turret, &mut ShipControls),
@@ -90,7 +91,7 @@ pub(crate) fn start_next_runs(
     for (
         entity,
         name,
-        mut pilot,
+        (mut pilot, mut tally),
         (mut health, mut conditions),
         mut shield,
         (mut turret, mut controls),
@@ -108,6 +109,7 @@ pub(crate) fn start_next_runs(
             continue;
         }
         pilot.next_run_tick = None;
+        tally.earlier_runs += 1;
         lin.0 = Vec2::ZERO;
         ang.0 = 0.0;
         // Clear of the other ships like of the hazards, so nobody appears next to one.

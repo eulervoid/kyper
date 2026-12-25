@@ -617,11 +617,16 @@ pub(crate) fn equip_weapons(
     tick: Res<SimTick>,
     config: Res<InventoryConfig>,
     mut ships: Query<
-        (&ShipInput, &PreviousShipInput, &mut Hold, &mut Weapons),
+        (
+            &ShipInput,
+            &PreviousShipInput,
+            Option<&mut Hold>,
+            &mut Weapons,
+        ),
         (With<Ship>, Without<ShipInactive>),
     >,
 ) {
-    for (input, previous, mut hold, mut weapons) in &mut ships {
+    for (input, previous, hold, mut weapons) in &mut ships {
         if let WeaponReadiness::Equipping { ready_tick } = weapons.readiness
             && tick.0 >= ready_tick
         {
@@ -631,7 +636,7 @@ pub(crate) fn equip_weapons(
             continue;
         };
         let mut fitted = weapons.fitted();
-        if kind == fitted || !hold.swap_weapon(&mut fitted, kind) {
+        if kind == fitted || !hold.is_none_or(|mut hold| hold.swap_weapon(&mut fitted, kind)) {
             continue;
         }
         *weapons = Weapons {

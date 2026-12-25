@@ -1401,6 +1401,7 @@ pub(crate) fn breach_containers(
 pub(crate) fn shoot_down_transports(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
+    tick: Res<SimTick>,
     pickup_config: Res<PickupConfig>,
     substance_config: Res<SubstanceConfig>,
     mut destroyed: MessageReader<Destroyed>,
@@ -1436,6 +1437,7 @@ pub(crate) fn shoot_down_transports(
                     .entity(transport.caller)
                     .try_insert(ShipInactive::Destroyed {
                         at: position.0,
+                        at_tick: tick.0,
                         end: ShipEnd::Explosion,
                     });
             }

@@ -387,9 +387,16 @@ impl Plugin for ProtocolPlugin {
             .replicate_filtered::<With<KnowledgeOwner>>();
         app.component::<LastScanned>()
             .replicate_filtered::<With<KnowledgeOwner>>();
-        // A rock's substances, which change only as it is shot at. A `HiddenVein` is never sent.
+        // A rock's substances, which change only as it is shot at. A `HiddenVein` or a
+        // `GasPocket` is never sent.
         app.component::<SubstanceDeposit>().replicate().predict();
-        app.component::<Hold>().replicate().predict();
+        // What a ship carries is for a scanner bow to find out, so a player is sent only their
+        // own ship's hold, and of every ship how full it is, as its pods show it.
+        app.component::<Hold>()
+            .replicate_filtered::<With<KnowledgeOwner>>()
+            .predict();
+        app.component::<HoldFill>().replicate();
+        // Hang on the hull, and their fill strips and lamps show what is in them.
         app.component::<CanisterMounts>().replicate().predict();
         app.component::<ItemUse>().replicate().predict();
         // Clamping on, pushing and letting go are predicted; units are drilled by the server.
@@ -456,6 +463,7 @@ impl Plugin for ProtocolPlugin {
         app.component::<WarpOut>().replicate();
         // The role changes only by the server's squad orders; clients just show it.
         app.component::<GuardShip>().replicate();
+        app.component::<DataCoreAboard>().replicate();
         app.component::<GuardArrival>().replicate();
         // Dropped and scanned by the server only; clients just show it (the body is
         // predicted like a rock's).
@@ -737,6 +745,62 @@ mod tests {
     fn on_client(client: &World, entity: Entity) -> Option<Entity> {
         let entity_map = client.resource::<ServerEntityMap>();
         entity_map.to_client().get(&entity).copied()
+    }
+
+    /// What a rival carries stays on the server, but how full its hold is reaches the client, which
+    /// weighs it by that and still predicts it using an item.
+    #[test]
+    fn a_client_does_not_know_what_a_rival_carries() {
+        let (mut session, own) = match_in_memory();
+        let world = session.server.world_mut();
+        let hold_config = world.resource::<HoldConfig>().clone();
+        let ship_config = world.resource::<ShipConfig>().clone();
+        let rival = spawn_ship(&mut world.commands(), &ship_config, Vec2::new(12.0, 0.0));
+        world.flush();
+        world
+            .entity_mut(rival)
+            .insert((Name::new("Rival"), player_ship(rival, PeerId::Entity(9))));
+        for (ship, units) in [(own, 20), (rival, 100)] {
+            let mut hold = world.get_mut::<Hold>(ship).unwrap();
+            hold.add_substances(Substances::of(SubstanceKind::Brack, units), &hold_config);
+            assert!(hold.add(Thing::Item(ItemKind::ShieldCharge), &hold_config));
+        }
+        world.get_mut::<Shield>(rival).unwrap().charge = 1.0;
+
+        tick_until(&mut session, "both ships", |server, client| {
+            let (Some(own_copy), Some(copy)) = (on_client(client, own), on_client(client, rival))
+            else {
+                return false;
+            };
+            client.get::<Hold>(own_copy) == server.get::<Hold>(own)
+                && client.get::<HoldFill>(copy) == server.get::<HoldFill>(rival)
+                && client.get::<HoldFill>(copy).unwrap().share() > 0.5
+                && client.get::<Mass>(copy).is_some_and(|mass| {
+                    let on_server = server.get::<Mass>(rival).unwrap();
+                    (mass.0 - on_server.0).abs() < 0.01 * on_server.0
+                })
+        });
+        let copy = on_client(session.clients[0].0.world(), rival).unwrap();
+
+        session
+            .server
+            .world_mut()
+            .get_mut::<ShipInput>(rival)
+            .unwrap()
+            .use_item = Some(ItemKind::ShieldCharge);
+        let is_using = |world: &World, ship| *world.get::<ItemUse>(ship).unwrap() != ItemUse::Idle;
+        tick_until(&mut session, "the use", |_, client| is_using(client, copy));
+        let mut ended = false;
+        tick_until(&mut session, "its end on both sides", |server, client| {
+            assert!(client.get::<Hold>(copy).is_none(), "the hold was sent");
+            // Once ended, the use doesn't come back, nor does it stop in between.
+            assert!(!(ended && is_using(client, copy)));
+            ended |= !is_using(client, copy);
+            assert!(!ended || client.get::<Shield>(copy).unwrap().charge > 1.0);
+            ended && !is_using(server, rival)
+        });
+        let hold = session.server.world().get::<Hold>(rival).unwrap();
+        assert_eq!(hold.count(ItemKind::ShieldCharge), 0);
     }
 
     /// A ship's colour reaches the clients, whether it comes with the ship or later.

@@ -1,5 +1,6 @@
 //! Substances: what is mined out of rocks and what machines make of it (`docs/PLAN.md` §6.2),
-//! whatever state it is in: minerals, crystals and liquids so far. Unlike materials
+//! whatever state it is in: minerals, crystals and liquids so far, but not gas, which can't be
+//! carried like them ([`crate::gas`]). Unlike materials
 //! ([`crate::material`]), which are salvaged piece by piece, they come by the hundred, are drilled
 //! and poured into canisters.
 //!
@@ -28,9 +29,11 @@ use serde::{Deserialize, Serialize};
 use crate::arena::{ArenaConfig, ArenaPart};
 use crate::asteroid::Asteroid;
 use crate::drill::DrillConfig;
+use crate::gas::GasPocket;
 use crate::health::Destroyed;
 use crate::pickup::{Pickup, PickupConfig, spawn_pickup};
 use crate::rng::SimRng;
+use crate::survey::Finding;
 use crate::{SimSet, is_authoritative};
 
 /// The kinds of substance. A unit of each weighs the same, but they differ in worth
@@ -429,16 +432,23 @@ impl HiddenVein {
     }
 }
 
-/// What is in a rock, whether it shows or not. Only the authority sees the hidden ones.
+/// What is in a rock, whether it shows or not. Only the authority sees hidden veins and gas.
 #[derive(QueryData)]
 pub(crate) struct RockContents {
     deposit: Option<&'static SubstanceDeposit>,
     vein: Option<&'static HiddenVein>,
+    gas: Option<&'static GasPocket>,
 }
 
 impl RockContentsItem<'_, '_> {
     pub fn deposit(&self) -> Option<&SubstanceDeposit> {
         self.deposit.or(self.vein.map(|vein| &vein.0))
+    }
+
+    /// What a ship that takes a close look finds.
+    pub fn finding(&self) -> Option<Finding> {
+        let substances = self.deposit().copied().map(Finding::Substances);
+        substances.or_else(|| self.gas.copied().map(Finding::Gas))
     }
 }
 

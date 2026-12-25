@@ -271,7 +271,7 @@ impl DataCoreOdds {
 /// A ship of the Guards. Never on the roster or in the results, never flies a second run.
 #[derive(Component, Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
-#[require(Ship)]
+#[require(Ship, DataCoreAboard)]
 pub struct GuardShip {
     /// What it does in its squad, for everyone to see (the client shows the flanker).
     pub role: GuardRole,
@@ -280,6 +280,14 @@ pub struct GuardShip {
     /// predicted with it.
     pub firepower: f32,
 }
+
+/// The class of the data core in a GuardShip's hold, which glows through its hull for everyone
+/// to see.
+#[derive(
+    Component, Reflect, Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[reflect(Component)]
+pub struct DataCoreAboard(pub Option<Rarity>);
 
 /// A GuardShip's part in its squad's task.
 #[derive(Reflect, Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -336,6 +344,7 @@ pub struct GuardWreck {
 pub(crate) fn plugin(app: &mut App) {
     app.register_type::<GuardConfig>()
         .register_type::<GuardShip>()
+        .register_type::<DataCoreAboard>()
         .register_type::<GuardArrival>()
         .register_type::<GuardArrivals>()
         .register_type::<GuardIntel>()
@@ -395,7 +404,25 @@ pub(crate) fn plugin(app: &mut App) {
                 .in_set(SimSet::Gameplay)
                 .before(crate::light::update_sight)
                 .run_if(is_authoritative),
+        )
+        .add_systems(
+            FixedUpdate,
+            show_data_cores
+                .in_set(SimSet::Gameplay)
+                .run_if(is_authoritative),
         );
+}
+
+/// Keeps [`DataCoreAboard`] to what is in the hold: a destroyed GuardShip's core is out of it.
+fn show_data_cores(mut guards: Query<(&Hold, &mut DataCoreAboard), Changed<Hold>>) {
+    for (hold, mut aboard) in &mut guards {
+        aboard.set_if_neq(DataCoreAboard(hold.valuables().iter().find_map(
+            |kind| match kind {
+                Valuable::DataCore(class) => Some(*class),
+                Valuable::Relic => None,
+            },
+        )));
+    }
 }
 
 fn reset_guards(mut arrivals: ResMut<GuardArrivals>, mut intel: ResMut<GuardIntel>) {

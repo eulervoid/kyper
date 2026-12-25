@@ -142,6 +142,7 @@ pub fn plugin(app: &mut App) {
     app.insert_resource(ClearColor(Color::srgb(0.0, 0.0, 0.0)))
         .init_resource::<RevealAll>()
         .init_resource::<SolidMaterials>()
+        .init_resource::<SolidMeshes>()
         .init_gizmo_group::<PlaneMarkGizmos<0>>()
         .init_gizmo_group::<PlaneMarkGizmos<1>>()
         .init_gizmo_group::<SightGizmos<0>>()
@@ -293,6 +294,54 @@ struct ShipMaterials {
     /// The models' team paint (see `models`): the hull's livery and the turret's barrel.
     hull_paint: Handle<SceneMaterial>,
     turret_paint: Handle<SceneMaterial>,
+}
+
+/// Shared meshes of the small things' lamps, lenses, glows and flames, so equal ones are drawn
+/// as instances. Their bodies are `Models`.
+#[derive(Resource)]
+struct SolidMeshes {
+    mine_light: Handle<Mesh>,
+    mine_glow: Handle<Mesh>,
+    grappler_lens: Handle<Mesh>,
+    tug_lens: Handle<Mesh>,
+    nest_store: Handle<Mesh>,
+    probe_lamp: Handle<Mesh>,
+    flare: Handle<Mesh>,
+    flare_glow: Handle<Mesh>,
+    decoy_lamp: Handle<Mesh>,
+    seeker_flame: Handle<Mesh>,
+}
+
+impl FromWorld for SolidMeshes {
+    fn from_world(world: &mut World) -> Self {
+        let mine_radius = world.resource::<MineConfig>().radius;
+        let grappler_radius = world.resource::<GrapplerConfig>().radius;
+        let tug_radius = world.resource::<TugConfig>().radius;
+        let nest_radius = world.resource::<ScavengerConfig>().nest_radius;
+        let probe_radius = world.resource::<ProbeConfig>().radius;
+        let flare_radius = world.resource::<FlareConfig>().radius;
+        let decoy_radius = world.resource::<DecoyConfig>().radius;
+        let seeker_radius = world.resource::<SeekerConfig>().radius;
+        let mut meshes = world.resource_mut::<Assets<Mesh>>();
+        let mut ball = |radius: f32, subdivisions: u32| {
+            meshes.add(Sphere::new(radius).mesh().ico(subdivisions).unwrap())
+        };
+        Self {
+            mine_light: ball(mine_radius * 0.5, 3),
+            grappler_lens: ball(grappler_radius * 0.26, 3),
+            tug_lens: ball(tug_radius * 0.25, 3),
+            nest_store: ball(nest_radius * 0.45, 1),
+            probe_lamp: ball(probe_radius * 0.38, 3),
+            flare: ball(flare_radius, 1),
+            decoy_lamp: ball(decoy_radius * 0.32, 3),
+            mine_glow: meshes.add(glow_disc(MINE_GLOW_RADIUS)),
+            flare_glow: meshes.add(glow_disc(FLARE_GLOW_RADIUS)),
+            seeker_flame: meshes.add(Cone {
+                radius: seeker_radius * 0.75,
+                height: seeker_radius * SEEKER_FLAME_LENGTH,
+            }),
+        }
+    }
 }
 
 impl SolidMaterials {
@@ -1352,7 +1401,7 @@ fn add_mine_light(
     mines: Query<(&MineKind, Option<&Children>)>,
     lights: Query<(), With<MineLight>>,
     mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
+    meshes: Res<SolidMeshes>,
 ) {
     let Ok((kind, children)) = mines.get(insert.entity) else {
         return;
@@ -1367,21 +1416,19 @@ fn add_mine_light(
         MineKind::Dropped => (&materials.dropped_mine, DROPPED_MINE_LIGHT),
         MineKind::Emp => (&materials.emp_mine, EMP_MINE_LIGHT),
     };
-    let light = meshes.add(Sphere::new(config.radius * 0.5).mesh().ico(3).unwrap());
-    let glow = meshes.add(glow_disc(MINE_GLOW_RADIUS));
     commands.entity(insert.entity).with_child((
         MineLight {
             // Each mine out of step with the others.
             phase: (insert.entity.index_u32() as f32 * 0.618_034).fract(),
         },
-        Mesh3d(light),
+        Mesh3d(meshes.mine_light.clone()),
         MeshMaterial3d(materials.light.clone()),
         Transform::from_xyz(0.0, 0.0, config.radius * 0.6),
         Visibility::Hidden,
         children![
             (pool, Transform::from_xyz(0.0, 0.0, MINE_LIGHT_HEIGHT)),
             (
-                Mesh3d(glow),
+                Mesh3d(meshes.mine_glow.clone()),
                 MeshMaterial3d(materials.glow.clone()),
                 // Above the light and the casing.
                 Transform::from_xyz(0.0, 0.0, 0.3),
@@ -1456,13 +1503,12 @@ fn add_grappler_visuals(
     materials: Res<SolidMaterials>,
     models: Res<Models>,
     mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
+    meshes: Res<SolidMeshes>,
 ) {
-    let lens = meshes.add(Sphere::new(config.radius * 0.26).mesh().ico(3).unwrap());
     let mut grappler = commands.entity(add.entity);
     models.insert_visuals(Model::Grappler, &mut grappler, None);
     grappler.with_child((
-        Mesh3d(lens),
+        Mesh3d(meshes.grappler_lens.clone()),
         MeshMaterial3d(materials.grappler_lens.clone()),
         Transform::from_xyz(0.0, 0.0, config.radius * 0.5),
         children![GRAPPLER_LENS_LIGHT],
@@ -1479,7 +1525,7 @@ fn add_tug_visuals(
     materials: Res<SolidMaterials>,
     models: Res<Models>,
     mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
+    meshes: Res<SolidMeshes>,
 ) {
     let Ok(tug) = tugs.get(add.entity) else {
         return;
@@ -1497,12 +1543,11 @@ fn add_tug_visuals(
         ),
     };
     let radius = config.radius;
-    let lens = meshes.add(Sphere::new(radius * 0.25).mesh().ico(3).unwrap());
     let mut entity = commands.entity(add.entity);
     models.insert_visuals(model, &mut entity, None);
     entity.with_child((
         TugLens,
-        Mesh3d(lens),
+        Mesh3d(meshes.tug_lens.clone()),
         MeshMaterial3d(lens_material.clone()),
         Transform::from_xyz(0.0, radius * 0.5, radius * 0.42),
         children![light],
@@ -1528,17 +1573,15 @@ fn add_nest_visuals(
     materials: Res<SolidMaterials>,
     models: Res<Models>,
     mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
+    meshes: Res<SolidMeshes>,
 ) {
-    let radius = config.nest_radius;
-    let store = meshes.add(Sphere::new(radius * 0.45).mesh().ico(1).unwrap());
     let mut nest = commands.entity(add.entity);
     models.insert_visuals(Model::Nest, &mut nest, None);
     nest.with_child((
         NestStore,
-        Mesh3d(store),
+        Mesh3d(meshes.nest_store.clone()),
         MeshMaterial3d(materials.nest_store.clone()),
-        Transform::from_xyz(0.0, 0.0, radius * 0.1).with_scale(Vec3::ZERO),
+        Transform::from_xyz(0.0, 0.0, config.nest_radius * 0.1).with_scale(Vec3::ZERO),
     ));
 }
 
@@ -1570,7 +1613,7 @@ fn add_probe_visuals(
     materials: Res<SolidMaterials>,
     models: Res<Models>,
     mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
+    meshes: Res<SolidMeshes>,
 ) {
     let Ok(probe) = probes.get(add.entity) else {
         return;
@@ -1601,7 +1644,7 @@ fn add_probe_visuals(
     };
     models.insert_visuals(model, &mut entity, Some(&materials.probe_light));
     entity.with_child((
-        Mesh3d(meshes.add(Sphere::new(radius * 0.38).mesh().ico(3).unwrap())),
+        Mesh3d(meshes.probe_lamp.clone()),
         MeshMaterial3d(materials.probe_light.clone()),
         Transform::from_xyz(0.0, 0.0, radius * 0.66),
     ));
@@ -1621,23 +1664,22 @@ struct FlareGlow;
 /// (`LightSource`, `crate::lighting`).
 fn add_flare_visuals(
     add: On<Add<Flare>>,
-    config: Res<FlareConfig>,
     materials: Res<SolidMaterials>,
     mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
+    meshes: Res<SolidMeshes>,
 ) {
-    let body = meshes.add(Sphere::new(config.radius).mesh().ico(1).unwrap());
     commands.spawn((
         FlareGlow,
-        Mesh3d(meshes.add(glow_disc(FLARE_GLOW_RADIUS))),
+        Mesh3d(meshes.flare_glow.clone()),
         MeshMaterial3d(materials.flare_glow.clone()),
         // Above the flare's ball.
         Transform::from_xyz(0.0, 0.0, 0.3),
         ChildOf(add.entity),
     ));
-    commands
-        .entity(add.entity)
-        .insert((Mesh3d(body), MeshMaterial3d(materials.flare.clone())));
+    commands.entity(add.entity).insert((
+        Mesh3d(meshes.flare.clone()),
+        MeshMaterial3d(materials.flare.clone()),
+    ));
 }
 
 /// Flares flicker: their glow breathes in size, a little unevenly.
@@ -1658,15 +1700,14 @@ fn add_decoy_visuals(
     materials: Res<SolidMaterials>,
     models: Res<Models>,
     mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
+    meshes: Res<SolidMeshes>,
 ) {
-    let radius = config.radius;
     let mut decoy = commands.entity(add.entity);
     models.insert_visuals(Model::Decoy, &mut decoy, Some(&materials.decoy_light));
     decoy.with_child((
-        Mesh3d(meshes.add(Sphere::new(radius * 0.32).mesh().ico(3).unwrap())),
+        Mesh3d(meshes.decoy_lamp.clone()),
         MeshMaterial3d(materials.decoy_light.clone()),
-        Transform::from_xyz(0.0, 0.0, radius * 0.46),
+        Transform::from_xyz(0.0, 0.0, config.radius * 0.46),
     ));
 }
 
@@ -1802,21 +1843,16 @@ const SEEKER_FLAME_LENGTH: f32 = 3.0;
 /// the seeker itself.
 fn add_seeker_visuals(
     add: On<Add<Seeker>>,
-    config: Res<SeekerConfig>,
     materials: Res<SolidMaterials>,
     models: Res<Models>,
     mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
+    meshes: Res<SolidMeshes>,
 ) {
-    let flame = meshes.add(Cone {
-        radius: config.radius * 0.75,
-        height: config.radius * SEEKER_FLAME_LENGTH,
-    });
     let mut seeker = commands.entity(add.entity);
     models.insert_visuals(Model::Seeker, &mut seeker, None);
     seeker.with_child((
         SeekerFlame,
-        Mesh3d(flame),
+        Mesh3d(meshes.seeker_flame.clone()),
         MeshMaterial3d(materials.seeker_flame.clone()),
         Transform::default(),
         Visibility::Hidden,
@@ -3008,6 +3044,10 @@ fn rebuild_ship_models(
     mut commands: Commands,
 ) {
     for (ship, stats, &color, children, mut thrusters, is_guard) in &mut ships {
+        // `add_ship_visuals` has just built it.
+        if thrusters.is_added() {
+            continue;
+        }
         let materials = materials.of_ship(color, is_guard);
         let turret_paint = scene_materials.get(&materials.turret_paint);
         for &child in children {

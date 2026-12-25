@@ -6,7 +6,7 @@ use kyper_sim::prelude::*;
 
 use crate::GameState;
 use crate::camera::{PlayerView, ViewUi};
-use crate::hud::POINTER_TOP_INSET;
+use crate::hud::{POINTER_TOP_INSET, place_node};
 use crate::render::{BEAM_Z, SYNTHESIZER_COLOR};
 use crate::synthesizer::unit_progress;
 use crate::ui::{self, UiFont, colors, substance_name};
@@ -158,12 +158,10 @@ fn update_readouts(
             Some((synthesizer, corner.round()))
         });
         let Some((synthesizer, corner)) = shown else {
-            node.display = Display::None;
+            place_node(&mut node, None);
             continue;
         };
-        node.display = Display::Flex;
-        node.left = px(corner.x);
-        node.top = px(corner.y);
+        place_node(&mut node, Some(corner));
         for (line, content) in [
             (readout.name, "SYNTHESIZER".to_string()),
             (readout.state, state_text(synthesizer, *tick, &config)),

@@ -12,6 +12,7 @@ use kyper_sim::{
 
 use crate::GameState;
 use crate::camera::{PlayerView, ViewUi};
+use crate::hud::place_node;
 use crate::render::{GRID_Z, ZONE_COLOR};
 use crate::ui::{self, UiFont, colors};
 
@@ -58,21 +59,24 @@ fn spawn_plane_labels(
     labels: Query<(&PlaneLabel, &ViewUi)>,
 ) {
     for camera in &views {
-        let has = |named: Named| {
+        let names = || {
             labels
                 .iter()
-                .any(|(label, target)| target.0 == camera && label.0 == named)
+                .filter(|(_, target)| target.0 == camera)
+                .map(|(label, _)| label.0)
         };
-        let cells = arena
-            .cells(ArenaPart::Whole)
+        // The cells' names all come at once, so one tells of the rest.
+        let has_cells = names().any(|named| matches!(named, Named::Cell(_)));
+        let cells = (!has_cells)
+            .then(|| arena.cells(ArenaPart::Whole))
+            .into_iter()
+            .flatten()
             .map(|cell| (Named::Cell(cell), cell));
         let zones = zones
             .iter()
-            .map(|(entity, zone)| (Named::Zone(entity), zone.cell()));
+            .map(|(entity, zone)| (Named::Zone(entity), zone.cell()))
+            .filter(|&(zone, _)| !names().any(|named| named == zone));
         for (named, cell) in cells.chain(zones) {
-            if has(named) {
-                continue;
-            }
             let (color, justify) = match named {
                 Named::Cell(_) => (colors::CELL_LABEL, JustifyContent::Start),
                 Named::Zone(_) => (ZONE_COLOR, JustifyContent::Center),
@@ -135,13 +139,6 @@ fn place_plane_labels(
                 .contains(screen)
                 .then(|| (screen - viewport.min + offset).round())
         });
-        match screen {
-            Some(screen) => {
-                node.display = Display::Flex;
-                node.left = px(screen.x);
-                node.top = px(screen.y);
-            }
-            None => node.display = Display::None,
-        }
+        place_node(&mut node, screen);
     }
 }

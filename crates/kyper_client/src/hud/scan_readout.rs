@@ -10,7 +10,7 @@ use kyper_sim::prelude::*;
 
 use crate::GameState;
 use crate::camera::{PlayerView, ViewUi};
-use crate::hud::POINTER_TOP_INSET;
+use crate::hud::{POINTER_TOP_INSET, place_node, set_display};
 use crate::icons::{Icon, IconNode, accent_color};
 use crate::render::{BEAM_Z, LOOSE_MODULE_COLOR, PlaneMarkGizmos};
 use crate::ui::{self, UiFont, colors, thing_name};
@@ -220,12 +220,10 @@ fn update_readouts(
             Some((scan, corner.round(), readout_text(scan, *tick, &config)?))
         });
         let Some((scan, corner, text)) = shown else {
-            node.display = Display::None;
+            place_node(&mut node, None);
             continue;
         };
-        node.display = Display::Flex;
-        node.left = px(corner.x);
-        node.top = px(corner.y);
+        place_node(&mut node, Some(corner));
 
         let rarest = match *scan {
             CargoScan::Done {
@@ -244,9 +242,9 @@ fn update_readouts(
                 Some(thing) => {
                     icon.set_if_neq(IconNode(Icon::Thing(thing)));
                     image.color = accent_color(thing, LOOSE_MODULE_COLOR);
-                    icon_node.display = Display::Flex;
+                    set_display(&mut icon_node, Display::Flex);
                 }
-                None => icon_node.display = Display::None,
+                None => set_display(&mut icon_node, Display::None),
             }
         }
         for (line, content, color) in [

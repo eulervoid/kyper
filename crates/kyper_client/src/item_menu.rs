@@ -22,7 +22,7 @@ use crate::GameState;
 use crate::bindings::ShipAction;
 use crate::button_labels::ButtonCaps;
 use crate::camera::{PlayerView, ViewUi};
-use crate::hud::{item_color, item_name};
+use crate::hud::{item_color, item_name, place_node};
 use crate::input::{ControlledShip, PlayerController};
 use crate::prompt::{PromptText, prompt};
 use crate::roster::InputDevice;
@@ -386,13 +386,11 @@ fn update_menus(
             Some((hold, screen - viewport.min))
         });
         let (Some((device, highlighted)), Some((hold, screen))) = (open, screen) else {
-            node.display = Display::None;
+            place_node(&mut node, None);
             continue;
         };
         let items = collectors.usable(view.ship, hold);
-        node.display = Display::Flex;
-        node.left = px(screen.x);
-        node.top = px(screen.y);
+        place_node(&mut node, Some(screen));
         for &child in children {
             if let Ok((MenuSlice(kind), mut background, mut border, slice_children)) =
                 slices.get_mut(child)

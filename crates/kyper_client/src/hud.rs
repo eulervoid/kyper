@@ -868,6 +868,24 @@ fn corner_marks(length: f32, offset: Val) -> [Node; 4] {
     ]
 }
 
+/// Puts an absolutely placed node's corner at `corner` on its view, or hides it without one.
+/// Like [`set_display`], it writes only what differs, as every `Node` marked as changed is laid
+/// out again.
+pub(crate) fn place_node(node: &mut Mut<Node>, corner: Option<Vec2>) {
+    let display = match corner {
+        Some(_) => Display::Flex,
+        None => Display::None,
+    };
+    set_display(node, display);
+    if let Some(corner) = corner {
+        let (left, top) = (px(corner.x), px(corner.y));
+        if (node.left, node.top) != (left, top) {
+            node.left = left;
+            node.top = top;
+        }
+    }
+}
+
 /// The ship of the view a HUD element shows on.
 fn viewed_ship(views: &Query<&PlayerView>, camera: &ViewUi) -> Option<Entity> {
     views.get(camera.0).ok().map(|view| view.ship)
@@ -1066,7 +1084,7 @@ fn update_concealment_meter(
     tick: Res<SimTick>,
     light_config: Res<LightConfig>,
     surroundings: Surroundings,
-    views: Query<&PlayerView>,
+    views: Query<(Entity, &PlayerView)>,
     ships: Query<(&Position, Option<&Exposure>), Without<ShipInactive>>,
     observers: Query<(Entity, &Position, &Optics), Without<ShipInactive>>,
     mut fills: Query<(&mut Node, &ViewUi), With<ConcealmentFill>>,
@@ -1075,7 +1093,7 @@ fn update_concealment_meter(
         (With<ThreatMark>, Without<ConcealmentFill>),
     >,
 ) {
-    // (concealment, threshold of the observer closest to seeing the ship) per ship.
+    // (concealment, threshold of the observer closest to seeing the ship) of a ship.
     let meter = |ship: Entity| -> Option<(f32, Option<f32>)> {
         let (position, exposure) = ships.get(ship).ok()?;
         let here = position.0;
@@ -1104,17 +1122,20 @@ fn update_concealment_meter(
             None => (surroundings.config.concealment(&cover, 0.0), None),
         })
     };
+    // Once per view: it casts rays.
+    let meters: EntityHashMap<(f32, Option<f32>)> = views
+        .iter()
+        .filter_map(|(camera, view)| Some((camera, meter(view.ship)?)))
+        .collect();
     for (mut node, camera) in &mut fills {
-        let shown = viewed_ship(&views, camera).and_then(meter);
-        let width = percent(shown.map_or(0.0, |(concealment, _)| concealment) * 100.0);
+        let shown = meters.get(&camera.0);
+        let width = percent(shown.map_or(0.0, |&(concealment, _)| concealment) * 100.0);
         if node.width != width {
             node.width = width;
         }
     }
     for (mut node, mut visibility, camera) in &mut marks {
-        let threshold = viewed_ship(&views, camera)
-            .and_then(meter)
-            .and_then(|(_, threshold)| threshold);
+        let threshold = meters.get(&camera.0).and_then(|&(_, threshold)| threshold);
         match threshold {
             Some(threshold) => {
                 let left = percent(threshold * 100.0);
@@ -1700,13 +1721,11 @@ fn update_contact_blips(
         // Hidden outside its own view, so it can't show in the other half of a split screen.
         let in_view =
             |screen: &Vec2| Rect::from_corners(Vec2::ZERO, viewport.size()).contains(*screen);
-        let Some(screen) = project(contact.position).filter(in_view) else {
-            node.display = Display::None;
+        let screen = project(contact.position).filter(in_view);
+        place_node(&mut node, screen.map(|screen| screen - BLIP_SIZE * 0.5));
+        let Some(screen) = screen else {
             continue;
         };
-        node.display = Display::Flex;
-        node.left = px(screen.x - BLIP_SIZE * 0.5);
-        node.top = px(screen.y - BLIP_SIZE * 0.5);
 
         let age_secs = tick.0.saturating_sub(contact.tick) as f32 / TICK_HZ as f32;
         let flicker = 1.0
@@ -1729,10 +1748,10 @@ fn update_contact_blips(
             }
             if let Ok((mut tick_node, mut transform, mut fill)) = velocity_ticks.get_mut(child) {
                 let Some(heading) = heading else {
-                    tick_node.display = Display::None;
+                    set_display(&mut tick_node, Display::None);
                     continue;
                 };
-                tick_node.display = Display::Flex;
+                set_display(&mut tick_node, Display::Flex);
                 let reach = BLIP_SIZE * 0.5 + BLIP_VELOCITY_TICK_LENGTH * 0.5;
                 transform.set_if_neq(UiTransform {
                     translation: Val2::px(heading.x * reach, heading.y * reach),
@@ -1861,6 +1880,23 @@ fn expire_notices(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn placing_a_node_where_it_is_does_not_mark_it_changed() {
+        let mut world = World::new();
+        let entity = world.spawn(Node::default()).id();
+        let mut place = |corner: Option<Vec2>| {
+            world.clear_trackers();
+            let mut node = world.get_mut::<Node>(entity).unwrap();
+            place_node(&mut node, corner);
+            (node.is_changed(), node.display, node.left)
+        };
+        let corner = Some(Vec2::new(3.0, 4.0));
+        assert_eq!(place(corner), (true, Display::Flex, px(3)));
+        assert_eq!(place(corner), (false, Display::Flex, px(3)));
+        assert_eq!(place(None), (true, Display::None, px(3)));
+        assert_eq!(place(None), (false, Display::None, px(3)));
+    }
 
     #[test]
     fn phosphor_fades_out_by_the_end_of_the_memory() {

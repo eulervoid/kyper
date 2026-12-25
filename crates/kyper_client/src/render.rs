@@ -147,6 +147,9 @@ pub fn plugin(app: &mut App) {
         .init_gizmo_group::<PlaneMarkGizmos<1>>()
         .init_gizmo_group::<SightGizmos<0>>()
         .init_gizmo_group::<SightGizmos<1>>()
+        // From its spawn: observers give it lights and drill parts before `add_ship_visuals`
+        // gives it a model, and children that can be seen need a parent that can.
+        .register_required_components::<Ship, Visibility>()
         // `apply_sight` puts each observable on the layers of the views that draw it, with
         // how faintly each draws it, and its children (thrusters, beams, lamps, shields)
         // follow.

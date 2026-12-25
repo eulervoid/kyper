@@ -4,7 +4,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 
 use avian2d::prelude::*;
 use bevy::prelude::*;
-use kyper_sim::asteroid::{AsteroidFieldConfig, asteroid_physics};
+use kyper_sim::asteroid::asteroid_physics;
 use kyper_sim::canister::canister_physics;
 use kyper_sim::grappler::grappler_physics;
 use kyper_sim::guards::guard_probe_body;
@@ -53,21 +53,24 @@ impl Plugin for NetClientPlugin {
         .add_systems(Update, (follow_server_match, receive_machine_alarms))
         .add_observer(leave_server_match)
         .add_observer(on_controlled)
-        .add_observer(asteroid_blueprint)
-        .add_observer(pickup_blueprint)
-        .add_observer(canister_blueprint)
+        // The collider follows the replicated `AsteroidShape` in the sim.
+        .add_observer(blueprint::<Asteroid, _, _>(asteroid_physics))
+        .add_observer(blueprint::<Pickup, _, _>(pickup_physics))
+        .add_observer(blueprint::<Canister, _, _>(canister_physics))
         .add_observer(machine_blueprint)
-        .add_observer(transport_blueprint)
-        .add_observer(mine_blueprint)
-        .add_observer(seeker_blueprint)
-        .add_observer(probe_blueprint)
-        .add_observer(guard_probe_blueprint)
-        .add_observer(flare_blueprint)
-        .add_observer(decoy_blueprint)
-        .add_observer(grappler_blueprint)
-        .add_observer(guard_scout_blueprint)
-        .add_observer(tug_blueprint)
-        .add_observer(nest_blueprint)
+        .add_observer(blueprint::<Transport, _, _>(transport_physics))
+        .add_observer(blueprint::<Mine, _, _>(mine_physics))
+        .add_observer(blueprint::<Seeker, _, _>(seeker_physics))
+        .add_observer(blueprint::<Probe, _, _>(probe_physics))
+        .add_observer(blueprint::<GuardProbe, _, _>(guard_probe_body))
+        .add_observer(blueprint::<Flare, _, _>(flare_physics))
+        .add_observer(blueprint::<Decoy, _, _>(decoy_physics))
+        .add_observer(blueprint::<Grappler, _, _>(grappler_physics))
+        .add_observer(blueprint::<GuardScout, _, _>(|config: &GuardConfig| {
+            guard_scout_physics(&config.scout)
+        }))
+        .add_observer(blueprint::<Tug, _, _>(tug_physics))
+        .add_observer(blueprint::<Nest, _, _>(nest_physics))
         .add_observer(derelict_blueprint);
     }
 }
@@ -230,46 +233,19 @@ fn on_controlled(
     }
 }
 
-/// The collider follows the replicated `AsteroidShape` in the sim.
-fn asteroid_blueprint(
-    trigger: On<Add<Asteroid>>,
-    without_body: Query<(), Without<RigidBody>>,
-    config: Res<AsteroidFieldConfig>,
-    mut commands: Commands,
-) {
-    if without_body.contains(trigger.entity) {
-        commands
-            .entity(trigger.entity)
-            .insert(asteroid_physics(&config));
+/// Gives each replicated `T` the physics it has in the sim, made from the config `C`, unless it
+/// has them already.
+fn blueprint<T: Component, C: Resource, B: Bundle>(
+    physics: impl Fn(&C) -> B + Send + Sync + 'static,
+) -> impl Fn(On<Add<T>>, Query<(), Without<RigidBody>>, Res<C>, Commands) + Send + Sync + 'static {
+    move |trigger, without_body, config, mut commands| {
+        if without_body.contains(trigger.entity) {
+            commands.entity(trigger.entity).insert(physics(&config));
+        }
     }
 }
 
-fn pickup_blueprint(
-    trigger: On<Add<Pickup>>,
-    without_body: Query<(), Without<RigidBody>>,
-    config: Res<PickupConfig>,
-    mut commands: Commands,
-) {
-    if without_body.contains(trigger.entity) {
-        commands
-            .entity(trigger.entity)
-            .insert(pickup_physics(&config));
-    }
-}
-
-fn canister_blueprint(
-    trigger: On<Add<Canister>>,
-    without_body: Query<(), Without<RigidBody>>,
-    config: Res<CanisterConfig>,
-    mut commands: Commands,
-) {
-    if without_body.contains(trigger.entity) {
-        commands
-            .entity(trigger.entity)
-            .insert(canister_physics(&config));
-    }
-}
-
+/// Unlike with [`blueprint`], the physics depend on the kind of machine.
 fn machine_blueprint(
     trigger: On<Add<Machine>>,
     without_body: Query<&Machine, Without<RigidBody>>,
@@ -283,148 +259,7 @@ fn machine_blueprint(
     }
 }
 
-fn transport_blueprint(
-    trigger: On<Add<Transport>>,
-    without_body: Query<(), Without<RigidBody>>,
-    config: Res<TransportConfig>,
-    mut commands: Commands,
-) {
-    if without_body.contains(trigger.entity) {
-        commands
-            .entity(trigger.entity)
-            .insert(transport_physics(&config));
-    }
-}
-
-fn mine_blueprint(
-    trigger: On<Add<Mine>>,
-    without_body: Query<(), Without<RigidBody>>,
-    config: Res<MineConfig>,
-    mut commands: Commands,
-) {
-    if without_body.contains(trigger.entity) {
-        commands
-            .entity(trigger.entity)
-            .insert(mine_physics(&config));
-    }
-}
-
-fn seeker_blueprint(
-    trigger: On<Add<Seeker>>,
-    without_body: Query<(), Without<RigidBody>>,
-    config: Res<SeekerConfig>,
-    mut commands: Commands,
-) {
-    if without_body.contains(trigger.entity) {
-        commands
-            .entity(trigger.entity)
-            .insert(seeker_physics(&config));
-    }
-}
-
-fn probe_blueprint(
-    trigger: On<Add<Probe>>,
-    without_body: Query<(), Without<RigidBody>>,
-    probes: Query<(), With<Probe>>,
-    config: Res<ProbeConfig>,
-    mut commands: Commands,
-) {
-    if without_body.contains(trigger.entity) && probes.contains(trigger.entity) {
-        commands
-            .entity(trigger.entity)
-            .insert(probe_physics(&config));
-    }
-}
-
-fn guard_probe_blueprint(
-    trigger: On<Add<GuardProbe>>,
-    without_body: Query<(), Without<RigidBody>>,
-    config: Res<GuardConfig>,
-    mut commands: Commands,
-) {
-    if without_body.contains(trigger.entity) {
-        commands
-            .entity(trigger.entity)
-            .insert(guard_probe_body(&config));
-    }
-}
-
-fn flare_blueprint(
-    trigger: On<Add<Flare>>,
-    without_body: Query<(), Without<RigidBody>>,
-    config: Res<FlareConfig>,
-    mut commands: Commands,
-) {
-    if without_body.contains(trigger.entity) {
-        commands
-            .entity(trigger.entity)
-            .insert(flare_physics(&config));
-    }
-}
-
-fn decoy_blueprint(
-    trigger: On<Add<Decoy>>,
-    without_body: Query<(), Without<RigidBody>>,
-    config: Res<DecoyConfig>,
-    mut commands: Commands,
-) {
-    if without_body.contains(trigger.entity) {
-        commands
-            .entity(trigger.entity)
-            .insert(decoy_physics(&config));
-    }
-}
-
-fn grappler_blueprint(
-    trigger: On<Add<Grappler>>,
-    without_body: Query<(), Without<RigidBody>>,
-    config: Res<GrapplerConfig>,
-    mut commands: Commands,
-) {
-    if without_body.contains(trigger.entity) {
-        commands
-            .entity(trigger.entity)
-            .insert(grappler_physics(&config));
-    }
-}
-
-fn guard_scout_blueprint(
-    trigger: On<Add<GuardScout>>,
-    without_body: Query<(), Without<RigidBody>>,
-    config: Res<GuardConfig>,
-    mut commands: Commands,
-) {
-    if without_body.contains(trigger.entity) {
-        commands
-            .entity(trigger.entity)
-            .insert(guard_scout_physics(&config.scout));
-    }
-}
-
-fn tug_blueprint(
-    trigger: On<Add<Tug>>,
-    without_body: Query<(), Without<RigidBody>>,
-    config: Res<TugConfig>,
-    mut commands: Commands,
-) {
-    if without_body.contains(trigger.entity) {
-        commands.entity(trigger.entity).insert(tug_physics(&config));
-    }
-}
-
-fn nest_blueprint(
-    trigger: On<Add<Nest>>,
-    without_body: Query<(), Without<RigidBody>>,
-    config: Res<ScavengerConfig>,
-    mut commands: Commands,
-) {
-    if without_body.contains(trigger.entity) {
-        commands
-            .entity(trigger.entity)
-            .insert(nest_physics(&config));
-    }
-}
-
+/// Unlike with [`blueprint`], the physics depend on the kind of derelict.
 fn derelict_blueprint(
     trigger: On<Add<Derelict>>,
     derelicts: Query<&Derelict, Without<RigidBody>>,

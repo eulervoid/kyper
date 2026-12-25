@@ -23,7 +23,6 @@ use lightyear::prelude::ConfirmedHistory;
 
 use crate::confirmed::confirmed_state;
 use crate::docking::DockingStep;
-use crate::explosion::xorshift;
 use crate::hit::{
     DamageLayer, HitAssets, ShotLanded, UnseenBoltDamage, detect_landed_shots, spawn_shield_sparks,
 };
@@ -32,6 +31,7 @@ use crate::laser::LaserTargets;
 use crate::lighting::{
     LightPool, MAX_EDGES, MAX_STRIKES, SceneBuffers, ShieldMaterial, ShieldParams,
 };
+use crate::random::decoration_random;
 
 /// A drop in charge smaller than this, on a shield a mining laser burns, is the laser's
 /// wear: a few ticks' worth, as an update from the server can bring several at once. A hit
@@ -389,7 +389,7 @@ impl Fading<Strike> {
     /// Its brightness now, of what it started with.
     fn level(&self) -> f32 {
         let step = (self.age * FLICKER_HZ) as u32;
-        let random = xorshift(self.look.seed ^ step.wrapping_mul(0x2545_F491) | 1)();
+        let random = decoration_random(self.look.seed ^ step.wrapping_mul(0x2545_F491) | 1)();
         self.left() * (1.0 - self.look.look.flicker * random)
     }
 }
@@ -637,7 +637,7 @@ fn crackle_weak_shields(
         }
         let seed =
             (entity.to_bits() as u32).wrapping_mul(0x9E37_79B9) ^ frame.0.wrapping_mul(0x85EB_CA6B);
-        let mut random = xorshift(seed | 1);
+        let mut random = decoration_random(seed | 1);
         let rate = CRACKLE_RATE * (1.0 - shield.fraction() / CRACKLE_BELOW);
         if random() >= rate * time.delta_secs() {
             continue;

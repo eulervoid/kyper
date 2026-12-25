@@ -686,23 +686,15 @@ pub(crate) fn fly_ships(
             forces.apply_force(thrust * full_thrust);
         }
         let mut boost_accel = Vec2::ZERO;
-        // Towing: the engines push harder against the rope's pull from the last tick.
-        if let TractorBeam::Attached {
-            target,
-            local_anchor,
-            tension,
-            ..
-        } = *beam
-            && let Ok((target_position, target_rotation)) = targets.get(target)
-        {
-            let anchor = target_position.0 + *target_rotation * local_anchor;
-            let away = (forces.position() - anchor).normalize_or_zero();
-            let pulling = thrust.dot(away).max(0.0);
-            let pull = tension * beam_config.ship_max_force;
-            let fade = (1.0
-                - forces.linear_velocity().length() / config.towing_boost_top_speed.max(1e-3))
-            .max(0.0);
-            let boost = away * config.towing_boost * fade * pull * pulling;
+        if let Some(boost) = towing_boost(
+            beam,
+            &targets,
+            forces.position(),
+            forces.linear_velocity(),
+            thrust,
+            &config,
+            &beam_config,
+        ) {
             forces.apply_force(boost);
             boost_accel = boost / mass.0.max(1e-6);
         }
@@ -757,21 +749,14 @@ pub(crate) fn fly_ships(
             }
         };
 
-        // Brake: decelerate against the world frame without overshooting zero. Holding
-        // the button engages it every tick rather than only on the press, so a held
-        // brake works as before: it holds the ship still and brakes again after thrust.
         let v = forces.linear_velocity();
         // Only a rock needs its spin braked: a free hull settles its own.
         let spinning_rock = clamped_to.is_some() && omega.abs() > STOPPED_SPIN;
         // Without thrusters nothing slows the ship, but the gyros still stop a rock's spin.
         let moving = (v.length() > STOPPED_SPEED && thrust_left > 0.0) || spinning_rock;
-        let thrusting = input.steering.thrust_strength() > config.brake_cancel_thrust;
-        let engaged = (input.brake || *brake == Brake::Engaged) && moving && !thrusting;
-        brake.set_if_neq(if engaged {
-            Brake::Engaged
-        } else {
-            Brake::Released
-        });
+        let next_brake = brake_after(*brake, input, moving, &config);
+        brake.set_if_neq(next_brake);
+        let engaged = next_brake == Brake::Engaged;
 
         // Turn the hull; clamped on, turn the rock with it, or steady it: see above.
         let inertia_share = inertia / pushed.inertia;
@@ -821,13 +806,7 @@ pub(crate) fn fly_ships(
         let braked_mass = pushed.mass_along(v.normalize_or_zero());
         let full_brake = config.brake_accel * stats.mass / braked_mass.max(1e-6);
         if engaged && v != Vec2::ZERO {
-            let braking = full_brake * thrust_left;
-            let max_dv = braking * dt;
-            brake_accel = if v.length() <= max_dv {
-                -v / dt
-            } else {
-                -v.normalize() * braking
-            };
+            brake_accel = braking_acceleration(v, full_brake * thrust_left, dt);
             forces.apply_linear_acceleration(brake_accel * (braked_mass / mass.0));
         }
 
@@ -870,6 +849,58 @@ pub(crate) fn fly_ships(
             linear: linear.clamp_length_max(1.0),
             angular: turning / turn_controller.max_acceleration.max(1e-6),
         });
+    }
+}
+
+/// Towing, the engines push harder against the rope's pull from the last tick: the force (N) of
+/// that on a ship at `position` pushing with `thrust` (a share of its full thrust, in world
+/// space). `None` while its beam holds nothing.
+fn towing_boost(
+    beam: &TractorBeam,
+    targets: &Query<(&Position, &Rotation)>,
+    position: Vec2,
+    velocity: Vec2,
+    thrust: Vec2,
+    config: &ShipConfig,
+    beam_config: &BeamConfig,
+) -> Option<Vec2> {
+    let TractorBeam::Attached {
+        target,
+        local_anchor,
+        tension,
+        ..
+    } = *beam
+    else {
+        return None;
+    };
+    let (target_position, target_rotation) = targets.get(target).ok()?;
+    let anchor = target_position.0 + *target_rotation * local_anchor;
+    let away = (position - anchor).normalize_or_zero();
+    let pulling = thrust.dot(away).max(0.0);
+    let pull = tension * beam_config.ship_max_force;
+    let fade = (1.0 - velocity.length() / config.towing_boost_top_speed.max(1e-3)).max(0.0);
+    Some(away * config.towing_boost * fade * pull * pulling)
+}
+
+/// The brake after this tick's `input`: thrust releases it, and so does having stopped (not
+/// `moving`). Holding the button engages it every tick rather than only on the press, so it
+/// holds the ship still and brakes again after thrust.
+fn brake_after(brake: Brake, input: &ShipInput, moving: bool, config: &ShipConfig) -> Brake {
+    let thrusting = input.steering.thrust_strength() > config.brake_cancel_thrust;
+    if (input.brake || brake == Brake::Engaged) && moving && !thrusting {
+        Brake::Engaged
+    } else {
+        Brake::Released
+    }
+}
+
+/// The acceleration that brakes `velocity`, not zero, against the world frame by at most
+/// `strongest` (m/s²), without overshooting zero within `dt`.
+fn braking_acceleration(velocity: Vec2, strongest: f32, dt: f32) -> Vec2 {
+    if velocity.length() <= strongest * dt {
+        -velocity / dt
+    } else {
+        -velocity.normalize() * strongest
     }
 }
 

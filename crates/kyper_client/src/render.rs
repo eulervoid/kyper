@@ -595,18 +595,6 @@ fn apply_starlit_dust(
     }
 }
 
-/// Small deterministic random numbers in `0..1` for decoration, which needs no seeded
-/// sim RNG.
-pub(crate) fn decoration_random(seed: u32) -> impl FnMut() -> f32 {
-    let mut state = seed;
-    move || {
-        state ^= state << 13;
-        state ^= state >> 17;
-        state ^= state << 5;
-        state as f32 / u32::MAX as f32
-    }
-}
-
 /// The grid's lines, a little either side of each cell's edge.
 const GRID_LINE_HALF_WIDTH: f32 = 0.06;
 

@@ -55,6 +55,7 @@ mod preferences;
 mod prompt;
 mod prospecting;
 mod ram;
+mod random;
 mod render;
 mod results;
 mod rock_dust;
@@ -72,6 +73,8 @@ mod starfield;
 mod storage;
 mod substances;
 mod synthesizer;
+#[cfg(test)]
+mod test_input;
 mod thruster;
 mod tracking;
 mod ui;

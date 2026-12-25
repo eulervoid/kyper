@@ -28,6 +28,7 @@ use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 
 use crate::arena::{ArenaConfig, ArenaPart};
+use crate::geometry::convex_distance;
 use crate::match_loop::{MatchState, RunningMatch};
 use crate::slice::{CrossSection, ShadowCaster};
 
@@ -204,7 +205,7 @@ impl MegastructureFootprint {
     pub fn is_clear(&self, point: Vec2, radius: f32) -> bool {
         self.parts
             .iter()
-            .all(|part| distance_to_convex(part, point) > radius)
+            .all(|part| convex_distance(part, point) > radius)
     }
 }
 
@@ -374,22 +375,6 @@ impl MegastructureOpenings {
 /// What two ranges share; its end lies before its start if that is nothing.
 fn intersection(a: &Range<f32>, b: &Range<f32>) -> Range<f32> {
     a.start.max(b.start)..a.end.min(b.end)
-}
-
-/// Distance from `point` to a counter-clockwise convex polygon (0 inside).
-fn distance_to_convex(part: &[Vec2], point: Vec2) -> f32 {
-    let edges = || (0..part.len()).map(|index| (part[index], part[(index + 1) % part.len()]));
-    let inside = edges().all(|(a, b)| (b - a).perp_dot(point - a) >= 0.0);
-    if inside {
-        return 0.0;
-    }
-    edges()
-        .map(|(a, b)| {
-            let edge = b - a;
-            let along = ((point - a).dot(edge) / edge.length_squared().max(1e-6)).clamp(0.0, 1.0);
-            point.distance(a + edge * along)
-        })
-        .fold(f32::INFINITY, f32::min)
 }
 
 /// How the spar is laid out (m).
@@ -1043,7 +1028,7 @@ mod tests {
                         here += (target - here).clamp_length_max(0.5);
                         for part in &sections {
                             assert!(
-                                distance_to_convex(part, here) > SHIP_RADIUS,
+                                convex_distance(part, here) > SHIP_RADIUS,
                                 "seed {seed}: from {from:.0} to {to:.0} touches the spar at {here:.0}"
                             );
                         }
@@ -1119,8 +1104,8 @@ mod tests {
                     for other in &second {
                         let gap = part
                             .iter()
-                            .map(|&point| distance_to_convex(other, point))
-                            .chain(other.iter().map(|&point| distance_to_convex(part, point)))
+                            .map(|&point| convex_distance(other, point))
+                            .chain(other.iter().map(|&point| convex_distance(part, point)))
                             .fold(f32::INFINITY, f32::min);
                         assert!(gap >= 18.0, "seed {seed}: a gap of {gap:.1} m");
                     }

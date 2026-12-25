@@ -3,14 +3,7 @@
 
 use std::time::Duration;
 
-use bevy::input::{
-    ButtonState, InputPlugin,
-    gamepad::{
-        GamepadConnection, GamepadConnectionEvent, RawGamepadButtonChangedEvent, RawGamepadEvent,
-    },
-    keyboard::{Key, KeyboardInput, NativeKey},
-    mouse::MouseButtonInput,
-};
+use bevy::input::{ButtonState, InputPlugin, mouse::MouseButtonInput};
 use bevy::input_focus::{InputDispatchPlugin, InputFocusPlugin};
 use bevy::state::app::StatesPlugin;
 use bevy::time::TimeUpdateStrategy;
@@ -23,6 +16,7 @@ use crate::base_station::click::click;
 use crate::bindings::{BoundInput, ShipAction, ShipBindings};
 use crate::device_takeover;
 use crate::match_menu::MatchMenu;
+use crate::test_input::{send_button, send_connected, send_key};
 
 const KEYBOARD: InputDevice = InputDevice::KeyboardMouse;
 const XBOX: BindingSet = BindingSet::Gamepad(ButtonLayout::Xbox);
@@ -72,14 +66,7 @@ fn app() -> App {
 fn app_with_controller() -> (App, Entity) {
     let mut app = app();
     let gamepad = app.world_mut().spawn_empty().id();
-    app.world_mut().write_message(GamepadConnectionEvent::new(
-        gamepad,
-        GamepadConnection::Connected {
-            name: "test".into(),
-            vendor_id: None,
-            product_id: None,
-        },
-    ));
+    send_connected(app.world_mut(), gamepad, "test");
     app.update();
     tap(&mut app, gamepad, GamepadButton::DPadUp);
     open(&mut app, InputDevice::Gamepad(gamepad));
@@ -95,10 +82,7 @@ fn open(app: &mut App, viewer: InputDevice) {
 }
 
 fn set_button(app: &mut App, gamepad: Entity, button: GamepadButton, value: f32) {
-    app.world_mut()
-        .write_message(RawGamepadEvent::Button(RawGamepadButtonChangedEvent::new(
-            gamepad, button, value,
-        )));
+    send_button(app.world_mut(), gamepad, button, value);
     app.update();
     app.update();
 }
@@ -109,14 +93,7 @@ fn tap(app: &mut App, gamepad: Entity, button: GamepadButton) {
 }
 
 fn set_key(app: &mut App, key_code: KeyCode, state: ButtonState) {
-    app.world_mut().write_message(KeyboardInput {
-        key_code,
-        logical_key: Key::Unidentified(NativeKey::Unidentified),
-        state,
-        text: None,
-        repeat: false,
-        window: Entity::PLACEHOLDER,
-    });
+    send_key(app.world_mut(), key_code, state);
     app.update();
 }
 

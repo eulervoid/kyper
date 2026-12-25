@@ -151,14 +151,7 @@ fn show_launch_hold(
 mod tests {
     use std::time::Duration;
 
-    use bevy::input::{
-        ButtonState, InputPlugin,
-        gamepad::{
-            GamepadConnection, GamepadConnectionEvent, RawGamepadButtonChangedEvent,
-            RawGamepadEvent,
-        },
-        keyboard::{Key, KeyboardInput, NativeKey},
-    };
+    use bevy::input::{ButtonState, InputPlugin};
     use bevy::input_focus::{FocusCause, InputFocusPlugin};
     use bevy::state::app::StatesPlugin;
     use bevy::time::TimeUpdateStrategy;
@@ -169,6 +162,7 @@ mod tests {
     use crate::GameState;
     use crate::button_labels::{ButtonLayout, LayoutChoice};
     use crate::roster::InputDevice;
+    use crate::test_input::{send_button, send_connected, send_key};
 
     const LAYOUTS: [ButtonLayout; 3] = [
         ButtonLayout::Xbox,
@@ -242,12 +236,7 @@ mod tests {
         fn gamepad(&mut self, layout: ButtonLayout, join: fn(&mut Roster, InputDevice)) -> Entity {
             let world = self.app.world_mut();
             let gamepad = world.spawn(LayoutChoice::Chosen(layout)).id();
-            let connected = GamepadConnection::Connected {
-                name: "test".into(),
-                vendor_id: None,
-                product_id: None,
-            };
-            world.write_message(GamepadConnectionEvent::new(gamepad, connected));
+            send_connected(world, gamepad, "test");
             self.app.update();
             let mut roster = self.app.world_mut().resource_mut::<Roster>();
             join(&mut roster, InputDevice::Gamepad(gamepad));
@@ -256,9 +245,7 @@ mod tests {
         }
 
         fn set_button(&mut self, gamepad: Entity, button: GamepadButton, value: f32) {
-            let change = RawGamepadButtonChangedEvent::new(gamepad, button, value);
-            let world = self.app.world_mut();
-            world.write_message(RawGamepadEvent::Button(change));
+            send_button(self.app.world_mut(), gamepad, button, value);
         }
 
         fn hold_button(&mut self, gamepad: Entity, button: GamepadButton, secs: f32) {
@@ -269,14 +256,7 @@ mod tests {
         }
 
         fn set_key(&mut self, key_code: KeyCode, state: ButtonState) {
-            self.app.world_mut().write_message(KeyboardInput {
-                key_code,
-                logical_key: Key::Unidentified(NativeKey::Unidentified),
-                state,
-                text: None,
-                repeat: false,
-                window: Entity::PLACEHOLDER,
-            });
+            send_key(self.app.world_mut(), key_code, state);
         }
 
         fn wait(&mut self, secs: f32) {

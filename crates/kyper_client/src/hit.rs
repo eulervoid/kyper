@@ -22,8 +22,9 @@ use kyper_sim::prelude::*;
 
 use crate::blast_dust::{BLAST_DUST_TEXTURE_SLOTS, BlastDustModifier, DustLook, MOTE_ALBEDO};
 use crate::camera::PlayerView;
-use crate::explosion::{ExpiresAfter, FadingFlash, LIGHT_VIEW_PROPERTY, ReadsMediaGrid, xorshift};
+use crate::explosion::{ExpiresAfter, FadingFlash, LIGHT_VIEW_PROPERTY, ReadsMediaGrid};
 use crate::lighting::{LightPool, MediaGrid};
+use crate::random::decoration_random;
 use crate::render::LocalSight;
 use crate::shield::{ShieldOutline, onto_shield};
 
@@ -665,7 +666,7 @@ pub(crate) fn spawn_spark_ring(
     seed: u32,
     layers: RenderLayers,
 ) {
-    let turned = xorshift(seed)() * std::f32::consts::TAU;
+    let turned = decoration_random(seed)() * std::f32::consts::TAU;
     for burst in 0..SPARK_RING_BURSTS {
         let angle = turned + burst as f32 / SPARK_RING_BURSTS as f32 * std::f32::consts::TAU;
         commands.spawn((

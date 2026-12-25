@@ -4,7 +4,8 @@
 
 use bevy::prelude::*;
 
-use super::noise_texture::{mipmapped_tiling_image, random_sequence, tiling_value_noise};
+use super::noise_texture::{mipmapped_tiling_image, tiling_value_noise};
+use crate::random::decoration_random;
 
 /// Texels along each side of the texture.
 const MODEL_TEXELS: usize = 64;
@@ -17,7 +18,7 @@ pub struct ModelTexture(pub Handle<Image>);
 
 impl FromWorld for ModelTexture {
     fn from_world(world: &mut World) -> Self {
-        let mut random = random_sequence(0x6d65_7461);
+        let mut random = decoration_random(0x6d65_7461);
         let mut noise = |octaves: &[(usize, f32)]| {
             stretch_contrast(tiling_value_noise(&mut random, MODEL_TEXELS, octaves))
         };

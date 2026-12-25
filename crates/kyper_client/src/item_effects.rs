@@ -16,10 +16,11 @@ use kyper_sim::prelude::*;
 use lightyear::prelude::ConfirmedHistory;
 
 use crate::confirmed::confirmed_state;
-use crate::explosion::{ExpiresAfter, FadingFlash, xorshift};
+use crate::explosion::{ExpiresAfter, FadingFlash};
 use crate::lighting::{
     LightPool, SceneBuffers, SceneMaterial, SightFog, additive_glow, scene_material,
 };
+use crate::random::decoration_random;
 
 /// How quickly (1/s) an effect fades in and out with the item's use.
 const EASE_RATE: f32 = 6.0;
@@ -232,7 +233,7 @@ fn show_repairs(
     mut commands: Commands,
 ) {
     let delta = time.delta_secs();
-    let mut random = xorshift(*random_state | 1);
+    let mut random = decoration_random(*random_state | 1);
     for (ship, item_use, stats, repair) in &mut ships {
         let repairing = matches!(
             item_use,

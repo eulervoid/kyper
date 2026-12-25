@@ -8,17 +8,6 @@ use bevy::{
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
 
-/// Uniform random numbers in 0..1 (xorshift), the same sequence for the same seed.
-pub(super) fn random_sequence(seed: u32) -> impl FnMut() -> f32 {
-    let mut state = seed;
-    move || {
-        state ^= state << 13;
-        state ^= state >> 17;
-        state ^= state << 5;
-        state as f32 / u32::MAX as f32
-    }
-}
-
 /// Smooth value noise on lattices that wrap around the texture's edges, so it tiles: the
 /// weighted sum of `octaves` (lattice cells along each side, weight), each lattice drawn
 /// from `random` in turn. One value per texel, x fastest.

@@ -15,8 +15,8 @@ use kyper_sim::prelude::*;
 
 use crate::GameState;
 use crate::breakup::{BreakupAssets, spawn_burst, wreckage};
-use crate::explosion::xorshift;
 use crate::hit::{HIT_Z, HitAssets, spawn_damage_smoke, spawn_muzzle_smoke, spawn_sparks};
+use crate::random::decoration_random;
 use crate::render::SpotSight;
 
 /// How long (s) it takes until the ship is only a dark hull.
@@ -113,7 +113,7 @@ fn show_breakdowns(
         let stats = ShipStats::new(fitting, &modules);
         let seeing = sight.layers_seeing(position.0, stats.hull_reach(), Some(entity));
         let seen = seeing != RenderLayers::none();
-        let mut random = xorshift(breakdown.random);
+        let mut random = decoration_random(breakdown.random);
         let place = |local: Vec2| transform.transform_point(local.extend(HIT_Z));
 
         for (index, _) in BURSTS_AT

@@ -78,14 +78,14 @@ impl Plugin for NetServerPlugin {
         .add_observer(replicate_predicted::<Nest>)
         .add_observer(replicate_predicted::<Derelict>)
         .add_observer(shots::replicate_shot.run_if(is_authoritative))
-        .add_observer(replicate_explosion)
-        .add_observer(replicate_breakup)
-        .add_observer(replicate_fog_cloud)
-        .add_observer(replicate_megastructure)
-        .add_observer(replicate_extraction_zone)
-        .add_observer(replicate_warp_out)
-        .add_observer(replicate_guard_arrival)
-        .add_observer(replicate_projectile_hit);
+        .add_observer(replicate_shown::<Explosion>)
+        .add_observer(replicate_shown::<Breakup>)
+        .add_observer(replicate_shown::<FogCloud>)
+        .add_observer(replicate_shown::<MegastructureSegment>)
+        .add_observer(replicate_shown::<ExtractionZone>)
+        .add_observer(replicate_shown::<WarpOut>)
+        .add_observer(replicate_shown::<GuardArrival>)
+        .add_observer(replicate_shown::<ProjectileHit>);
     }
 }
 
@@ -255,58 +255,9 @@ fn replicate_predicted<C: Component>(trigger: On<Add<C>>, mut commands: Commands
     ));
 }
 
-/// Explosions are applied by the server; clients only show them.
-fn replicate_explosion(trigger: On<Add<Explosion>>, mut commands: Commands) {
-    commands
-        .entity(trigger.entity)
-        .insert(Replicate::to_clients(NetworkTarget::All));
-}
-
-/// Things break up on the server; clients only show it.
-fn replicate_breakup(trigger: On<Add<Breakup>>, mut commands: Commands) {
-    commands
-        .entity(trigger.entity)
-        .insert(Replicate::to_clients(NetworkTarget::All));
-}
-
-/// Fog clouds (and smoke) are placed by the server and always visible; clients only show
-/// them.
-fn replicate_fog_cloud(trigger: On<Add<FogCloud>>, mut commands: Commands) {
-    commands
-        .entity(trigger.entity)
-        .insert(Replicate::to_clients(NetworkTarget::All));
-}
-
-/// The megastructure is placed by the server, static and always visible.
-fn replicate_megastructure(trigger: On<Add<MegastructureSegment>>, mut commands: Commands) {
-    commands
-        .entity(trigger.entity)
-        .insert(Replicate::to_clients(NetworkTarget::All));
-}
-
-/// The extraction zones are placed by the server, static and always visible.
-fn replicate_extraction_zone(trigger: On<Add<ExtractionZone>>, mut commands: Commands) {
-    commands
-        .entity(trigger.entity)
-        .insert(Replicate::to_clients(NetworkTarget::All));
-}
-
-/// Transports warp out on the server; clients only show the flash.
-fn replicate_warp_out(trigger: On<Add<WarpOut>>, mut commands: Commands) {
-    commands
-        .entity(trigger.entity)
-        .insert(Replicate::to_clients(NetworkTarget::All));
-}
-
-/// Every player is told where a Guard squad came in, wherever they are.
-fn replicate_guard_arrival(trigger: On<Add<GuardArrival>>, mut commands: Commands) {
-    commands
-        .entity(trigger.entity)
-        .insert(Replicate::to_clients(NetworkTarget::All));
-}
-
-/// Shots land on the server; clients only show the hit.
-fn replicate_projectile_hit(trigger: On<Add<ProjectileHit>>, mut commands: Commands) {
+/// What the server alone places or decides is replicated to everyone, wherever they are, but not
+/// predicted: clients only show it.
+fn replicate_shown<C: Component>(trigger: On<Add<C>>, mut commands: Commands) {
     commands
         .entity(trigger.entity)
         .insert(Replicate::to_clients(NetworkTarget::All));

@@ -13,7 +13,8 @@ use kyper_sim::arena::ArenaConfig;
 
 use crate::camera::farthest_seen;
 use crate::lighting::{GlowMaterial, MediaGrid, MoteMotionMaterial, SceneBuffers};
-use crate::render::{DUST_LAMP_GAIN, decoration_random, rect_corners};
+use crate::random::decoration_random;
+use crate::render::{DUST_LAMP_GAIN, rect_corners};
 
 /// How strongly a mote catches the lamps (`DustMoteLooks::brightness` multiplies it).
 const LAMP_COLOR: LinearRgba = LinearRgba::rgb(0.12, 0.14, 0.18);

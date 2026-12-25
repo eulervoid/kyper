@@ -73,7 +73,7 @@ impl CrossSection {
     pub fn of_mesh(vertices: &[Vec3], triangles: &[[u32; 3]]) -> Option<Self> {
         let outlines: Vec<Vec<Vec2>> = section_loops(vertices, triangles)
             .into_iter()
-            .filter(|outline| outline.len() >= 3 && signed_area(outline) > SECTION_EPSILON)
+            .filter(|outline| outline.len() >= 3 && polygon_area(outline) > SECTION_EPSILON)
             .collect();
         let parts: Vec<Vec<Vec2>> = outlines
             .iter()
@@ -401,13 +401,8 @@ fn simplify(mut points: Vec<Vec2>) -> Vec<Vec2> {
     }
 }
 
-fn signed_area(polygon: &[Vec2]) -> f32 {
-    (0..polygon.len())
-        .map(|i| polygon[i].perp_dot(polygon[(i + 1) % polygon.len()]))
-        .sum::<f32>()
-        * 0.5
-}
-
+/// Without any tolerance, unlike [`geometry::is_convex`](crate::geometry::is_convex): a part
+/// that is even slightly concave would collide as its hull, but not contain all of it.
 fn is_convex(polygon: &[Vec2]) -> bool {
     let count = polygon.len();
     (0..count).all(|i| {

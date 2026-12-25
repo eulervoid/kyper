@@ -11,10 +11,10 @@ use kyper_sim::fitting::Module;
 use kyper_sim::prelude::*;
 
 use crate::GameState;
-use crate::explosion::xorshift;
 use crate::hit::{HIT_Z, HitAssets, spawn_damage_smoke, spawn_sparks};
 use crate::hud::HudNotice;
 use crate::lighting::SceneMaterial;
+use crate::random::decoration_random;
 use crate::render::LocalSight;
 use crate::ship_model::{BreakablePartModel, ShipModelAssets};
 use crate::ui::colors;
@@ -83,7 +83,7 @@ fn spark_and_smoke(
     mut commands: Commands,
 ) {
     let delta = time.delta_secs();
-    let mut random = xorshift(*random_state | 1);
+    let mut random = decoration_random(*random_state | 1);
     for (ship, conditions, stats, transform) in &ships {
         if conditions.iter().all(|condition| condition.damage() <= 0.0) {
             continue;

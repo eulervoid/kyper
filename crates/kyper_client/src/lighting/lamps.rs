@@ -198,7 +198,6 @@ struct PoolLamp(Entity);
 /// A pool's light keeps off the render layers of what the pool belongs to, like
 /// [`shine_sim_lights`]'s, unless the pool itself names its views (`Propagate`): then it is
 /// a mark for them alone (`crate::discovery`).
-
 fn light_pool_lamp(
     add: On<Add<LightPool>>,
     looks: Res<LampLooks>,

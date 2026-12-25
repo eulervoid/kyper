@@ -1284,9 +1284,9 @@ mod tests {
             ..default()
         };
         let laser = WeaponKind::MiningLaser;
-        assert_eq!(hold(deep, laser, idle.clone(), forget), (false, false));
-        assert!(!hold(deep, laser, thrusting.clone(), forget).0);
-        assert!(!hold(near_the_edge, laser, idle.clone(), forget).0);
+        assert_eq!(hold(deep, laser, idle, forget), (false, false));
+        assert!(!hold(deep, laser, thrusting, forget).0);
+        assert!(!hold(near_the_edge, laser, idle, forget).0);
         assert!(hold(near_the_edge, laser, thrusting, 16).0, "its flame");
 
         assert!(!hold(deep, laser, firing(Vec2::X), forget).0);
@@ -1295,7 +1295,7 @@ mod tests {
             "its laser"
         );
 
-        assert!(!hold(deep, laser, idle.clone(), forget).0);
+        assert!(!hold(deep, laser, idle, forget).0);
         assert_eq!(
             hold(deep, WeaponKind::Cannon, firing(Vec2::X), forget),
             (false, false),

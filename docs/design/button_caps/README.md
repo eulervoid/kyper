@@ -7,7 +7,7 @@ Every prompt draws the button it names as it looks on the player's device
   PlayStation, Switch; d-pad, sticks (moved, pressed) and an action without an input; mouse
   (moved, wheel, left, middle, right, back, forward); keys. Made with the `icon_sheet` test:
   `KYPER_ICON_SHEET_OF=caps KYPER_ICON_SHEET=/tmp/sheet.rgba cargo test --workspace
-  icon_sheet -- --nocapture`, then `magick -size <w>x<h> -depth 8 rgba:/tmp/sheet.rgba
+  icon_sheet -- --ignored --nocapture`, then `magick -size <w>x<h> -depth 8 rgba:/tmp/sheet.rgba
   -background '#2a2a2a' -flatten sheet.png`.
 - `hud-strip@2x.png`, `overlay@2x.png`: the strip with the canister prompt, and callouts with
   the inventory overlay's hints, for Xbox, PlayStation, Switch and keyboard.

@@ -1253,4 +1253,77 @@ mod tests {
             assert_eq!(caster.shades(point, star), shaded, "shadow at {point}");
         }
     }
+
+    #[test]
+    fn hatches_hold_loot_at_its_odds() {
+        let config = SalvageConfig::default();
+        let mut rng = SimRng::from_seed(7);
+        let rolls = 20_000;
+        for table in [&config.wreck_loot, &config.satellite_loot] {
+            let odds = table.odds(1);
+            let total: f32 = odds.iter().map(|(weight, _)| weight).sum();
+            let rolled: Vec<Loot> = (0..rolls)
+                .map(|_| match table.roll(&mut rng) {
+                    Loot::Substances { kind, .. } => Loot::Substances { kind, units: 1 },
+                    loot => loot,
+                })
+                .collect();
+            for (weight, loot) in odds {
+                let count = rolled.iter().filter(|&&other| other == loot).count();
+                let (share, expected) = (count as f32 / rolls as f32, weight / total);
+                assert!(
+                    (share - expected).abs() < 0.015 && (count == 0 || weight > 0.0),
+                    "{loot:?}: {share} of {expected}"
+                );
+            }
+        }
+    }
+
+    /// Satellites never hold a weapon or a module, and no wreck holds the free ship's cannon
+    /// or a damaged part.
+    #[test]
+    fn hatches_hold_only_loot_that_belongs_there() {
+        let config = SalvageConfig::default();
+        let possible = |table: &LootTable| {
+            let odds = table.odds(1).into_iter();
+            odds.filter(|(weight, _)| *weight > 0.0)
+                .map(|(_, loot)| loot)
+                .collect::<Vec<_>>()
+        };
+        for loot in possible(&config.satellite_loot) {
+            assert!(
+                matches!(
+                    loot,
+                    Loot::Item(_) | Loot::Substances { .. } | Loot::Nothing
+                ),
+                "{loot:?}"
+            );
+        }
+        for loot in possible(&config.wreck_loot) {
+            assert!(
+                !matches!(
+                    loot,
+                    Loot::Weapon(Loadout::FREE_WEAPON) | Loot::DamagedPart(_)
+                ),
+                "{loot:?}"
+            );
+        }
+    }
+
+    /// Balance (`docs/PLAN.md` §6.7): a player opens some five wreck hatches a match (one or
+    /// two wrecks of 3–4), so finds a relic or a data core in every fifth match.
+    #[test]
+    fn a_valuable_turns_up_in_every_fifth_match() {
+        let odds = SalvageConfig::default().wreck_loot.odds(1);
+        let total: f32 = odds.iter().map(|(weight, _)| weight).sum();
+        let valuables = odds
+            .iter()
+            .filter(|(_, loot)| matches!(loot, Loot::Valuable(_)));
+        let share = valuables.map(|(weight, _)| weight).sum::<f32>() / total;
+        let matches_per_valuable = 1.0 / (1.0 - (1.0 - share).powi(5));
+        assert!(
+            (4.0..=6.0).contains(&matches_per_valuable),
+            "a valuable in {matches_per_valuable} matches"
+        );
+    }
 }

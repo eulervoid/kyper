@@ -37,6 +37,7 @@
 use avian2d::prelude::*;
 use bevy::ecs::entity::{EntityHashMap, EntityHashSet};
 use bevy::ecs::query::QueryData;
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy_replicon::server::visibility::client_visibility::ClientVisibility;
 use kyper_sim::beam::TractorBeam;
@@ -230,55 +231,77 @@ fn showing_check_due(entity: Entity, tick: u64, ticks_passed: u64) -> bool {
     (tick + u64::from(entity.index_u32())) % SHOWING_CHECK_TICKS < ticks_passed
 }
 
-fn update_interest(
-    tick: Res<SimTick>,
-    mut last_tick: Local<u64>,
-    light: Res<LightConfig>,
-    beam_config: Res<BeamConfig>,
-    mut links: Query<(Entity, &mut Interest), With<ClientVisibility>>,
-    surroundings: Surroundings,
-    own_ships: Query<(Entity, &ControlledBy, &Position, &Sight, &Optics), With<Ship>>,
-    observables: Query<(Entity, Noise), (With<Observable>, With<Replicate>)>,
+/// One of the client's own ships, as far as it matters for what the client perceives.
+struct OwnShip<'a> {
+    entity: Entity,
+    position: Vec2,
+    sight: &'a Sight,
+    /// How far it sees lights and beams (m).
+    optics_range: f32,
+}
+
+impl OwnShip<'_> {
+    /// The ship and what it sees or glimpses. Ships deeper in shadow or fog than the glimpse band
+    /// are in neither list, so they stay unsent.
+    fn in_sight(&self) -> impl Iterator<Item = Entity> + '_ {
+        std::iter::once(self.entity)
+            .chain(self.sight.visible.iter().copied())
+            .chain(self.sight.glimpsed.iter().map(|glimpse| glimpse.entity))
+    }
+}
+
+/// What a client can perceive of the world with its ships.
+#[derive(SystemParam)]
+struct Perceivable<'w, 's> {
+    light_config: Res<'w, LightConfig>,
+    beam_config: Res<'w, BeamConfig>,
+    surroundings: Surroundings<'w, 's>,
+    observables: Query<'w, 's, (Entity, Noise), (With<Observable>, With<Replicate>)>,
     // Not mines: the client draws their warning light itself, with the mine.
     lights: Query<
-        (Entity, &Position, &LightSource),
+        'w,
+        's,
+        (Entity, &'static Position, &'static LightSource),
         (With<Observable>, With<Replicate>, Without<Mine>),
     >,
-    bodies: Query<(&Position, &Rotation)>,
-    probes: Query<(Entity, &Probe), With<Replicate>>,
-    decoys: Query<(Entity, &Decoy), With<Replicate>>,
-    tugs: Query<(Entity, &Tug), With<Replicate>>,
-    shots: Query<(Entity, &Projectile), With<Replicate>>,
-    hits: Query<(Entity, &ProjectileHit), With<Replicate>>,
-    mut commands: Commands,
-) {
-    let reveal_radius = light.sensor_radius + INTEREST_MARGIN;
-    // A slow frame holds several ticks.
-    let ticks_passed = tick.0.saturating_sub(*last_tick);
-    *last_tick = tick.0;
-    let check_due = |entity: Entity| showing_check_due(entity, tick.0, ticks_passed);
-    for (link, mut interest) in &mut links {
-        let ships: Vec<(Entity, Vec2, &Sight)> = own_ships
-            .iter()
-            .filter(|(_, controlled_by, ..)| controlled_by.owner == link)
-            .map(|(ship, _, position, sight, _)| (ship, position.0, sight))
-            .collect();
-        let eyes: Vec<(Vec2, f32)> = own_ships
-            .iter()
-            .filter(|(_, controlled_by, ..)| controlled_by.owner == link)
-            .map(|(_, _, position, _, optics)| (position.0, optics.range))
-            .collect();
+    bodies: Query<'w, 's, (&'static Position, &'static Rotation)>,
+    probes: Query<'w, 's, (Entity, &'static Probe), With<Replicate>>,
+    decoys: Query<'w, 's, (Entity, &'static Decoy), With<Replicate>>,
+    tugs: Query<'w, 's, (Entity, &'static Tug), With<Replicate>>,
+}
 
-        let mut perceived: EntityHashMap<Perceived> = in_sight(&ships)
+impl Perceivable<'_, '_> {
+    /// What `ships` perceive, and why. Lights and beams are only checked for showing if
+    /// `check_due` says so for their entity.
+    fn perceived_by(
+        &self,
+        ships: &[OwnShip],
+        check_due: impl Fn(Entity) -> bool,
+    ) -> EntityHashMap<Perceived> {
+        let mut perceived: EntityHashMap<Perceived> = ships
+            .iter()
+            .flat_map(OwnShip::in_sight)
             .map(|entity| (entity, Perceived::InSight))
             .collect();
-        for (entity, noise) in &observables {
+        self.add_nearby_and_audible(ships, &mut perceived);
+        // These take many rays, so only for what isn't perceived anyway.
+        self.add_showing_lights(ships, &check_due, &mut perceived);
+        self.add_showing_beams(ships, &check_due, &mut perceived);
+        self.add_own_devices(ships, &mut perceived);
+        // Last: beams on ships the client doesn't perceive don't matter.
+        self.add_held(&mut perceived);
+        perceived
+    }
+
+    fn add_nearby_and_audible(&self, ships: &[OwnShip], perceived: &mut EntityHashMap<Perceived>) {
+        let reveal_radius = self.light_config.sensor_radius + INTEREST_MARGIN;
+        for (entity, noise) in &self.observables {
             let distance = ships
                 .iter()
-                .map(|&(_, ship, _)| ship.distance(noise.position.0))
+                .map(|ship| ship.position.distance(noise.position.0))
                 .fold(f32::INFINITY, f32::min);
             let holds_own_ship = beam_target(noise.beam)
-                .is_some_and(|target| ships.iter().any(|&(ship, ..)| ship == target));
+                .is_some_and(|target| ships.iter().any(|ship| ship.entity == target));
             // In the arms of its transport, which everyone sees.
             let is_aboard = noise.inactive == Some(&ShipInactive::Aboard);
             // A transport's end shows wherever the transport did.
@@ -291,70 +314,127 @@ fn update_interest(
                 perceived.entry(entity).or_insert(Perceived::Audible);
             }
         }
-        for (entity, position, light) in &lights {
+    }
+
+    fn add_showing_lights(
+        &self,
+        ships: &[OwnShip],
+        check_due: impl Fn(Entity) -> bool,
+        perceived: &mut EntityHashMap<Perceived>,
+    ) {
+        for (entity, position, light) in &self.lights {
             if check_due(entity)
                 && !perceived.contains_key(&entity)
-                && eyes
-                    .iter()
-                    .any(|&(eye, range)| surroundings.light_shows(light, position.0, eye, range))
+                && ships.iter().any(|ship| {
+                    self.surroundings.light_shows(
+                        light,
+                        position.0,
+                        ship.position,
+                        ship.optics_range,
+                    )
+                })
             {
                 perceived.insert(entity, Perceived::LightShows);
             }
         }
-        for (entity, noise) in &observables {
+    }
+
+    fn add_showing_beams(
+        &self,
+        ships: &[OwnShip],
+        check_due: impl Fn(Entity) -> bool,
+        perceived: &mut EntityHashMap<Perceived>,
+    ) {
+        for (entity, noise) in &self.observables {
             if !check_due(entity) || perceived.contains_key(&entity) {
                 continue;
             }
             let holder = noise.position.0;
             let Some(end) = noise
                 .beam
-                .and_then(|beam| beam.end(holder, beam_config.range, &bodies))
+                .and_then(|beam| beam.end(holder, self.beam_config.range, &self.bodies))
             else {
                 continue;
             };
-            if eyes
-                .iter()
-                .any(|&(eye, range)| surroundings.beam_shows(holder, end, eye, range))
-            {
+            if ships.iter().any(|ship| {
+                self.surroundings
+                    .beam_shows(holder, end, ship.position, ship.optics_range)
+            }) {
                 perceived.insert(entity, Perceived::BeamShows);
             }
         }
-        let own = probes
+    }
+
+    /// The probes, decoys and collector drones of `ships`, wherever they are.
+    fn add_own_devices(&self, ships: &[OwnShip], perceived: &mut EntityHashMap<Perceived>) {
+        let probes = self
+            .probes
             .iter()
-            .map(|(probe, Probe { owner, .. })| (probe, *owner))
-            .chain(
-                decoys
-                    .iter()
-                    .map(|(decoy, Decoy { owner, .. })| (decoy, *owner)),
-            )
-            .chain(
-                tugs.iter()
-                    .filter(|(_, tug)| tug.is_collector_of(tug.home))
-                    .map(|(drone, tug)| (drone, tug.home)),
-            );
-        for (entity, owner) in own {
-            if ships.iter().any(|&(ship, ..)| ship == owner) {
-                perceived.insert(entity, Perceived::InSight);
+            .map(|(probe, &Probe { owner, .. })| (probe, owner));
+        let decoys = self
+            .decoys
+            .iter()
+            .map(|(decoy, &Decoy { owner, .. })| (decoy, owner));
+        let collectors = self
+            .tugs
+            .iter()
+            .filter(|(_, tug)| tug.is_collector_of(tug.home))
+            .map(|(drone, tug)| (drone, tug.home));
+        for (device, owner) in probes.chain(decoys).chain(collectors) {
+            if ships.iter().any(|ship| ship.entity == owner) {
+                perceived.insert(device, Perceived::InSight);
             }
         }
-        // What perceived beams hold (beams on ships the client doesn't perceive don't matter).
+    }
+
+    /// What perceived beams hold.
+    fn add_held(&self, perceived: &mut EntityHashMap<Perceived>) {
         let held: Vec<Entity> = perceived
             .keys()
-            .filter_map(|&entity| beam_target(observables.get(entity).ok()?.1.beam))
+            .filter_map(|&entity| beam_target(self.observables.get(entity).ok()?.1.beam))
             .collect();
         for target in held {
             perceived.entry(target).or_insert(Perceived::Nearby);
         }
+    }
+}
+
+fn update_interest(
+    tick: Res<SimTick>,
+    mut last_tick: Local<u64>,
+    mut links: Query<(Entity, &mut Interest), With<ClientVisibility>>,
+    own_ships: Query<(Entity, &ControlledBy, &Position, &Sight, &Optics), With<Ship>>,
+    perceivable: Perceivable,
+    shots: Query<(Entity, &Projectile), With<Replicate>>,
+    hits: Query<(Entity, &ProjectileHit), With<Replicate>>,
+    mut commands: Commands,
+) {
+    // A slow frame holds several ticks.
+    let ticks_passed = tick.0.saturating_sub(*last_tick);
+    *last_tick = tick.0;
+    let check_due = |entity: Entity| showing_check_due(entity, tick.0, ticks_passed);
+    for (link, mut interest) in &mut links {
+        let ships: Vec<OwnShip> = own_ships
+            .iter()
+            .filter(|(_, controlled_by, ..)| controlled_by.owner == link)
+            .map(|(entity, _, position, sight, optics)| OwnShip {
+                entity,
+                position: position.0,
+                sight,
+                optics_range: optics.range,
+            })
+            .collect();
+        let perceived = perceivable.perceived_by(&ships, check_due);
 
         let interest = &mut *interest;
         // Forget despawned entities.
         interest
             .shown
-            .retain(|entity, _| observables.contains(*entity));
+            .retain(|entity, _| perceivable.observables.contains(*entity));
         interest
             .hidden
-            .retain(|entity| observables.contains(*entity));
-        for (entity, ..) in &observables {
+            .retain(|entity| perceivable.observables.contains(*entity));
+        for (entity, ..) in &perceivable.observables {
             match perceived.get(&entity) {
                 Some(&reason) => {
                     // New entities start visible; hidden ones have to be shown.
@@ -408,16 +488,6 @@ fn update_interest(
             }
         }
     }
-}
-
-/// The client's ships and what they see or glimpse. Ships deeper in shadow or fog than the
-/// glimpse band are in neither list, so they stay unsent.
-fn in_sight<'a>(ships: &'a [(Entity, Vec2, &Sight)]) -> impl Iterator<Item = Entity> + 'a {
-    ships.iter().flat_map(|&(ship, _, sight)| {
-        std::iter::once(ship)
-            .chain(sight.visible.iter().copied())
-            .chain(sight.glimpsed.iter().map(|glimpse| glimpse.entity))
-    })
 }
 
 fn beam_target(beam: Option<&TractorBeam>) -> Option<Entity> {
@@ -524,8 +594,13 @@ mod tests {
             contacts: Vec::new(),
             tracks: Vec::new(),
         };
-        let ships = [(own, Vec2::ZERO, &sight)];
-        let sent: Vec<Entity> = in_sight(&ships).collect();
+        let ship = OwnShip {
+            entity: own,
+            position: Vec2::ZERO,
+            sight: &sight,
+            optics_range: 0.0,
+        };
+        let sent: Vec<Entity> = ship.in_sight().collect();
         assert_eq!(sent, [own, seen, glimpsed]);
         assert!(!sent.contains(&deep), "beyond the band");
     }

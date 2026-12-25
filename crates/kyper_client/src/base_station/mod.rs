@@ -295,7 +295,7 @@ struct PlayerList(Vec<String>);
 #[derive(Component)]
 struct PlayerButton(usize);
 
-/// Says that the shown player's earlier profile couldn't be read. Takes no room otherwise.
+/// Says that the shown player's earlier profile couldn't be read. Hidden otherwise.
 #[derive(Component)]
 struct UnreadableProfileText;
 
@@ -421,8 +421,11 @@ fn spawn_base_station(
                     // A path has few places to break at.
                     TextLayout::linebreak(LineBreak::WordOrCharacter),
                     Node {
+                        // Above the panel, whose tabs need all its height.
+                        position_type: PositionType::Absolute,
+                        bottom: percent(100),
+                        margin: UiRect::bottom(px(GAP / 2.0)),
                         display: Display::None,
-                        flex_shrink: 0.0,
                         ..default()
                     },
                 ));

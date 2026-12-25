@@ -63,6 +63,10 @@ pub(crate) fn plugin(app: &mut App) {
 }
 
 /// Finds go with their rocks: gone when one breaks up, poorer when it is shot at.
+///
+/// Bevy keeps removals for two frames only, and at a high frame rate the next tick comes later.
+/// This sees them all because rocks only break up in [`SimSet::Destruction`], earlier in the
+/// same tick.
 fn follow_finds(
     rocks: Query<RockContents, With<Asteroid>>,
     changed: Query<(), Or<(Changed<SubstanceDeposit>, Changed<HiddenVein>)>>,

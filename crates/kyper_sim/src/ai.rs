@@ -92,8 +92,8 @@ pub(crate) use goals::choose_goals;
 use hiding::{QuietWay, Suspicion};
 pub(crate) use items::use_items;
 pub use next_run::NextRunConfig;
+use next_run::plan_next_run;
 pub(crate) use next_run::start_next_runs;
-use next_run::{equip_miners_for_next_run, plan_next_run};
 use progress::{FledRival, GivenUp, Progress};
 use sentries::KnownSentry;
 pub(crate) use steering::{Airspace, Craft, FlightCourse};
@@ -430,12 +430,7 @@ pub(crate) fn plugin(app: &mut App) {
         .init_resource::<AiConfig>()
         .add_systems(
             FixedUpdate,
-            (
-                equip_miners_for_next_run.after(crate::loadout::outfit_ships),
-                choose_goals,
-                fly_to_goals,
-                use_items,
-            )
+            (choose_goals, fly_to_goals, use_items)
                 .chain()
                 .in_set(SimSet::Input)
                 .before(crate::input::sanitize_inputs)

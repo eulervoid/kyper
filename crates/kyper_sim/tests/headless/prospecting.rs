@@ -17,7 +17,10 @@ fn shows_substances(app: &App, rock: Entity) -> bool {
 
 fn finds(app: &App, ship: Entity) -> Vec<(Entity, DepositKind)> {
     let survey = app.world().get::<Survey>(ship).unwrap();
-    let find = |find: &Find| (find.rock, find.deposit.kind);
+    let find = |find: &Find| match find.finding {
+        Finding::Substances(deposit) => (find.rock, deposit.kind),
+        Finding::Gas(_) => panic!("gas in {}", find.rock),
+    };
     survey.finds.iter().map(find).collect()
 }
 
@@ -173,7 +176,10 @@ fn a_ship_drills_a_hidden_vein_only_if_it_knows_of_it() {
             .insert(HiddenVein(deposit));
         if knows {
             let mut survey = app.world_mut().get_mut::<Survey>(ship).unwrap();
-            survey.finds.push(Find { rock, deposit });
+            survey.finds.push(Find {
+                rock,
+                finding: Finding::Substances(deposit),
+            });
         }
         beam_and_press_drill(&mut app, ship, Steering::default());
         approach_until_clamped(&mut app, ship);
@@ -196,7 +202,10 @@ fn a_find_goes_with_its_rock_at_any_frame_rate() {
     let (mut app, ship, rock) = drilling_setup(DepositKind::Halcene);
     let deposit = *app.world().get::<SubstanceDeposit>(rock).unwrap();
     let mut survey = app.world_mut().get_mut::<Survey>(ship).unwrap();
-    survey.finds.push(Find { rock, deposit });
+    survey.finds.push(Find {
+        rock,
+        finding: Finding::Substances(deposit),
+    });
     run_ticks(&mut app, 2);
     assert_eq!(finds(&app, ship), [(rock, DepositKind::Halcene)]);
     run_frames_per_tick(&mut app, FRAMES_PER_TICK);

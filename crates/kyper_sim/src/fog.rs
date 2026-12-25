@@ -61,6 +61,9 @@ pub enum FogKind {
     /// A ship's smoke ([`crate::smoke`]): a small, dense ball, about 20 m across, there
     /// for a few seconds. Never placed with the match.
     Smoke,
+    /// Gas out of a rock ([`crate::gas`]): a puff a few metres across or a plume of up to about
+    /// 25 m, which drifts, spreads and thins out within seconds. Never placed with the match.
+    Gas,
 }
 
 impl FogKind {
@@ -132,6 +135,17 @@ impl FogKind {
                 0.8..1.0,
                 0.9..1.0,
             ),
+            // Reaching 1 m or so: a plume is as big as its gas makes it.
+            Self::Gas => clump(
+                rng,
+                center,
+                heading,
+                4..=6,
+                0.4..0.6,
+                0.5,
+                0.7..1.0,
+                0.6..0.9,
+            ),
         }
     }
 }
@@ -175,8 +189,8 @@ fn clump(
         .collect()
 }
 
-/// A cloud of fog: soft blobs that merge into one. Fixed in the world, it never moves or
-/// changes during a match.
+/// A cloud of fog: soft blobs that merge into one. One placed with the match never moves or
+/// changes; smoke thickens and thins out, and gas drifts and spreads too.
 #[derive(Component, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 #[require(DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
@@ -445,16 +459,21 @@ mod tests {
     fn every_kind_has_at_most_max_blobs_and_reaches_its_size() {
         let mut rng = SimRng::from_seed(7);
         for _ in 0..50 {
-            for kind in FogKind::ALL.into_iter().chain([FogKind::Smoke]) {
+            for kind in FogKind::ALL
+                .into_iter()
+                .chain([FogKind::Smoke, FogKind::Gas])
+            {
                 let blobs = kind.blobs(&mut rng, Vec2::ZERO);
                 assert!((1..=FogCloud::MAX_BLOBS).contains(&blobs.len()), "{kind:?}");
                 let span = FogCloud::new(kind, blobs).bounds().size().max_element();
                 let expected = match kind {
                     FogKind::Patch => 25.0..45.0,
                     FogKind::Heap => 55.0..90.0,
-                    FogKind::Bank => 80.0..135.0,
-                    FogKind::Veil => 70.0..115.0,
+                    // Bounds are along the axes: a cloud stretched across them spans less.
+                    FogKind::Bank => 60.0..135.0,
+                    FogKind::Veil => 55.0..115.0,
                     FogKind::Smoke => 14.0..32.0,
+                    FogKind::Gas => 1.2..2.3,
                 };
                 assert!(expected.contains(&span), "{kind:?} spans {span}");
             }

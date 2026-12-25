@@ -13,7 +13,7 @@ use kyper_sim::prelude::*;
 
 use crate::camera::PlayerView;
 use crate::hud::HudNotice;
-use crate::render::{BEAM_Z, LocalSight, PROBE_COLOR, SightGizmos, substance_color};
+use crate::render::{BEAM_Z, ETHRINE_COLOR, LocalSight, PROBE_COLOR, SightGizmos, substance_color};
 use crate::{GameState, LocalShip, ui, units};
 
 /// The scan is a beam that sweeps over the rock this often (radians/s of the swing), trailed by
@@ -51,18 +51,18 @@ impl KnownDeposits<'_, '_> {
     }
 }
 
-/// A prospector of `ship`, a local player's, found substances of `kind`.
+/// A prospector of `ship`, a local player's, found something of `class` in a rock.
 #[derive(Message, Debug, Clone, Copy)]
 pub struct ProspectorFound {
     pub ship: Entity,
     pub ship_position: Vec2,
-    pub kind: SubstanceKind,
+    pub class: Rarity,
 }
 
 /// Tells each view's player what their prospectors found since the last frame.
 pub(crate) fn tell_finds(
     views: Query<&PlayerView>,
-    ships: Query<(&Survey, &Transform)>,
+    ships: Query<(&Survey, &Clamp, &Transform)>,
     rocks: Query<(&Transform, Has<SubstanceDeposit>), With<Asteroid>>,
     mut told: Local<EntityHashMap<EntityHashSet>>,
     mut found: MessageWriter<ProspectorFound>,
@@ -70,7 +70,7 @@ pub(crate) fn tell_finds(
 ) {
     told.retain(|&ship, _| views.iter().any(|view| view.ship == ship));
     for view in &views {
-        let Ok((survey, ship_transform)) = ships.get(view.ship) else {
+        let Ok((survey, clamp, ship_transform)) = ships.get(view.ship) else {
             continue;
         };
         let ship_position = ship_transform.translation.truncate();
@@ -82,27 +82,42 @@ pub(crate) fn tell_finds(
             if !told.insert(find.rock) {
                 continue;
             }
-            let kind = find.deposit.kind.substance();
-            let substances = ui::substance_name(kind);
+            // Found by clamping on, which has a notice of its own (`crate::mining`).
+            if clamp.rock() == Some(find.rock) && matches!(find.finding, Finding::Gas(_)) {
+                continue;
+            }
             let distance = units::length(
                 rock_transform
                     .translation
                     .truncate()
                     .distance(ship_position),
             );
+            let (text, color, class) = match find.finding {
+                Finding::Substances(deposit) => {
+                    let kind = deposit.kind.substance();
+                    let substances = ui::substance_name(kind);
+                    let text = if shows {
+                        format!("PROSPECTOR FOUND {substances} / {distance}")
+                    } else {
+                        format!("PROSPECTOR FOUND A HIDDEN VEIN / {substances} / {distance}")
+                    };
+                    (text, substance_color(kind), Thing::Substance(kind).rarity())
+                }
+                Finding::Gas(_) => (
+                    format!("PROSPECTOR FOUND GAS / {} / {distance}", ui::ETHRINE_NAME),
+                    ETHRINE_COLOR,
+                    ui::ETHRINE_RARITY,
+                ),
+            };
             notices.write(HudNotice {
                 ship: view.ship,
-                text: if shows {
-                    format!("PROSPECTOR FOUND {substances} / {distance}")
-                } else {
-                    format!("PROSPECTOR FOUND A HIDDEN VEIN / {substances} / {distance}")
-                },
-                color: substance_color(kind),
+                text,
+                color,
             });
             found.write(ProspectorFound {
                 ship: view.ship,
                 ship_position,
-                kind,
+                class,
             });
         }
     }

@@ -38,7 +38,7 @@ use crate::icons::{Icon, IconNode, accent_color};
 use crate::input::{ControlledShip, InventoryWorld};
 use crate::inventory_overlay::{InventoryOverlay, OverlayNodes};
 use crate::prompt::{PromptText, prompt};
-use crate::render::{LOOSE_MODULE_COLOR, LocalSight, substance_color};
+use crate::render::{ETHRINE_COLOR, LOOSE_MODULE_COLOR, LocalSight, substance_color};
 use crate::roster::InputDevice;
 use crate::ui::{self, UiFont, colors};
 use crate::units;
@@ -221,9 +221,22 @@ fn describe_canister(canister: &Canister, config: &CanisterConfig) -> Descriptio
     }
 }
 
-/// What the callout on a rock says that the ship's prospectors found: as long as its substances
-/// don't show, that nobody else knows of them.
-fn describe_find(
+/// What the callout on a rock says that the ship knows to hold gas.
+fn describe_gas(pocket: &GasPocket) -> Description {
+    Description {
+        icon: None,
+        accent: ETHRINE_COLOR,
+        rarity: ui::ETHRINE_RARITY,
+        name: ui::ETHRINE_NAME.into(),
+        detail: prompt![format!("{} UNITS OF GAS  VENTS IF SHOT", pocket.units)],
+        room: Room::Fits,
+        backing: FIND_BACKING,
+    }
+}
+
+/// What the callout on a rock says that the ship's prospectors found substances in: as long as
+/// those don't show, that nobody else knows of them.
+fn describe_deposit(
     deposit: &SubstanceDeposit,
     shows: bool,
     drill_config: &DrillConfig,
@@ -268,9 +281,12 @@ impl Finds<'_, '_> {
     }
 
     fn describe(&self, ship: Entity, rock: Entity) -> Option<Description> {
-        let deposit = self.surveys.get(ship).ok()?.deposit_in(rock)?;
+        let finding = self.surveys.get(ship).ok()?.finding_in(rock)?;
         let (_, shows) = self.rocks.get(rock).ok()?;
-        Some(describe_find(deposit, shows, &self.drill_config))
+        Some(match finding {
+            Finding::Substances(deposit) => describe_deposit(deposit, shows, &self.drill_config),
+            Finding::Gas(pocket) => describe_gas(pocket),
+        })
     }
 }
 
@@ -968,7 +984,10 @@ mod tests {
         let out_of_view = app.world_mut().spawn(place(80.0)).id();
         let mut survey = Survey::default();
         survey.finds = [rock, out_of_view]
-            .map(|rock| Find { rock, deposit })
+            .map(|rock| Find {
+                rock,
+                finding: Finding::Substances(deposit),
+            })
             .to_vec();
         app.world_mut().entity_mut(ship).insert(survey);
         settle(&mut app);

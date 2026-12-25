@@ -40,6 +40,7 @@ pub mod extraction_zone;
 pub mod fitting;
 pub mod flare;
 pub mod fog;
+pub mod gas;
 pub mod geometry;
 pub mod grappler;
 pub mod grudge;
@@ -124,6 +125,7 @@ pub mod prelude {
     pub use crate::fitting::{Fitting, Module, StockFitting};
     pub use crate::flare::{Flare, FlareConfig};
     pub use crate::fog::{FogBlob, FogCloud, FogConfig, FogKind};
+    pub use crate::gas::{GasConfig, GasPlume, GasPocket};
     pub use crate::grappler::{Grappler, GrapplerConfig};
     pub use crate::guards::{
         AttackRole, DataCoreAboard, DataCoreOdds, GuardAlert, GuardArrival, GuardConfig,
@@ -192,7 +194,7 @@ pub mod prelude {
     pub use crate::substance::{
         DepositKind, HiddenVein, SubstanceConfig, SubstanceDeposit, SubstanceKind, Substances,
     };
-    pub use crate::survey::{Find, Survey};
+    pub use crate::survey::{Find, Finding, Survey};
     pub use crate::synthesizer::{
         IdleCore, SynthesisCore, SynthesisRecipe, Synthesizer, SynthesizerConfig,
         SynthesizerGround, SynthesizerRefusal,
@@ -370,7 +372,7 @@ impl Plugin for SimPlugin {
                 weapon::plugin,
                 beam::plugin,
                 asteroid::plugin,
-                (substance::plugin, survey::plugin),
+                (substance::plugin, gas::plugin, survey::plugin),
                 (
                     canister::plugin,
                     canister_mount::plugin,

@@ -18,11 +18,14 @@
 use std::f32::consts::{PI, TAU};
 
 use avian2d::prelude::{Position, SpatialQuery};
-use bevy::{app::Propagate, camera::visibility::RenderLayers, prelude::*};
+use bevy::{
+    app::Propagate, camera::visibility::RenderLayers, ecs::entity::EntityHashMap, prelude::*,
+};
 use kyper_sim::prelude::*;
 use kyper_sim::weld::{Weld, Welded};
 
 use crate::GameState;
+use crate::camera::PlayerView;
 use crate::docking::refusal_text;
 use crate::hit::{HitAssets, spawn_drill_dust};
 use crate::hud::HudNotice;
@@ -34,7 +37,7 @@ use crate::models::{
     COMPRESSING_RIG_BIT_SEAT, COMPRESSING_RIG_PRESS_AT, Model, ModelLamp, Models, RIG_BEACON_SEAT,
     RIG_BIT_LENGTH, RIG_BIT_SEAT,
 };
-use crate::render::substance_light;
+use crate::render::{ETHRINE_COLOR, substance_light};
 use crate::ui::{self, colors};
 use crate::units;
 
@@ -53,7 +56,8 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (
-                explain_refused_attaching.run_if(in_state(GameState::Match)),
+                (explain_refused_attaching, explain_gas_under_clamps)
+                    .run_if(in_state(GameState::Match)),
                 (
                     run_ship_drills,
                     run_rig_bits,
@@ -190,6 +194,39 @@ fn explain_refused_attaching(
             text: text.to_string(),
             color: colors::REFUSAL,
         });
+    }
+}
+
+/// A ship clamped onto a rock with gas doesn't drill, and its player is told why, once each time it
+/// clamps on. The ship learns of the gas from the authority, a moment after it clamped on.
+fn explain_gas_under_clamps(
+    views: Query<&PlayerView>,
+    ships: Query<(&Clamp, &Survey), Without<ShipInactive>>,
+    mut told: Local<EntityHashMap<Entity>>,
+    mut notices: MessageWriter<HudNotice>,
+) {
+    let clamped_rock = |ship| match ships.get(ship).ok()?.0 {
+        Clamp::Clamped { weld, .. } => Some(weld.base),
+        Clamp::Open
+        | Clamp::Approaching { .. }
+        | Clamp::Gripping { .. }
+        | Clamp::Releasing { .. } => None,
+    };
+    told.retain(|&ship, rock| clamped_rock(ship) == Some(*rock));
+    for view in &views {
+        let Some(rock) = clamped_rock(view.ship) else {
+            continue;
+        };
+        let has_gas = ships
+            .get(view.ship)
+            .is_ok_and(|(_, survey)| matches!(survey.finding_in(rock), Some(Finding::Gas(_))));
+        if has_gas && told.insert(view.ship, rock).is_none() {
+            notices.write(HudNotice {
+                ship: view.ship,
+                text: format!("{} IN THIS ROCK: A DRILL CAN'T CATCH GAS", ui::ETHRINE_NAME),
+                color: ETHRINE_COLOR,
+            });
+        }
     }
 }
 

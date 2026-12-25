@@ -387,7 +387,8 @@ impl Plugin for ProtocolPlugin {
             .replicate_filtered::<With<KnowledgeOwner>>();
         app.component::<LastScanned>()
             .replicate_filtered::<With<KnowledgeOwner>>();
-        // A rock's substances, which change only as it is shot at. A `HiddenVein` is never sent.
+        // A rock's substances, which change only as it is shot at. A `HiddenVein` or a
+        // `GasPocket` is never sent.
         app.component::<SubstanceDeposit>().replicate().predict();
         // What a ship carries is for a scanner bow to find out, so a player is sent only their
         // own ship's hold, and of every ship how full it is, as its pods show it.

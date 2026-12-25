@@ -478,7 +478,7 @@ fn direct_prospectors(
                 Ok((.., contents)) => {
                     let done = tick.0 >= done_tick;
                     if done {
-                        survey.record(rock, contents.deposit());
+                        survey.record(rock, contents.finding());
                     }
                     done
                 }

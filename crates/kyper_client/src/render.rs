@@ -66,6 +66,9 @@ pub fn substance_color(kind: SubstanceKind) -> Color {
     }
 }
 
+/// Ethrine's own colour, likewise: a dusty coral.
+pub const ETHRINE_COLOR: Color = Color::srgb(0.88, 0.58, 0.5);
+
 /// The colour of lamps and lights that tell of a substance: its own, but as bright for a dark
 /// one as for the others.
 pub fn substance_light(kind: SubstanceKind) -> LinearRgba {
@@ -2241,6 +2244,8 @@ enum PointerStyle {
     Substance(DepositKind),
     /// Likewise, two thirds as big: for what is there for the player alone and can be many.
     SmallSubstance(DepositKind),
+    /// As small, with a ring for gas.
+    SmallGas,
     /// Half again as big, each line three logical pixels wide: for what must catch the eye.
     Bold,
 }
@@ -2299,7 +2304,7 @@ impl<'a> EdgePointers<'a> {
         let direction = offset.normalize();
         let (size, strokes): (f32, &[f32]) = match style {
             PointerStyle::Hairline | PointerStyle::Substance(_) => (1.0, &[0.0]),
-            PointerStyle::SmallSubstance(_) => (0.66, &[0.0]),
+            PointerStyle::SmallSubstance(_) | PointerStyle::SmallGas => (0.66, &[0.0]),
             PointerStyle::Bold => (1.5, &[-1.0, 0.0, 1.0]),
         };
         let tip = center + offset * scale;
@@ -2307,30 +2312,40 @@ impl<'a> EdgePointers<'a> {
         let tail = head_base - direction * POINTER_SHAFT * size;
         let side = direction.perp() * POINTER_HEAD_LENGTH * size;
         let mut lines = vec![[head_base - side, tip], [head_base + side, tip]];
-        match style {
-            PointerStyle::Hairline | PointerStyle::Bold => lines.push([tail, tip]),
-            PointerStyle::Substance(kind) | PointerStyle::SmallSubstance(kind) => {
-                // Along the shaft from its tail (0..1), and across it.
-                let at = |along: f32, across: f32| tail.lerp(head_base, along) + side * across;
-                let corners: Vec<Vec2> = match kind {
-                    DepositKind::Brack => {
-                        vec![at(0.1, 0.7), at(0.9, 0.7), at(0.9, -0.7), at(0.1, -0.7)]
-                    }
-                    DepositKind::Halcene => {
-                        vec![at(1.0, 0.0), at(0.5, 0.7), at(0.0, 0.0), at(0.5, -0.7)]
-                    }
-                    DepositKind::Morvane => (0..=10)
-                        .map(|step| {
-                            let angle = (step as f32 / 10.0 - 0.5) * 1.5 * std::f32::consts::PI;
-                            at(0.35 - 0.35 * angle.cos(), 0.75 * angle.sin())
-                        })
-                        .chain([at(1.0, 0.0)])
-                        .collect(),
-                };
-                let next = corners.iter().cycle().skip(1);
-                lines.extend(corners.iter().zip(next).map(|(&from, &to)| [from, to]));
+        // Along the shaft from its tail (0..1), and across it.
+        let at = |along: f32, across: f32| tail.lerp(head_base, along) + side * across;
+        // The sign in place of the shaft.
+        let sign: Vec<Vec2> = match style {
+            PointerStyle::Hairline | PointerStyle::Bold => {
+                lines.push([tail, tip]);
+                Vec::new()
             }
-        }
+            PointerStyle::Substance(kind) | PointerStyle::SmallSubstance(kind) => match kind {
+                DepositKind::Brack => {
+                    vec![at(0.1, 0.7), at(0.9, 0.7), at(0.9, -0.7), at(0.1, -0.7)]
+                }
+                DepositKind::Halcene => {
+                    vec![at(1.0, 0.0), at(0.5, 0.7), at(0.0, 0.0), at(0.5, -0.7)]
+                }
+                DepositKind::Morvane => (0..=10)
+                    .map(|step| {
+                        let angle = (step as f32 / 10.0 - 0.5) * 1.5 * std::f32::consts::PI;
+                        at(0.35 - 0.35 * angle.cos(), 0.75 * angle.sin())
+                    })
+                    .chain([at(1.0, 0.0)])
+                    .collect(),
+            },
+            PointerStyle::SmallGas => {
+                let middle = tail.midpoint(head_base);
+                let radius = side.length() * 0.8;
+                (0..12)
+                    .map(|step| Vec2::from_angle(step as f32 / 12.0 * std::f32::consts::TAU))
+                    .map(|towards| middle + towards * radius)
+                    .collect()
+            }
+        };
+        let next = sign.iter().cycle().skip(1);
+        lines.extend(sign.iter().zip(next).map(|(&from, &to)| [from, to]));
         for [from, to] in lines {
             // Strokes side by side, a pixel apart across the line.
             let across = (to - from).normalize_or_zero().perp();
@@ -2587,25 +2602,30 @@ fn draw_prospecting_pointers(
             continue;
         };
         let pointers = EdgePointers::new(screen);
-        let mut finds: Vec<(f32, Vec2, DepositKind)> = survey
+        let mut finds: Vec<(f32, Vec2, Color, PointerStyle)> = survey
             .finds
             .iter()
-            .filter(|find| !substance_config.is_motherlode(&find.deposit, &drill_config))
             .filter_map(|find| {
+                let (color, style) = match &find.finding {
+                    Finding::Substances(deposit)
+                        if substance_config.is_motherlode(deposit, &drill_config) =>
+                    {
+                        return None;
+                    }
+                    Finding::Substances(deposit) => (
+                        substance_color(deposit.kind.substance()),
+                        PointerStyle::SmallSubstance(deposit.kind),
+                    ),
+                    Finding::Gas(_) => (ETHRINE_COLOR, PointerStyle::SmallGas),
+                };
                 let position = rocks.get(find.rock).ok()?.0;
                 (!pointers.in_view(position))
-                    .then(|| (position.distance(here.0), position, find.deposit.kind))
+                    .then(|| (position.distance(here.0), position, color, style))
             })
             .collect();
         finds.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (_, position, kind) in finds.into_iter().take(MAX_FIND_POINTERS) {
-            let color = substance_color(kind.substance());
-            pointers.draw(
-                &mut gizmos,
-                position,
-                color,
-                PointerStyle::SmallSubstance(kind),
-            );
+        for (_, position, color, style) in finds.into_iter().take(MAX_FIND_POINTERS) {
+            pointers.draw(&mut gizmos, position, color, style);
         }
         for (probe, transform) in &probes {
             if probe.owner == ship && probe.kind.item() == ItemKind::Prospector {

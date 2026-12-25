@@ -209,7 +209,7 @@ pub fn insert_guard_model(
         .cloned()
         .map(|material| materials.add(material))
         .unwrap_or_else(|| assets.accent.clone());
-    entity.insert((Visibility::default(), GuardAccent(accent.clone())));
+    entity.insert(GuardAccent(accent.clone()));
     let Some(ship) = &assets.ship else {
         return;
     };

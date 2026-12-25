@@ -185,7 +185,6 @@ struct TakenLoadout {
     profile: usize,
     /// The ship's name.
     ship: String,
-    loadout: Loadout,
 }
 
 /// The match is over: each local player banks their ship's haul. Left without results,
@@ -203,10 +202,10 @@ fn settle_profiles(
         match &results {
             Some(results) => {
                 if let Some(ship) = results.ships.iter().find(|ship| ship.name == taken.ship) {
-                    local.profile.settle(ship, &hold_config, &modules);
+                    local.profile.settle(&ship.haul, &hold_config, &modules);
                 }
             }
-            None => local.profile.stash.put(&taken.loadout.gear()),
+            None => local.profile.return_loadout(),
         }
         local.save();
     }
@@ -1452,14 +1451,13 @@ fn start_match(
     for ((index, local), ship) in profiles.0.iter_mut().enumerate().zip(local_ships) {
         let loadout = local.profile.take_loadout(&hold_config, &modules);
         local.save();
-        settings.loadouts.insert(ship.clone(), loadout.clone());
+        settings.loadouts.insert(ship.clone(), loadout);
         settings
             .ship_colors
             .insert(ship.clone(), local.profile.ship_color);
         taken.push(TakenLoadout {
             profile: index,
             ship,
-            loadout,
         });
     }
     commands.insert_resource(TakenLoadouts(taken));

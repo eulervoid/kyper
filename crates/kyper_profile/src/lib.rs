@@ -7,9 +7,10 @@
 //! [`Profile::save`]); later the server owns them, so they can't be edited.
 //!
 //! A match settles a profile in two steps: the loadout leaves the stash when the match
-//! starts ([`Stash::take`]), and the haul comes in when it ends ([`Stash::bank`]). A match
-//! left early, without results, gives the loadout back ([`Stash::put`]). What the match did to
-//! the stash's worth is its [`MatchBalance`].
+//! starts ([`Profile::take_loadout`]), and the haul comes in when it ends ([`Profile::settle`]).
+//! A match left early, without results, gives the loadout back ([`Profile::return_loadout`]). In
+//! between the profile keeps what is in the match, and its file too, so a server that crashed
+//! can still give it back. What the match did to the stash's worth is its [`MatchBalance`].
 
 mod station;
 
@@ -160,6 +161,9 @@ pub struct Profile {
     pub ship_color: ShipColor,
     #[serde(default)]
     pub station: Station,
+    /// What the running match took out of the stash; `None` between matches.
+    #[serde(default)]
+    in_match: Option<Gear>,
 }
 
 /// What a player keeps between raids: credits, items, weapons, modules, valuables,
@@ -402,26 +406,42 @@ pub enum SaveFileError {
 
 impl Profile {
     /// A match starts: takes the picked loadout out of the stash, as far as that holds it, and
-    /// returns it.
+    /// returns it. Until [`Self::settle`], [`Self::forfeit_loadout`] or
+    /// [`Self::return_loadout`] the profile keeps it as in a match.
     pub fn take_loadout(&mut self, hold: &HoldConfig, modules: &ModuleConfig) -> Loadout {
         self.loadout = self.stash.fit(&self.loadout, hold, modules);
+        let gear = self.loadout.gear();
         self.stash
-            .take(&self.loadout.gear())
+            .take(&gear)
             .expect("a fitted loadout is in the stash");
+        self.in_match = Some(gear);
         self.loadout.clone()
     }
 
-    /// The match that took the loadout ([`Self::take_loadout`]) is over: banks what `ship`
-    /// brought out, and learns the blueprints of it. The loadout has its parts in the condition
+    /// The match that took the loadout ([`Self::take_loadout`]) is over: banks the
+    /// `haul`, and learns the blueprints of it. The loadout has its parts in the condition
     /// they came out in.
-    pub fn settle(&mut self, ship: &ShipResult, hold: &HoldConfig, modules: &ModuleConfig) {
-        self.stash.bank(&ship.haul);
-        for thing in self.station.new_blueprints(&ship.haul.extracted) {
+    pub fn settle(&mut self, haul: &Haul, hold: &HoldConfig, modules: &ModuleConfig) {
+        self.in_match = None;
+        self.stash.bank(haul);
+        for thing in self.station.new_blueprints(&haul.extracted) {
             self.station.learn(thing);
         }
-        let parts = &ship.haul.extracted_parts;
-        self.loadout.fitting.follow_extracted(parts);
+        self.loadout.fitting.follow_extracted(&haul.extracted_parts);
         self.refit(hold, modules);
+    }
+
+    /// What the match took stays in it. The picked loadout may need a [`Self::refit`].
+    pub fn forfeit_loadout(&mut self) {
+        self.in_match = None;
+    }
+
+    /// The match ended without results: what it took goes back into the stash. Does nothing
+    /// between matches.
+    pub fn return_loadout(&mut self) {
+        if let Some(gear) = self.in_match.take() {
+            self.stash.put(&gear);
+        }
     }
 
     /// Trims the loadout to what the stash still holds ([`Stash::fit`]).
@@ -442,7 +462,9 @@ impl Profile {
         self.stash.sell(thing, count.min(self.spare_count(thing)))
     }
 
-    /// Loads the profile at `path`; a new one if there is no file yet.
+    /// Loads the profile at `path`; a new one if there is no file yet. If the game or server
+    /// ended mid-match, its loadout is still in that match: the caller decides whether to
+    /// return ([`Self::return_loadout`]) or forfeit it ([`Self::forfeit_loadout`]).
     pub fn load(path: &Path) -> Result<Self, SaveFileError> {
         load_or_default(path)
     }
@@ -829,6 +851,50 @@ mod tests {
         profile.ship_color = ShipColor::Pink;
         profile.save(&path).unwrap();
         assert_eq!(Profile::load(&path).unwrap(), profile);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The file of a running match has the loadout as in it. It is given back once,
+    /// however often that is tried; after the match there is nothing to give back.
+    #[test]
+    fn a_loadout_in_a_match_comes_back_from_the_file_once() {
+        let (hold, modules) = (HoldConfig::default(), ModuleConfig::default());
+        let dir = std::env::temp_dir().join(format!("kyper_profile_crash_{}", std::process::id()));
+        let path = dir.join("profile-1.ron");
+        let loadout = Loadout {
+            fitting: owned_light(),
+            own_weapon: Some(WeaponKind::ChargeCannon),
+            carried: gear(&[ItemKind::RepairKit], &[]),
+        };
+        let mut before = Profile {
+            loadout: loadout.clone(),
+            ..Profile::default()
+        };
+        before.stash.put(&loadout.gear());
+
+        let mut in_match = before.clone();
+        in_match.take_loadout(&hold, &modules);
+        assert!(!in_match.stash.holds(&loadout.gear()));
+        in_match.save(&path).unwrap();
+        for _ in 0..2 {
+            let mut loaded = Profile::load(&path).unwrap();
+            loaded.return_loadout();
+            assert_eq!(loaded, before);
+            loaded.save(&path).unwrap();
+        }
+
+        let mut settled = in_match.clone();
+        settled.settle(&Haul::default(), &hold, &modules);
+        let mut forfeited = in_match;
+        forfeited.forfeit_loadout();
+        forfeited.refit(&hold, &modules);
+        for over in [settled, forfeited] {
+            over.save(&path).unwrap();
+            let mut loaded = Profile::load(&path).unwrap();
+            loaded.return_loadout();
+            assert_eq!(loaded, over);
+            assert_eq!(loaded.stash, Stash::default(), "lost");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1328,7 +1394,7 @@ mod tests {
         let (hold, modules) = (HoldConfig::default(), ModuleConfig::default());
         let taken = profile.take_loadout(&hold, &modules);
         let ship = extracted_light(&taken, percents);
-        profile.settle(&ship, &hold, &modules);
+        profile.settle(&ship.haul, &hold, &modules);
         ship
     }
 
@@ -1371,13 +1437,13 @@ mod tests {
         profile.loadout.own_weapon = Some(WeaponKind::ChargeCannon);
         let taken = profile.take_loadout(&hold, &modules);
         let found = counted(&[(Thing::DamagedPart(damaged(double, 40)), 1), (COMMON, 5)]);
-        profile.settle(&ship_result(&taken, found), &hold, &modules);
+        profile.settle(&ship_result(&taken, found).haul, &hold, &modules);
         assert!(profile.station.knows(Thing::Module(double)));
         assert!(!profile.station.knows(CHARGE_CANNON), "lost");
 
         let station = profile.station.clone();
         let taken = profile.take_loadout(&hold, &modules);
-        profile.settle(&ship_result(&taken, Gear::default()), &hold, &modules);
+        profile.settle(&ship_result(&taken, Gear::default()).haul, &hold, &modules);
         assert_eq!(profile.station, station);
         let text = ron::to_string(&profile).unwrap();
         assert_eq!(ron::from_str::<Profile>(&text).unwrap(), profile);
@@ -1417,7 +1483,7 @@ mod tests {
             profile.loadout.fitting = LoadoutFitting::new(own).unwrap();
             let taken = profile.take_loadout(&hold, &modules);
             profile.stash.put_things(Thing::Module(ENGINE), spares);
-            profile.settle(&ship_result(&taken, Gear::default()), &hold, &modules);
+            profile.settle(&ship_result(&taken, Gear::default()).haul, &hold, &modules);
             let spare = (spares == 1).then_some(own_part(Engine::Large));
             let own = OwnParts {
                 stern_engine: spare,
@@ -1489,7 +1555,7 @@ mod tests {
             let taken = profile.take_loadout(&hold, &modules);
             assert_eq!(profile.stash, Stash::default(), "only the bow left it");
             let ship = ship_result(&taken, extracted);
-            profile.settle(&ship, &hold, &modules);
+            profile.settle(&ship.haul, &hold, &modules);
             assert_eq!(profile.stash.worth() as i64 - worth, gained);
             assert_eq!(MatchBalance::of(&ship).value_gained(), gained);
             for module in Module::ALL {

@@ -41,6 +41,10 @@ struct Args {
     /// World seed. A new random one for every match without it.
     #[arg(long)]
     seed: Option<u64>,
+    /// Stop once stdin closes, like on Ctrl+C. For a program that runs the server as its child:
+    /// it closes the pipe to stop it, and the server stops too if that program crashes.
+    #[arg(long)]
+    until_stdin_closes: bool,
 }
 
 fn main() {
@@ -76,6 +80,13 @@ fn main() {
     // isn't at its default (a background job ignores SIGINT, `nohup` SIGHUP); this overwrites.
     if let Err(error) = ctrlc::set_handler(TerminalCtrlCHandlerPlugin::gracefully_exit) {
         warn!("no Ctrl+C handler: {error}");
+    }
+    if args.until_stdin_closes {
+        std::thread::spawn(|| {
+            // An error ends it like the end of the input does.
+            _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+            TerminalCtrlCHandlerPlugin::gracefully_exit();
+        });
     }
     let mut app = App::new();
     app.add_plugins((

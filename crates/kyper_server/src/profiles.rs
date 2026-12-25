@@ -6,8 +6,9 @@
 //! ([`ProfileRequest`]); the server checks every request against what they have. A match
 //! settles the profiles like a local game does: its start takes each player's loadout out of
 //! their stash ([`TakenLoadouts`]), its end banks each ship's haul, and a match that ends
-//! without results (the server shutting down) gives the loadouts back. A player who leaves
-//! mid-match loses what they took in.
+//! without results (the server shutting down) gives the loadouts back; so does loading a profile
+//! after a crash, as its file says what is in a match. A player who leaves mid-match loses what
+//! they took in, unless their run had ended: then they get their haul at the end like everyone.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -95,12 +96,17 @@ impl Profiles {
     }
 }
 
+/// Loads the profile at `path`. A loadout still in a match goes back into the stash: the server
+/// that ran the match crashed.
 fn load(path: PathBuf) -> StoredProfile {
     match Profile::load(&path) {
-        Ok(profile) => StoredProfile {
-            path: Some(path),
-            profile,
-        },
+        Ok(mut profile) => {
+            profile.return_loadout();
+            StoredProfile {
+                path: Some(path),
+                profile,
+            }
+        }
         Err(error) => {
             warn!("{}: {error}; the player plays without it", path.display());
             StoredProfile {
@@ -112,15 +118,25 @@ fn load(path: PathBuf) -> StoredProfile {
 }
 
 /// The loadouts the players took out of their stashes into the running match.
+/// What was in them is in the profiles.
 #[derive(Resource, Debug, Default)]
 pub struct TakenLoadouts(Vec<TakenLoadout>);
 
 #[derive(Debug)]
 struct TakenLoadout {
     player: AccountId,
-    /// Their ship's name, which their haul comes back under.
-    ship: String,
-    loadout: Loadout,
+    haul: HaulSource,
+}
+
+/// Where a player's haul is when the match ends.
+#[derive(Debug)]
+enum HaulSource {
+    /// In the match's results, under the name of their ship.
+    Results { ship: String },
+    /// Here: they left after their run had ended, so their ship isn't in the results. Not banked
+    /// before the end: if the match has none, everyone gets their loadout back, and things of
+    /// theirs in this haul would be there twice.
+    Leaver(Haul),
 }
 
 /// Sends `player` their profile, if they are still linked through `client`.
@@ -196,20 +212,23 @@ fn take_loadouts(
         settings
             .ship_colors
             .insert(name.to_string(), profile.ship_color);
-        settings.loadouts.insert(name.to_string(), loadout.clone());
+        settings.loadouts.insert(name.to_string(), loadout);
         taken.push(TakenLoadout {
             player: player.0,
-            ship: name.to_string(),
-            loadout,
+            haul: HaulSource::Results {
+                ship: name.to_string(),
+            },
         });
     }
     commands.insert_resource(TakenLoadouts(taken));
 }
 
-/// A player left mid-match: what they took in stays in the match.
+/// A player left mid-match: what they took in stays in the match. If their run had ended, their
+/// haul waits for the end of the match instead.
 fn forfeit_taken_loadouts(
     trigger: On<Remove<Connected>>,
     players: Query<&Account, With<ClientOf>>,
+    ships: Query<(&ControlledBy, &Haul, Option<&ShipInactive>), With<Ship>>,
     taken: Option<ResMut<TakenLoadouts>>,
     hold_config: Res<HoldConfig>,
     modules: Res<ModuleConfig>,
@@ -218,10 +237,24 @@ fn forfeit_taken_loadouts(
     let (Ok(player), Some(mut taken)) = (players.get(trigger.entity), taken) else {
         return;
     };
-    let before = taken.0.len();
-    taken.0.retain(|taken| taken.player != player.0);
-    if taken.0.len() < before {
-        profiles.change(player.0, |profile| profile.refit(&hold_config, &modules));
+    // Without a ship they only joined again, after leaving one behind.
+    let Some((_, haul, inactive)) = ships
+        .iter()
+        .find(|(controlled_by, ..)| controlled_by.owner == trigger.entity)
+    else {
+        return;
+    };
+    let Some(index) = taken.0.iter().position(|taken| taken.player == player.0) else {
+        return;
+    };
+    if inactive.is_some_and(ShipInactive::has_ended_run) {
+        taken.0[index].haul = HaulSource::Leaver(haul.clone());
+    } else {
+        taken.0.remove(index);
+        profiles.change(player.0, |profile| {
+            profile.forfeit_loadout();
+            profile.refit(&hold_config, &modules);
+        });
     }
 }
 
@@ -252,19 +285,26 @@ fn settle(
     profiles: &mut Profiles,
 ) {
     for taken in &taken.0 {
-        match results {
-            Some(results) => {
-                // A ship that is gone (its player left) brings nothing home.
-                if let Some(ship) = results.ships.iter().find(|ship| ship.name == taken.ship) {
-                    profiles.change(taken.player, |profile| {
-                        profile.settle(ship, hold_config, modules);
-                    });
-                }
+        let Some(results) = results else {
+            profiles.change(taken.player, Profile::return_loadout);
+            continue;
+        };
+        let haul = match &taken.haul {
+            HaulSource::Results { ship } => results
+                .ships
+                .iter()
+                .find(|result| result.name == *ship)
+                .map(|result| &result.haul),
+            HaulSource::Leaver(haul) => Some(haul),
+        };
+        profiles.change(taken.player, |profile| match haul {
+            Some(haul) => profile.settle(haul, hold_config, modules),
+            // A ship that is gone brings nothing home.
+            None => {
+                profile.forfeit_loadout();
+                profile.refit(hold_config, modules);
             }
-            None => profiles.change(taken.player, |profile| {
-                profile.stash.put(&taken.loadout.gear())
-            }),
-        }
+        });
     }
 }
 
@@ -579,19 +619,20 @@ mod tests {
     #[test]
     fn a_haul_is_banked_by_ship_and_without_results_the_loadout_comes_back() {
         let dir = temp_dir("settle");
+        let configs = (&HoldConfig::default(), &ModuleConfig::default());
         let mut profiles = Profiles::new(&dir);
         let taken = TakenLoadouts(
             [1, 2]
                 .map(|n| {
-                    let loadout = stocked_profile().loadout;
                     profiles.change(player(n), |profile| {
                         *profile = stocked_profile();
-                        profile.stash.take(&loadout.gear()).unwrap()
+                        profile.take_loadout(configs.0, configs.1);
                     });
                     TakenLoadout {
                         player: player(n),
-                        ship: format!("P{n}"),
-                        loadout,
+                        haul: HaulSource::Results {
+                            ship: format!("P{n}"),
+                        },
                     }
                 })
                 .into(),
@@ -615,7 +656,6 @@ mod tests {
                 drilled: Substances::NONE,
             }],
         };
-        let configs = (&HoldConfig::default(), &ModuleConfig::default());
         settle(&taken, Some(&results), configs, &mut profiles);
         let banked = profiles.profile(player(1)).stash.clone();
         assert_eq!(banked.credits(), 100, "nothing sells by itself");
@@ -640,21 +680,20 @@ mod tests {
             "saved"
         );
 
+        let settled = profiles.profile(player(1)).clone();
         settle(&taken, None, configs, &mut profiles);
         assert_eq!(
-            profiles
-                .profile(player(1))
-                .stash
-                .item_count(ItemKind::RepairKit),
-            3
+            profiles.profile(player(1)),
+            &settled,
+            "nothing left to return"
         );
-        assert_eq!(
-            profiles
-                .profile(player(2))
-                .stash
-                .item_count(ItemKind::RepairKit),
-            1
-        );
+
+        profiles.change(player(1), |profile| {
+            *profile = stocked_profile();
+            profile.take_loadout(configs.0, configs.1);
+        });
+        settle(&taken, None, configs, &mut profiles);
+        assert_eq!(profiles.profile(player(1)), &stocked_profile());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -754,12 +793,12 @@ mod tests {
         );
         assert_eq!(stashed_kits(&mut app, 1), 0);
         assert_eq!(
-            Profile::load(&Profiles::new(&dir).path(player(1)))
-                .unwrap()
+            Profiles::new(&dir)
+                .profile(player(1))
                 .stash
                 .item_count(ItemKind::RepairKit),
-            0,
-            "saved"
+            1,
+            "a server that loads it after a crash gives it back"
         );
 
         // Stranded at the end: the kit is lost. The results, which go to the players, say so.
@@ -769,6 +808,87 @@ mod tests {
         assert!(results.ships[0].haul.extracted.is_empty());
         assert_eq!(stashed_kits(&mut app, 1), 0);
         assert!(!app.world().contains_resource::<TakenLoadouts>());
+        assert_eq!(
+            Profiles::new(&dir)
+                .profile(player(1))
+                .stash
+                .item_count(ItemKind::RepairKit),
+            0,
+            "nothing to give back once settled"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Player 1 extracted with a rocket and left while player 2 plays on. Returns the server.
+    fn left_after_extracting(dir: &std::path::Path) -> App {
+        let mut app = app(dir, &[1, 2]);
+        let leaver = join_ready(&mut app, 1);
+        join_ready(&mut app, 2);
+        update_until(&mut app, "the match", running);
+        app.update();
+        let world = app.world_mut();
+        let ship = world
+            .query_filtered::<(Entity, &ControlledBy), With<Ship>>()
+            .iter(world)
+            .find(|(_, controlled_by)| controlled_by.owner == leaver)
+            .unwrap()
+            .0;
+        world.entity_mut(ship).insert((
+            ShipInactive::Extracted {
+                banked: Substances::NONE,
+            },
+            Haul {
+                extracted: Gear {
+                    items: vec![ItemKind::Rocket],
+                    ..Gear::default()
+                },
+                ..Haul::default()
+            },
+        ));
+        // As lightyear does it; the ship goes too.
+        world.entity_mut(leaver).insert(Disconnected::default());
+        app.update();
+        assert!(app.world().get_entity(ship).is_err());
+
+        // Joining again and leaving without a ship changes nothing.
+        let again = join_ready(&mut app, 1);
+        app.update();
+        app.world_mut()
+            .entity_mut(again)
+            .insert(Disconnected::default());
+        app.update();
+        assert!(running(&mut app));
+        app
+    }
+
+    fn stashed_rockets(app: &mut App, n: u8) -> u32 {
+        app.world_mut()
+            .resource_mut::<Profiles>()
+            .profile(player(n))
+            .stash
+            .item_count(ItemKind::Rocket)
+    }
+
+    #[test]
+    fn who_leaves_after_extracting_gets_their_haul_at_the_end() {
+        let dir = temp_dir("extracted");
+        let mut app = left_after_extracting(&dir);
+        assert_eq!(stashed_rockets(&mut app, 1), 0, "not yet");
+        update_until(&mut app, "the results", |app| !running(app));
+        assert_eq!(stashed_rockets(&mut app, 1), 1);
+        assert_eq!(stashed_kits(&mut app, 1), 0, "used up");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn who_leaves_after_extracting_gets_their_loadout_back_without_results() {
+        let dir = temp_dir("extracted_shutdown");
+        let mut app = left_after_extracting(&dir);
+        app.world_mut().write_message(AppExit::Success);
+        app.update();
+        assert_eq!(stashed_rockets(&mut app, 1), 0);
+        assert_eq!(stashed_kits(&mut app, 1), 1);
+        assert_eq!(stashed_kits(&mut app, 2), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

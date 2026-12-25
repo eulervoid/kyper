@@ -1880,7 +1880,7 @@ fn the_mining_laser_burns_rock_fast_and_shields_slowly() {
         app.update();
         let health = |app: &App| app.world().get::<Health>(rock).unwrap().current;
         let before = health(&app);
-        app.world_mut().entity_mut(ship).insert(fire.clone());
+        app.world_mut().entity_mut(ship).insert(fire);
         run_ticks(&mut app, ticks);
         let shots = app
             .world_mut()

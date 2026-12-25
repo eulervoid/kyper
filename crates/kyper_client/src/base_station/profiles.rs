@@ -39,10 +39,14 @@ impl Default for LocalProfiles {
                         };
                     };
                     match Profile::load(&path) {
-                        Ok(profile) => LocalProfile {
-                            path: Some(path),
-                            profile,
-                        },
+                        Ok(mut profile) => {
+                            // Quitting a local game mid-match loses what was taken in.
+                            profile.forfeit_loadout();
+                            LocalProfile {
+                                path: Some(path),
+                                profile,
+                            }
+                        }
                         Err(error) => {
                             warn!("{}: {error}; playing without it", path.display());
                             LocalProfile {

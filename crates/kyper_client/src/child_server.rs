@@ -1,13 +1,16 @@
 //! The base station's Host, for playtests: starts the `kyper_server` next to the game's executable
 //! as a child process, with the match rules set there, reads `invite <code>` from its stdout and
-//! joins it. Leaving the session or quitting the game stops the server.
+//! joins it. Leaving the session or quitting the game stops the server, which gives the loadouts of
+//! a running match back first.
 
 use std::io::{BufRead, BufReader, ErrorKind};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::{Duration, Instant};
 
 use bevy::platform::cell::SyncCell;
 use bevy::prelude::*;
+use kyper_net::iroh::CloseEndpoints;
 use kyper_profile::{child_server_key_path, child_server_profile_dir};
 use kyper_sim::prelude::*;
 
@@ -22,11 +25,18 @@ pub fn plugin(app: &mut App) {
     .add_systems(
         Last,
         (|mut commands: Commands| commands.remove_resource::<ChildServer>())
-            .run_if(on_message::<AppExit>),
+            .run_if(on_message::<AppExit>)
+            // The host has to be connected until the server stopped, or it takes them for a
+            // player who left mid-match, who loses their loadout.
+            .before(CloseEndpoints),
     );
 }
 
-/// The `kyper_server` this game started. Removing it stops the server.
+/// How long the server gets to stop by itself. It needs up to half a second to tell the players
+/// (`kyper_net::iroh`); the game stands still meanwhile.
+const STOP_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// The `kyper_server` this game started. Removing it stops the server and waits for that.
 #[derive(Resource)]
 pub struct ChildServer {
     process: Child,
@@ -52,12 +62,31 @@ impl ChildServer {
 
 impl Drop for ChildServer {
     fn drop(&mut self) {
-        if let Err(error) = self.process.kill() {
-            warn!("couldn't stop kyper_server: {error}");
-        }
-        // Reaps it.
-        _ = self.process.wait();
+        stop(&mut self.process, STOP_TIMEOUT);
     }
+}
+
+/// Closes `process`' stdin, which asks it to stop (`--until-stdin-closes`), and kills it if it
+/// still runs after `timeout`.
+fn stop(process: &mut Child, timeout: Duration) {
+    drop(process.stdin.take());
+    let asked = Instant::now();
+    while asked.elapsed() < timeout {
+        match process.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+            Err(error) => {
+                warn!("no word whether kyper_server stopped: {error}");
+                break;
+            }
+        }
+    }
+    warn!("kyper_server didn't stop by itself; killing it");
+    if let Err(error) = process.kill() {
+        warn!("couldn't stop kyper_server: {error}");
+    }
+    // Reaps it.
+    _ = process.wait();
 }
 
 /// Starts `kyper_server` with `settings`' ships and rules; this game joins it once it
@@ -76,7 +105,8 @@ pub fn host(
     command
         .args(["--ships", &roster.ship_count().to_string()])
         .args(["--secs", &settings.duration.as_secs().to_string()])
-        .stdin(Stdio::null())
+        .arg("--until-stdin-closes")
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped());
     if let Some(seed) = settings.seed {
         command.args(["--seed", &seed.to_string()]);
@@ -140,5 +170,31 @@ fn join_child_server(
             *notice = SessionNotice::ServerFailed;
             commands.remove_resource::<ChildServer>();
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn start(program: &str, args: &[&str]) -> Child {
+        Command::new(program)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    /// `cat` ends with its input, `sleep` doesn't read it.
+    #[test]
+    fn a_server_stops_by_itself_or_is_killed() {
+        let mut obedient = start("cat", &[]);
+        stop(&mut obedient, Duration::from_secs(30));
+        assert!(obedient.wait().unwrap().success());
+
+        let mut stuck = start("sleep", &["60"]);
+        stop(&mut stuck, Duration::from_millis(20));
+        assert!(!stuck.wait().unwrap().success(), "killed");
     }
 }

@@ -247,7 +247,7 @@ impl Plugin for IrohTransportPlugin {
             .add_observer(unlink_host)
             .add_observer(close_endpoint)
             .add_systems(Update, publish_invite)
-            .add_systems(Last, close_endpoints_on_exit);
+            .add_systems(Last, close_endpoints_on_exit.in_set(CloseEndpoints));
     }
 }
 
@@ -427,6 +427,10 @@ fn on_session_request(
     info!("peer {} joined", request.peer_id);
     request.respond(SessionResponse::Accepted);
 }
+
+/// In `Last`, as the app exits: the connections close.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CloseEndpoints;
 
 /// Closes the endpoints before the app exits, so peers see the connections close right away
 /// instead of after QUIC's idle timeout.

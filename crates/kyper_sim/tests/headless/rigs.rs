@@ -352,7 +352,7 @@ fn a_rig_needs_room_to_be_packed_up() {
     let world = app.world();
     let refusal = machine_to_pack(
         world.get::<TractorBeam>(ship).unwrap(),
-        world.get::<Hold>(ship).unwrap(),
+        world.get::<Hold>(ship),
         world.resource::<HoldConfig>(),
         |entity| {
             Some((

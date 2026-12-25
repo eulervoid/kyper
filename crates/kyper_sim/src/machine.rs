@@ -372,10 +372,10 @@ pub enum PackRefusal {
 }
 
 /// The machine a ship packs up while it holds the attach button, or why it can't. A client
-/// tells its player by this, too.
+/// tells its player by this, too. A hold that isn't known counts as one with room.
 pub fn machine_to_pack<'a>(
     beam: &TractorBeam,
-    hold: &Hold,
+    hold: Option<&Hold>,
     hold_config: &HoldConfig,
     machine_of: impl FnOnce(Entity) -> Option<(&'a Machine, Option<&'a Synthesizer>)>,
 ) -> Result<(Entity, &'a Machine), PackRefusal> {
@@ -386,7 +386,7 @@ pub fn machine_to_pack<'a>(
         .ok_or(PackRefusal::NoMachineOnBeam)?;
     if synthesizer.is_some_and(|synthesizer| !synthesizer.contents().is_empty()) {
         Err(PackRefusal::SynthesizerNotEmpty)
-    } else if hold.fits(Thing::Item(machine.kind.item()), hold_config) {
+    } else if hold.is_none_or(|hold| hold.fits(Thing::Item(machine.kind.item()), hold_config)) {
         Ok((entity, machine))
     } else {
         Err(PackRefusal::NoRoom(machine.kind))
@@ -556,7 +556,7 @@ pub(crate) fn pack_machines(
             &ShipInput,
             &TractorBeam,
             &Clamp,
-            &mut Hold,
+            Option<&mut Hold>,
             &mut Packing,
             &mut Exposure,
             Has<ShipInactive>,
@@ -568,12 +568,12 @@ pub(crate) fn pack_machines(
 ) {
     // Two ships may be done with the same machine in the same tick: the first gets it.
     let mut gone = EntityHashSet::default();
-    for (name, input, beam, clamp, mut hold, mut packing, mut exposure, inactive) in &mut ships {
+    for (name, input, beam, clamp, hold, mut packing, mut exposure, inactive) in &mut ships {
         // Not with a rock in its arms.
         let asks = input.attach && !inactive && *clamp == Clamp::Open;
         let to_pack = asks
             .then(|| {
-                machine_to_pack(beam, &hold, &hold_config, |entity| {
+                machine_to_pack(beam, hold.as_deref(), &hold_config, |entity| {
                     let (machine, synthesizer, _) = machines.get(entity).ok()?;
                     Some((machine, synthesizer))
                 })
@@ -615,7 +615,9 @@ pub(crate) fn pack_machines(
             continue;
         }
         if tick.0 >= done_tick {
-            hold.add(Thing::Item(machine.kind.item()), &hold_config);
+            if let Some(mut hold) = hold {
+                hold.add(Thing::Item(machine.kind.item()), &hold_config);
+            }
             packing.set_if_neq(Packing::Idle);
             gone.insert(entity);
             packed_up.write(PackedUp { machine: entity });

@@ -8,7 +8,7 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use avian2d::prelude::{Position, SpatialQuery, SpatialQueryFilter};
 use bevy::prelude::*;
 use kyper_sim::prelude::*;
-use kyper_sim::salvage::HatchContents;
+use kyper_sim::salvage::{HatchContents, Stowage};
 
 use crate::bindings::ShipAction;
 use crate::button_labels::ButtonCaps;
@@ -61,7 +61,7 @@ pub fn plugin(app: &mut App) {
             (
                 draw_search_rings,
                 update_prompt,
-                (watch_salvage, move_reeled_loot).chain(),
+                (watch_salvage, watch_rivals_salvage, move_reeled_loot).chain(),
             )
                 .run_if(in_state(GameState::Match)),
         )
@@ -436,13 +436,24 @@ struct OpenedHatch {
     until_secs: f32,
 }
 
-/// What a hold carries, to tell what salvage added to it.
+/// What a hold or a hatch carries, to tell what salvage moved.
 #[derive(Clone, PartialEq)]
 struct HoldCount(Gear);
 
 impl HoldCount {
     fn of(hold: &Hold) -> Self {
         Self(hold.gear())
+    }
+
+    fn of_hatch(stowage: Stowage) -> Self {
+        let mut gear = Gear {
+            materials: stowage.materials,
+            ..default()
+        };
+        if let Some(pickup) = stowage.loot.pickup() {
+            gear.add(pickup.thing(), pickup.units());
+        }
+        Self(gear)
     }
 
     /// The kinds of loot that `self` holds more of than `before`.
@@ -545,65 +556,125 @@ fn watch_salvage(
         };
         if let Some(opened) = watch.opened.filter(|opened| now < opened.until_secs) {
             for pickup in hold.gained_since(&watch.hold) {
-                let material = match pickup {
-                    Pickup::Substances { .. } => &assets.substances,
-                    Pickup::Item(ItemKind::ShieldCharge) => &assets.shield_charge,
-                    Pickup::Item(ItemKind::RepairKit) => &assets.repair_kit,
-                    Pickup::Item(
-                        ItemKind::BasicProbe | ItemKind::DroneProbe | ItemKind::Prospector,
-                    ) => &assets.probe,
-                    Pickup::Item(ItemKind::CollectorDrone) => &assets.collector_drone,
-                    Pickup::Item(ItemKind::Rocket) => &assets.rocket,
-                    Pickup::Item(ItemKind::Mine) => &assets.mine,
-                    Pickup::Item(ItemKind::EmpRocket | ItemKind::EmpMine) => &assets.emp,
-                    Pickup::Item(ItemKind::Flare) => &assets.flare,
-                    Pickup::Item(ItemKind::Smoke) => &assets.smoke,
-                    Pickup::Item(ItemKind::Decoy) => &assets.decoy,
-                    Pickup::Item(ItemKind::MiningRig | ItemKind::CanisterDepot) => {
-                        &assets.mining_rig
-                    }
-                    Pickup::Item(ItemKind::CompressingRig) => &assets.compressing_rig,
-                    Pickup::Item(ItemKind::Synthesizer) => &assets.synthesizer,
-                    Pickup::Item(ItemKind::SentryKit) => &assets.sentry_kit,
-                    Pickup::Item(ItemKind::WarpBeacon) => &assets.warp_beacon,
-                    Pickup::Weapon(WeaponKind::MiningLaser) => &assets.mining_laser,
-                    Pickup::Weapon(WeaponKind::Cannon) => &assets.cannon,
-                    Pickup::Weapon(WeaponKind::ChargeCannon) => &assets.charge_cannon,
-                    Pickup::Weapon(WeaponKind::GrenadeLauncher) => &assets.grenade_launcher,
-                    Pickup::Weapon(WeaponKind::IonCannon) => &assets.ion_cannon,
-                    Pickup::Module(_) | Pickup::DamagedPart(_) => &assets.module,
-                    Pickup::Valuable(kind) => {
-                        match assets.valuables.iter().find(|(own, _)| *own == kind) {
-                            Some((_, material)) => material,
-                            None => continue,
-                        }
-                    }
-                    Pickup::Material(kind) => {
-                        match assets.materials.iter().find(|(own, _)| *own == kind) {
-                            Some((_, material)) => material,
-                            None => continue,
-                        }
-                    }
-                };
-                commands.spawn((
-                    Name::new("Reeled loot"),
-                    ReeledLoot {
-                        ship,
-                        body: opened.body,
-                        spot: opened.spot,
-                        started_secs: now,
-                    },
-                    Mesh3d(assets.loot.clone()),
-                    MeshMaterial3d(material.clone()),
-                    Transform::default(),
-                    // Placed by `move_reeled_loot` before it is drawn.
-                    Visibility::Hidden,
-                    DespawnOnExit(GameState::Match),
-                ));
+                reel_in(
+                    &mut commands,
+                    &assets,
+                    pickup,
+                    ship,
+                    opened.body,
+                    opened.spot,
+                    now,
+                );
             }
         }
         watch.hold = hold;
     }
+}
+
+/// What the client last saw in a derelict's open hatches.
+#[derive(Component)]
+struct SeenContents(HatchContents);
+
+/// A client doesn't know the holds of rivals, so what one takes from a hatch shows by what goes
+/// missing there while its beam is on the derelict.
+fn watch_rivals_salvage(
+    time: Res<Time>,
+    assets: Res<SalvageAssets>,
+    mut derelicts: Query<
+        (Entity, &HatchContents, Option<&mut SeenContents>),
+        Changed<HatchContents>,
+    >,
+    rivals: Query<(Entity, &TractorBeam), (With<Ship>, Without<Hold>)>,
+    watched: Query<&SalvageWatch>,
+    mut commands: Commands,
+) {
+    let now = time.elapsed_secs();
+    for (body, contents, seen) in &mut derelicts {
+        let Some(mut seen) = seen else {
+            commands.entity(body).insert(SeenContents(contents.clone()));
+            continue;
+        };
+        let before = std::mem::replace(&mut seen.0, contents.clone());
+        let Some((rival, _)) = rivals.iter().find(|(_, beam)| beam.target() == Some(body)) else {
+            continue;
+        };
+        for spot in 0..contents.0.len() {
+            // Taken by a ship whose hold tells (`watch_salvage`).
+            let is_own = watched.iter().any(|watch| {
+                watch.opened.is_some_and(|opened| {
+                    opened.body == body && opened.spot == spot && now < opened.until_secs
+                })
+            });
+            if is_own {
+                continue;
+            }
+            let left = HoldCount::of_hatch(contents.of(spot));
+            for pickup in HoldCount::of_hatch(before.of(spot)).gained_since(&left) {
+                reel_in(&mut commands, &assets, pickup, rival, body, spot, now);
+            }
+        }
+    }
+}
+
+/// Sends `pickup` from the hatch `spot` of `body` along the beam of `ship`.
+fn reel_in(
+    commands: &mut Commands,
+    assets: &SalvageAssets,
+    pickup: Pickup,
+    ship: Entity,
+    body: Entity,
+    spot: usize,
+    now: f32,
+) {
+    let material = match pickup {
+        Pickup::Substances { .. } => &assets.substances,
+        Pickup::Item(ItemKind::ShieldCharge) => &assets.shield_charge,
+        Pickup::Item(ItemKind::RepairKit) => &assets.repair_kit,
+        Pickup::Item(ItemKind::BasicProbe | ItemKind::DroneProbe | ItemKind::Prospector) => {
+            &assets.probe
+        }
+        Pickup::Item(ItemKind::CollectorDrone) => &assets.collector_drone,
+        Pickup::Item(ItemKind::Rocket) => &assets.rocket,
+        Pickup::Item(ItemKind::Mine) => &assets.mine,
+        Pickup::Item(ItemKind::EmpRocket | ItemKind::EmpMine) => &assets.emp,
+        Pickup::Item(ItemKind::Flare) => &assets.flare,
+        Pickup::Item(ItemKind::Smoke) => &assets.smoke,
+        Pickup::Item(ItemKind::Decoy) => &assets.decoy,
+        Pickup::Item(ItemKind::MiningRig | ItemKind::CanisterDepot) => &assets.mining_rig,
+        Pickup::Item(ItemKind::CompressingRig) => &assets.compressing_rig,
+        Pickup::Item(ItemKind::Synthesizer) => &assets.synthesizer,
+        Pickup::Item(ItemKind::SentryKit) => &assets.sentry_kit,
+        Pickup::Item(ItemKind::WarpBeacon) => &assets.warp_beacon,
+        Pickup::Weapon(WeaponKind::MiningLaser) => &assets.mining_laser,
+        Pickup::Weapon(WeaponKind::Cannon) => &assets.cannon,
+        Pickup::Weapon(WeaponKind::ChargeCannon) => &assets.charge_cannon,
+        Pickup::Weapon(WeaponKind::GrenadeLauncher) => &assets.grenade_launcher,
+        Pickup::Weapon(WeaponKind::IonCannon) => &assets.ion_cannon,
+        Pickup::Module(_) | Pickup::DamagedPart(_) => &assets.module,
+        Pickup::Valuable(kind) => match assets.valuables.iter().find(|(own, _)| *own == kind) {
+            Some((_, material)) => material,
+            None => return,
+        },
+        Pickup::Material(kind) => match assets.materials.iter().find(|(own, _)| *own == kind) {
+            Some((_, material)) => material,
+            None => return,
+        },
+    };
+    commands.spawn((
+        Name::new("Reeled loot"),
+        ReeledLoot {
+            ship,
+            body,
+            spot,
+            started_secs: now,
+        },
+        Mesh3d(assets.loot.clone()),
+        MeshMaterial3d(material.clone()),
+        Transform::default(),
+        // Placed by `move_reeled_loot` before it is drawn.
+        Visibility::Hidden,
+        DespawnOnExit(GameState::Match),
+    ));
 }
 
 /// Reeled loot slides from the hatch to the beam's anchor, then along the beam into the
@@ -709,5 +780,46 @@ mod tests {
         let watch = app.world().get::<SalvageWatch>(ship).unwrap();
         let opened = watch.opened.expect("noted");
         assert_eq!((opened.body, opened.spot), (derelict, 2));
+    }
+
+    /// A rival's hold isn't known, so what is gone from the hatch is what it reels in.
+    #[test]
+    fn what_a_rival_takes_from_a_hatch_is_reeled_in() {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<SceneMaterial>>()
+            .init_resource::<Assets<bevy::render::storage::ShaderBuffer>>()
+            .init_resource::<SceneBuffers>()
+            .init_resource::<SalvageAssets>()
+            .add_systems(Update, watch_rivals_salvage);
+        let kit = Stowage::from(kyper_sim::salvage::Loot::Item(ItemKind::RepairKit));
+        let derelict = app.world_mut().spawn(HatchContents(vec![None, None])).id();
+        let rival = app
+            .world_mut()
+            .spawn((
+                Ship,
+                TractorBeam::Attached {
+                    target: derelict,
+                    local_anchor: Vec2::ZERO,
+                    tension: 0.0,
+                    pull: kyper_sim::beam::BeamPull::Rope { length: 5.0 },
+                },
+            ))
+            .id();
+        let mut reeled_after = |contents: Vec<Option<Stowage>>| {
+            app.world_mut()
+                .entity_mut(derelict)
+                .insert(HatchContents(contents));
+            app.update();
+            app.world_mut()
+                .query::<&ReeledLoot>()
+                .iter(app.world())
+                .map(|loot| (loot.ship, loot.spot))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(reeled_after(vec![None, None]), []);
+        assert_eq!(reeled_after(vec![None, Some(kit)]), [], "opened");
+        assert_eq!(reeled_after(vec![None, Some(Stowage::EMPTY)]), [(rival, 1)]);
     }
 }

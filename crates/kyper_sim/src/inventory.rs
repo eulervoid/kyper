@@ -94,29 +94,33 @@ pub(crate) fn plugin(app: &mut App) {
 }
 
 /// Whether a ship with this beam and hold can take `pickup` now: one that
-/// its beam holds and that fits, at least in part. One the beam is already taking in needs no other press.
+/// its beam holds and that fits, at least in part, or may if the hold isn't known. One the beam is already taking in needs no other press.
 pub fn can_take(
     hold_config: &HoldConfig,
     beam: &TractorBeam,
-    hold: &Hold,
+    hold: Option<&Hold>,
     entity: Entity,
     pickup: &Pickup,
 ) -> bool {
     beam.target() == Some(entity)
         && beam.taking_in() != Some(entity)
-        && pickup.fits(hold, hold_config)
+        && hold.is_none_or(|hold| pickup.fits(hold, hold_config))
 }
 
 /// Puts as many units of `pickup` into `hold` as fit, and marks it stowed if that is all of it;
 /// returns whether any did. Only the authoritative instance takes them off what stays loose, as
-/// the pickup itself isn't predicted; clients predict the hold.
+/// the pickup itself isn't predicted; clients predict the hold. Into a hold a client doesn't know
+/// the server alone puts it: how much fits is unknown, and the pickup stays until it is gone.
 pub(crate) fn stow(
     pickup: &mut Mut<Pickup>,
     state: &mut PickupState,
-    hold: &mut Hold,
+    hold: Option<&mut Hold>,
     config: &HoldConfig,
     role: &SimRole,
 ) -> bool {
+    let Some(hold) = hold else {
+        return true;
+    };
     let taken = hold.add_up_to(pickup.thing(), pickup.units(), config);
     if taken == pickup.units() {
         *state = PickupState::Stowed;
@@ -153,7 +157,7 @@ pub(crate) fn take_pickups(
             &Rotation,
             &Collider,
             &mut TractorBeam,
-            &mut Hold,
+            Option<&mut Hold>,
         ),
         (With<Ship>, Without<ShipInactive>),
     >,
@@ -170,10 +174,16 @@ pub(crate) fn take_pickups(
             && let Ok((mut contents, pickup_position, mut state)) = pickups.get_mut(pickup)
             && *state == PickupState::Loose
             && !taken_in.contains(&pickup)
-            && can_take(&hold_config, &beam, &hold, pickup, &contents)
+            && can_take(&hold_config, &beam, hold.as_deref(), pickup, &contents)
         {
             if position.distance(pickup_position.0) <= config.stow_radius {
-                if stow(&mut contents, &mut state, &mut hold, &hold_config, &role) {
+                if stow(
+                    &mut contents,
+                    &mut state,
+                    hold.as_deref_mut(),
+                    &hold_config,
+                    &role,
+                ) {
                     *beam = TractorBeam::Broken;
                 }
             } else if let TractorBeam::Attached { pull, .. } = &mut *beam {
@@ -196,7 +206,13 @@ pub(crate) fn take_pickups(
         let gap = collider.distance_to_point(position.0, *rotation, pickup_position.0, true)
             - pickup_config.radius;
         if gap <= config.take_in_gap {
-            stow(&mut contents, &mut state, &mut hold, &hold_config, &role);
+            stow(
+                &mut contents,
+                &mut state,
+                hold.as_deref_mut(),
+                &hold_config,
+                &role,
+            );
             // Beside the ship it neither shoves it nor flies past, also where it stays: on a
             // client until the server despawns it, or for lack of room.
             slow_down_beside(&mut velocities, pickup, ship, 0.0);
@@ -336,7 +352,7 @@ pub(crate) fn throw_out_things(
             &ShipStats,
             &Weapons,
             &Loadout,
-            &mut Hold,
+            Option<&mut Hold>,
             &mut CanisterMounts,
             &TractorBeam,
         ),
@@ -367,6 +383,9 @@ pub(crate) fn throw_out_things(
                 thing: Thing::Substance(kind),
                 count,
             }) => {
+                let Some(hold) = &mut hold else {
+                    continue;
+                };
                 let substances = hold.take_substances_of(kind, count);
                 if substances.is_empty() || !role.is_authoritative() {
                     continue;
@@ -389,6 +408,9 @@ pub(crate) fn throw_out_things(
                 }
             }
             Some(InventoryAction::Drop { thing, count }) => {
+                let Some(hold) = &mut hold else {
+                    continue;
+                };
                 let mut thrown = hold.take(thing, count);
                 if !role.is_authoritative() {
                     continue;

@@ -217,6 +217,12 @@ pub(crate) fn plugin(app: &mut App) {
         );
 }
 
+/// Whether a ship with this hold carries an item of `kind`; one whose hold isn't known is taken
+/// to ([`Hold`]).
+fn carries(hold: Option<&Hold>, kind: ItemKind) -> bool {
+    hold.is_none_or(|hold| hold.count(kind) > 0)
+}
+
 /// Pressing a use button starts using an item, if the ship has one and it would help.
 /// Leaving play cancels the use, keeping the item.
 pub(crate) fn use_items(
@@ -228,7 +234,7 @@ pub(crate) fn use_items(
             &ShipInput,
             &PreviousShipInput,
             &mut ItemUse,
-            &mut Hold,
+            Option<&mut Hold>,
             &mut Shield,
             (&mut Health, &mut PartConditions),
             &mut Exposure,
@@ -241,7 +247,7 @@ pub(crate) fn use_items(
         input,
         previous,
         mut item_use,
-        mut hold,
+        hold,
         mut shield,
         (mut health, mut parts),
         mut exposure,
@@ -260,7 +266,7 @@ pub(crate) fn use_items(
                 else {
                     continue;
                 };
-                if hold.count(kind) == 0 || !kind.helps(&shield, &health, &parts) {
+                if !carries(hold.as_deref(), kind) || !kind.helps(&shield, &health, &parts) {
                     continue;
                 }
                 *item_use = ItemUse::Using {
@@ -270,10 +276,10 @@ pub(crate) fn use_items(
             }
             ItemUse::Using { kind, done_tick } => {
                 // The ship stays exposed until `warp_beacon::leave_with_warp_beacons` has it out.
-                let leaves = kind == ItemKind::WarpBeacon && hold.count(kind) > 0;
+                let leaves = kind == ItemKind::WarpBeacon && carries(hold.as_deref(), kind);
                 if tick.0 >= done_tick && !leaves {
                     *item_use = ItemUse::Idle;
-                    if hold.remove_item(kind) {
+                    if hold.is_none_or(|mut hold| hold.remove_item(kind)) {
                         match kind {
                             ItemKind::ShieldCharge => {
                                 shield.charge =

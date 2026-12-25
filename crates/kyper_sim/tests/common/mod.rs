@@ -46,7 +46,8 @@ pub fn match_app(settings: MatchSettings) -> App {
 }
 
 /// A network client's sim without the netcode: its match runs on an empty field (the
-/// server spawns the world), and the test drives the tick.
+/// server spawns the world), and the test drives the tick. Its ships are the player's own, so
+/// they get a hold as from the server.
 pub fn client_app() -> App {
     let mut app = App::new();
     app.add_plugins((
@@ -59,7 +60,12 @@ pub fn client_app() -> App {
     .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
         1.0 / kyper_sim::TICK_HZ,
     )))
-    .add_systems(FixedFirst, |mut tick: ResMut<SimTick>| tick.0 += 1);
+    .add_systems(FixedFirst, |mut tick: ResMut<SimTick>| tick.0 += 1)
+    .add_observer(|added: On<Add<Ship>>, mut commands: Commands| {
+        commands
+            .entity(added.entity)
+            .insert_if_new(Hold::with_capacity(480_000));
+    });
     app.finish();
     app.cleanup();
     run_on_one_thread(&mut app);

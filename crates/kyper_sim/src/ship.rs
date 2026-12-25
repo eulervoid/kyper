@@ -14,7 +14,7 @@ use crate::collision_assist::{
 use crate::drill::UnitProgress;
 use crate::fitting::Fitting;
 use crate::health::{Health, Shield};
-use crate::hold::{Hold, HoldConfig, kilograms};
+use crate::hold::{Hold, HoldConfig, HoldFill, kilograms};
 use crate::input::{PointHeading, PreviousShipInput, ShipInput, Steering};
 use crate::ionization::Ionization;
 use crate::item::ItemUse;
@@ -68,7 +68,7 @@ use crate::{
     Turret,
     Weapons,
     TractorBeam,
-    Hold,
+    HoldFill,
     CanisterMounts,
     ItemUse,
     Salvage,
@@ -333,15 +333,14 @@ fn build_ship(
             &Fitting,
             &Loadout,
             &mut PartConditions,
-            &mut Hold,
+            Option<&mut Hold>,
             &mut CanisterMounts,
         ),
         With<Ship>,
     >,
     mut commands: Commands,
 ) {
-    if let Ok((fitting, loadout, mut conditions, mut hold, mut mounts)) =
-        ships.get_mut(trigger.entity)
+    if let Ok((fitting, loadout, mut conditions, hold, mut mounts)) = ships.get_mut(trigger.entity)
     {
         let stats = ShipStats::new(fitting, &modules);
         if role.is_authoritative() {
@@ -351,7 +350,16 @@ fn build_ship(
                 .insert(Health::new(stats.main_strength));
         }
         let output = stats.output(&conditions, &modules);
-        hold.set_capacity(output.hold_capacity_grams);
+        match hold {
+            Some(mut hold) => hold.set_capacity(output.hold_capacity_grams),
+            None if role.is_authoritative() => {
+                commands
+                    .entity(trigger.entity)
+                    .insert(Hold::with_capacity(output.hold_capacity_grams));
+            }
+            // The server sends the player's own; of the others it stays unknown.
+            None => {}
+        }
         mounts.set_count(stats.canister_mounts.len());
         commands
             .entity(trigger.entity)
@@ -368,7 +376,7 @@ pub(crate) fn rebuild_ships(
             Entity,
             &Fitting,
             &PartConditions,
-            &mut Hold,
+            Option<&mut Hold>,
             &mut CanisterMounts,
         ),
         With<Ship>,
@@ -378,10 +386,12 @@ pub(crate) fn rebuild_ships(
     if modules.is_added() {
         return;
     }
-    for (ship, fitting, conditions, mut hold, mut mounts) in &mut ships {
+    for (ship, fitting, conditions, hold, mut mounts) in &mut ships {
         let stats = ShipStats::new(fitting, &modules);
         let output = stats.output(conditions, &modules);
-        hold.set_capacity(output.hold_capacity_grams);
+        if let Some(mut hold) = hold {
+            hold.set_capacity(output.hold_capacity_grams);
+        }
         mounts.set_count(stats.canister_mounts.len());
         commands
             .entity(ship)
@@ -404,14 +414,17 @@ fn apply_damping_config(
 
 /// A ship weighs its modules plus its hold's load, spread over the ship like its modules,
 /// plus the canisters on its mounts, where they hang. Set every tick from the hold and the
-/// mounts, so a rollback that restores them restores the mass with them.
+/// mounts, so a rollback that restores them restores the mass with them. A ship whose hold a
+/// client doesn't know weighs what its [`HoldFill`] says, which follows the hold here.
 pub(crate) fn weigh_holds(
     config: Res<HoldConfig>,
     canister_config: Res<CanisterConfig>,
     mut ships: Query<
         (
             &ShipStats,
-            &Hold,
+            &ShipOutput,
+            Option<&Hold>,
+            &mut HoldFill,
             &CanisterMounts,
             &mut Mass,
             &mut AngularInertia,
@@ -419,8 +432,15 @@ pub(crate) fn weigh_holds(
         With<Ship>,
     >,
 ) {
-    for (stats, hold, mounts, mut mass, mut inertia) in &mut ships {
-        let loaded = stats.mass + kilograms(hold.load_grams(&config));
+    for (stats, output, hold, mut fill, mounts, mut mass, mut inertia) in &mut ships {
+        let load = match hold {
+            Some(hold) => {
+                fill.set_if_neq(HoldFill::of(hold, &config));
+                kilograms(hold.load_grams(&config))
+            }
+            None => fill.share() * kilograms(output.hold_capacity_grams),
+        };
+        let loaded = stats.mass + load;
         let (mounted_mass, mounted_inertia) =
             mounts.mass_and_inertia(stats, &canister_config, &config);
         mass.set_if_neq(Mass(loaded + mounted_mass));

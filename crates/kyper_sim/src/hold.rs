@@ -25,6 +25,7 @@ use crate::weapon::WeaponKind;
 pub(crate) fn plugin(app: &mut App) {
     app.register_type::<HoldConfig>()
         .register_type::<Hold>()
+        .register_type::<HoldFill>()
         .init_resource::<HoldConfig>();
 }
 
@@ -255,6 +256,11 @@ impl Thing {
 }
 
 /// Everything a ship carries, within a capacity by weight.
+///
+/// A secret of its player's (a scanner bow is there to find it out, [`crate::scan`]): on a
+/// network client only the player's own ship has one, and of the others the client knows the
+/// [`HoldFill`]. What it predicts of those takes it that their pilots carry what they use and
+/// have room for what they take; the server corrects it.
 #[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 pub struct Hold {
@@ -306,6 +312,29 @@ pub struct Hold {
     valuables: Vec<Valuable>,
     #[serde(default)]
     materials: Materials,
+}
+
+/// How full a ship's hold is, as its cargo pods show to everyone. In whole percent, so that the
+/// weight of a single thing says little about what it is.
+#[derive(
+    Component, Reflect, Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[reflect(Component)]
+pub struct HoldFill {
+    percent: u8,
+}
+
+impl HoldFill {
+    pub fn of(hold: &Hold, config: &HoldConfig) -> Self {
+        Self {
+            percent: (hold.fill(config) * 100.0).round() as u8,
+        }
+    }
+
+    /// `0..=1`.
+    pub fn share(self) -> f32 {
+        f32::from(self.percent) / 100.0
+    }
 }
 
 impl Hold {

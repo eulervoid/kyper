@@ -1686,7 +1686,7 @@ impl InventoryWorld<'_, '_> {
             return Interaction::Attach;
         }
         let machine_of = |entity| self.machines.get(entity).ok();
-        match machine_to_pack(beam, hold, &self.hold_config, machine_of) {
+        match machine_to_pack(beam, Some(hold), &self.hold_config, machine_of) {
             // A press says what is in the way (`mining`).
             Ok(_) | Err(PackRefusal::NoRoom(_) | PackRefusal::SynthesizerNotEmpty) => {
                 Interaction::PackUp
@@ -1700,7 +1700,7 @@ impl InventoryWorld<'_, '_> {
     pub fn take_offer(&self, beam: &TractorBeam, hold: &Hold) -> Option<Entity> {
         let target = beam.target()?;
         let pickup = self.loose_pickup(target)?;
-        can_take(&self.hold_config, beam, hold, target, pickup).then_some(target)
+        can_take(&self.hold_config, beam, Some(hold), target, pickup).then_some(target)
     }
 
     /// Whether `body` is a derelict with something left in it, as far as anyone can tell.

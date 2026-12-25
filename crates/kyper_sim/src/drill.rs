@@ -128,13 +128,14 @@ pub(crate) fn plugin(app: &mut App) {
         );
 }
 
-/// Whether a drill has anything to do: substances in the rock, and room for them.
+/// Whether a drill has anything to do: substances in the rock, and room for them (or a hold
+/// that isn't known).
 pub(crate) fn can_drill(
     deposit: Option<&SubstanceDeposit>,
-    hold: &Hold,
+    hold: Option<&Hold>,
     hold_config: &HoldConfig,
 ) -> bool {
-    deposit.is_some() && hold.room_for_substances(hold_config) > 0
+    deposit.is_some() && hold.is_none_or(|hold| hold.room_for_substances(hold_config) > 0)
 }
 
 /// A drill that bites into a rock lays its hidden vein bare. (A ship's only starts in one its

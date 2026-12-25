@@ -293,7 +293,10 @@ fn stow_deliveries(
     config: Res<ShipCollectorConfig>,
     hold_config: Res<HoldConfig>,
     mut tugs: Query<(&mut Tug, &TractorBeam), Without<Ship>>,
-    mut ships: Query<(&Position, &ShipStats, &mut Hold), (With<Ship>, Without<ShipInactive>)>,
+    mut ships: Query<
+        (&Position, &ShipStats, Option<&mut Hold>),
+        (With<Ship>, Without<ShipInactive>),
+    >,
     mut pickups: Query<(&mut Pickup, &mut PickupState, &Position)>,
 ) {
     for (mut tug, beam) in &mut tugs {
@@ -311,7 +314,13 @@ fn stow_deliveries(
         if *state == PickupState::Loose
             && position.distance(ship.0) <= stats.hull_reach() + config.delivery_gap
         {
-            stow(&mut pickup, &mut state, &mut hold, &hold_config, &role);
+            stow(
+                &mut pickup,
+                &mut state,
+                hold.as_deref_mut(),
+                &hold_config,
+                &role,
+            );
             tug.task = TugTask::Waiting;
         }
     }

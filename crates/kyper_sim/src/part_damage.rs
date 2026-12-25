@@ -397,19 +397,22 @@ pub(crate) fn follow_part_conditions(
             &PartConditions,
             &Ionization,
             &mut ShipOutput,
-            &mut Hold,
+            Option<&mut Hold>,
         ),
         (With<Ship>, Without<ShipInactive>),
     >,
     mut spilled: MessageWriter<HoldSpilled>,
 ) {
-    for (ship, stats, conditions, ionization, mut output, mut hold) in &mut ships {
+    for (ship, stats, conditions, ionization, mut output, hold) in &mut ships {
         let thrust_share = ionization.thrust_share(&ionization_config);
         output.set_if_neq(
             stats
                 .output(conditions, &config)
                 .with_thrust_scaled(thrust_share),
         );
+        let Some(mut hold) = hold else {
+            continue;
+        };
         let capacity = output.hold_capacity_grams;
         let shrank = capacity < hold.capacity_grams();
         if capacity != hold.capacity_grams() {

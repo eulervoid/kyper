@@ -287,6 +287,8 @@ fn publish_roster(seats: Res<Seats>, mut sessions: Query<&mut ServerRoster>) {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use bevy::state::app::StatesPlugin;
     use bevy::time::TimeUpdateStrategy;
     use kyper_net::iroh::{RemoteEndpointId, SecretKey};
@@ -295,16 +297,17 @@ mod tests {
 
     use super::*;
     use crate::ServerPlugin;
+    use crate::profiles::tests::temp_dir;
 
     const FRAME: Duration = Duration::from_millis(50);
 
     /// A server without a transport, with short waits and a short match.
-    fn app() -> App {
+    fn app(profile_dir: PathBuf) -> App {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, TransformPlugin, StatesPlugin))
             .add_plugins(ServerPlugin {
                 seats: Seats::new(3, 1),
-                profile_dir: std::env::temp_dir().join("kyper_server_lobby_test"),
+                profile_dir,
             })
             .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME))
             .insert_resource(LobbyTimes {
@@ -385,7 +388,7 @@ mod tests {
     /// the replicated bodies.
     #[test]
     fn children_of_replicated_bodies_are_not_replicated() {
-        let mut app = app();
+        let mut app = app(temp_dir("lobby_children"));
         let body = app
             .world_mut()
             .spawn(Replicate::to_clients(NetworkTarget::All))
@@ -419,7 +422,8 @@ mod tests {
 
     #[test]
     fn a_ready_lobby_counts_down_plays_and_comes_back_not_ready() {
-        let mut app = app();
+        let dir = temp_dir("lobby_countdown");
+        let mut app = app(dir.clone());
         let first = join(&mut app, 1);
         let second = join(&mut app, 2);
         app.update();
@@ -480,11 +484,12 @@ mod tests {
             ServerMatch::Idle,
             "nobody is ready again"
         );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn un_readying_or_leaving_stops_the_countdown() {
-        let mut app = app();
+        let mut app = app(temp_dir("lobby_unready"));
         let first = join(&mut app, 1);
         let second = join(&mut app, 2);
         set_ready(&mut app, first, Readiness::Ready);
@@ -514,7 +519,7 @@ mod tests {
 
     #[test]
     fn a_full_server_turns_players_away() {
-        let mut app = app();
+        let mut app = app(temp_dir("lobby_full"));
         for peer in 1..=3 {
             join(&mut app, peer);
         }
@@ -532,7 +537,7 @@ mod tests {
 
     #[test]
     fn an_account_already_playing_is_turned_away() {
-        let mut app = app();
+        let mut app = app(temp_dir("lobby_twice"));
         let first = join(&mut app, 1);
         let again = join(&mut app, 1);
         app.update();

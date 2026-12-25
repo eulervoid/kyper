@@ -318,7 +318,7 @@ fn give_loadouts_back_on_exit(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::time::Duration;
 
     use kyper_sim::substance::{SubstanceKind, Substances};
@@ -336,7 +336,7 @@ mod tests {
     use crate::lobby::{LobbyTimes, Seats};
 
     /// An empty directory of its own for `test`.
-    fn temp_dir(test: &str) -> PathBuf {
+    pub(crate) fn temp_dir(test: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("kyper_server_{test}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir

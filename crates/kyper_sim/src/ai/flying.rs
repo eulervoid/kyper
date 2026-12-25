@@ -1666,13 +1666,15 @@ pub(super) fn safe_surface(
     const SPACING: f32 = 2.0;
     /// How much of the way out to its station has to be clear all round it there.
     const ROOM: f32 = 0.8;
+    // The cheap tests first.
     let is_safe = |surface: &RockSurface| {
         let station = rock.inverse() * surface.off(config.mining_standoff);
-        section.distance(station) >= config.mining_standoff * ROOM
-            && surface.is_safe(sentries, config, sentry_config, tick)
+        surface.is_safe(sentries, config, sentry_config, tick)
+            && section.distance(station) >= config.mining_standoff * ROOM
             && has_room(surface)
     };
-    let nearest = RockSurface::nearest(section, rock, rock.inverse() * here)?;
+    let local_here = rock.inverse() * here;
+    let nearest = RockSurface::nearest(section, rock, local_here)?;
     if is_safe(&nearest) {
         return Some(nearest);
     }
@@ -1687,11 +1689,14 @@ pub(super) fn safe_surface(
         }
         until_next -= length;
     }
+    points.sort_by(|a, b| {
+        a.distance_squared(local_here)
+            .total_cmp(&b.distance_squared(local_here))
+    });
     points
         .into_iter()
         .filter_map(|point| RockSurface::nearest(section, rock, point))
-        .filter(is_safe)
-        .min_by(|a, b| a.point.distance(here).total_cmp(&b.point.distance(here)))
+        .find(is_safe)
 }
 
 /// Whether to hold the beam to get it onto `target`, `aim` away: keep it while it holds the

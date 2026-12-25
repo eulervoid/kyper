@@ -38,14 +38,11 @@ struct FogParams {
 @group(constants::MATERIAL_BIND_GROUP) @binding(123) var media_grid: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(124) var media_grid_sampler: sampler;
 
-/// Samples along each view ray through the layer. TAA averages their jitter (`pixel_jitter`)
-/// into a smooth march; without it (Eco, `GraphicsMode`), fewer steps show as grain. The
-/// temporal shadow filter tells the two apart: it goes with TAA, while `TEMPORAL_JITTER` stays
-/// defined after a switch from Full to Eco, as Bevy leaves `TemporalJitter` on the camera.
-@if(SHADOW_FILTER_METHOD_TEMPORAL)
-const STEPS: i32 = 8;
-@else
-const STEPS: i32 = 14;
+/// Samples along each view ray through the layer, in the middle of its steps: the fog changes
+/// so smoothly with height that a few of them do. Jittered, they took 8 steps with TAA and 14
+/// without it (Eco) to hide the grain. Only the star's shadow has hard edges, so it alone is
+/// jittered (`star_unshadowed_along`).
+const STEPS: i32 = 6;
 /// Extinction (per m) where the cloud is at its thickest.
 const EXTINCTION: f32 = 0.55;
 /// A light, slightly blue grey (against the star's warm white): the share of the light the
@@ -111,8 +108,7 @@ fn cloud_shape(point: vec2<f32>) -> f32 {
 
 /// The cloud shape at the share `along` (0..1) of a view ray, from its values `shapes` at the
 /// ray's start, middle and end: a parabola through them. A ray crosses the layer within a few
-/// metres, over which the blobs' smooth bumps hardly stray from it, and adding up the blobs at
-/// every step cost about a fifth of the fog.
+/// metres, over which the blobs' smooth bumps hardly stray from it.
 fn shape_along(shapes: vec3<f32>, along: f32) -> f32 {
     return dot(shapes, vec3(
         (1.0 - along) * (1.0 - 2.0 * along),
@@ -260,9 +256,16 @@ fn star_unshadowed(point: vec3<f32>, towards_star: vec3<f32>) -> f32 {
     return sample_shadow_map_hardware(in_map.xy, in_map.z, i32((*star).depth_texture_base_index + cascade));
 }
 
-/// Interleaved gradient noise: a per-pixel offset for the march, so its steps don't show
-/// as bands. It shifts every frame (by the golden ratio, so frames in a row differ most),
-/// and TAA averages the offsets into a smooth march, also where a rock cuts it short.
+/// `star_unshadowed` over the march step of `step` around `point`: two reads, half a step
+/// apart, so the shadow's edges don't show as a band per step. `jitter` (0..1) shifts them.
+fn star_unshadowed_along(point: vec3<f32>, step: vec3<f32>, towards_star: vec3<f32>, jitter: f32) -> f32 {
+    let first = star_unshadowed(point + step * 0.5 * (jitter - 1.0), towards_star);
+    let second = star_unshadowed(point + step * 0.5 * jitter, towards_star);
+    return 0.5 * (first + second);
+}
+
+/// Interleaved gradient noise: a per-pixel offset (0..1) for the star's shadow. It shifts every
+/// frame (by the golden ratio, so frames in a row differ most), and TAA averages the offsets.
 fn pixel_jitter(frag_coord: vec2<f32>) -> f32 {
     let pattern = fract(52.9829189 * fract(dot(frag_coord, vec2(0.06711056, 0.00583715))));
     return fract(pattern + 0.618034 * f32(globals.frame_count % 64u));
@@ -316,7 +319,8 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     }
     var transmittance = 1.0;
     var light = vec3(0.0);
-    var t = step_length * pixel_jitter(mesh.position.xy);
+    let shadow_jitter = pixel_jitter(mesh.position.xy);
+    var t = 0.5 * step_length;
     for (var i = 0; i < STEPS; i++) {
         let point = entry + direction * t;
         let shape = shape_along(shapes, t / march_length);
@@ -340,7 +344,7 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
         if has_star {
             let star_depth = mix(star_depth_at.x, star_depth_at.y, saturate((t - step_length) / march_length));
             let depth = FOG_ABSORPTION * star_depth + self_shadow_depth(point, towards_star, time, shape, noise);
-            star_reach = star_unshadowed(point, towards_star) * media_self_shadow(depth);
+            star_reach = star_unshadowed_along(point, direction * step_length, towards_star, shadow_jitter) * media_self_shadow(depth);
         }
         let ambient = AMBIENT_GAIN * mix(AMBIENT_DEPTH_FLOOR, 1.0, sample.height) * params.ambient_color;
         let lit = media_light(params.star_color, star_reach, here.rgb, LAMP_GAIN, ambient);

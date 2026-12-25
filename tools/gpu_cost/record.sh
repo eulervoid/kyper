@@ -36,6 +36,7 @@ typeset -A settings=(
   4k_full_bank_fight      "KYPER_SCREENSHOT_SCALE=3 $bank KYPER_HOLD=fire KYPER_GRAPPLERS=3"
   4k_eco_bank             "KYPER_SCREENSHOT_SCALE=3 $bank KYPER_GRAPHICS=eco"
   4k_full_split_heap      "KYPER_SCREENSHOT_SCALE=3 $split_heap"
+  4k_full_split_heap_no_fog "KYPER_SCREENSHOT_SCALE=3 $split_heap KYPER_NO_FOG=1"
   4k_eco_split_heap       "KYPER_SCREENSHOT_SCALE=3 $split_heap KYPER_GRAPHICS=eco"
 )
 chosen=(${@:4})

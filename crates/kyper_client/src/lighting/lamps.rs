@@ -294,3 +294,40 @@ fn budget_shadow_maps(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use bevy::app::HierarchyPropagatePlugin;
+
+    use super::*;
+
+    /// A pool's light is on the layer of every view, whatever views draw its owner, but for one
+    /// that names its views itself.
+    #[test]
+    fn a_pools_light_shines_in_views_that_do_not_draw_its_owner() {
+        let mut app = App::new();
+        app.init_resource::<LampLooks>()
+            .add_plugins(HierarchyPropagatePlugin::<RenderLayers>::new(PostUpdate))
+            .add_observer(light_pool_lamp);
+        let only_view = RenderLayers::layer(3);
+        let owner = app.world_mut().spawn(Propagate(RenderLayers::none())).id();
+        let pool = LightPool {
+            radius: 3.0,
+            brightness: 1.0,
+            color: LinearRgba::WHITE,
+        };
+        let glow = app.world_mut().spawn((pool, ChildOf(owner))).id();
+        let mark = app
+            .world_mut()
+            .spawn((pool, Propagate(only_view.clone()), ChildOf(owner)))
+            .id();
+        app.update();
+        let layers = |pool: Entity| {
+            let lamp = app.world().get::<PoolLamp>(pool).unwrap().0;
+            let layers = app.world().get::<RenderLayers>(lamp);
+            layers.cloned().unwrap_or_default()
+        };
+        assert_eq!(layers(glow), RenderLayers::default());
+        assert_eq!(layers(mark), only_view);
+    }
+}

@@ -3419,6 +3419,33 @@ mod tests {
         assert!((crate::glimpse::tag_clarity(tag, 1) - 0.4).abs() < 0.01);
     }
 
+    /// Every view draws what shines on a hidden or glimpsed ship, in full, down to its children.
+    /// The materials cover it where the view's ship has no line of sight.
+    #[test]
+    fn what_shines_on_a_hidden_ship_is_drawn_in_every_view() {
+        let mut screen = split_screen();
+        let rival = screen.rival;
+        let world = screen.app.world_mut();
+        let flame = world.spawn((shines_by_itself(), ChildOf(rival))).id();
+        let tip = world.spawn(ChildOf(flame)).id();
+        world
+            .get_mut::<Sight>(screen.ships[1])
+            .unwrap()
+            .glimpsed
+            .push(Glimpse {
+                entity: rival,
+                clarity: 0.4,
+            });
+        assert_eq!(screen.layers(rival), view_layers(&[1]));
+        for entity in [flame, tip] {
+            assert_eq!(screen.layers(entity), RenderLayers::default());
+            let tag = screen.app.world().get::<MeshTag>(entity);
+            for view in [0, 1] {
+                assert_eq!(crate::glimpse::tag_clarity(tag, view), 1.0);
+            }
+        }
+    }
+
     #[test]
     fn a_ship_nobody_sees_is_drawn_in_no_view_until_revealed() {
         let mut screen = split_screen();

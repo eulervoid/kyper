@@ -1224,6 +1224,144 @@ mod tests {
         assert!(lingered >= LINGER_TICKS - 8, "{lingered}");
     }
 
+    /// A rival behind a rock, out of hearing, is sent for as long as what shines on it, or what
+    /// that lights, comes into view past the rock, and never seen. Shots that leave the rock's
+    /// cover are sent without their hidden shooter.
+    #[test]
+    fn a_hidden_ship_is_sent_while_its_effects_are_in_view() {
+        use crate::interest::{Interest, LINGER_TICKS};
+        use kyper_sim::asteroid::{AsteroidFieldConfig, asteroid_bundle};
+
+        let (mut session, ship) = match_in_memory();
+        clear_arena(&mut session.server);
+        let world = session.server.world_mut();
+        let rock_config = world.resource::<AsteroidFieldConfig>().clone();
+        let shape = AsteroidShape::procedural(RockFamily::Boulder, 7, 8.0);
+        world.spawn(asteroid_bundle(
+            shape,
+            &rock_config,
+            Vec2::new(25.0, 0.0),
+            0.0,
+        ));
+        let ship_config = world.resource::<ShipConfig>().clone();
+        let deep = Vec2::new(70.0, 0.0);
+        let near_the_edge = Vec2::new(70.0, 13.5);
+        let rival = spawn_ship(&mut world.commands(), &ship_config, deep);
+        world.flush();
+
+        // Holds the rival at `at` for `ticks`, whatever it does; whether it was sent at the end,
+        // and whether any shot was at any time.
+        let mut hold = |at: Vec2, weapon: WeaponKind, input: ShipInput, ticks: u64| {
+            let world = session.server.world_mut();
+            world
+                .entity_mut(rival)
+                .insert((input, Weapons::new(weapon)));
+            let mut shot_arrived = false;
+            for _ in 0..ticks {
+                let world = session.server.world_mut();
+                world.get_mut::<Position>(rival).unwrap().0 = at;
+                world.get_mut::<LinearVelocity>(rival).unwrap().0 = Vec2::ZERO;
+                session.tick();
+                let sight = session.server.world().get::<Sight>(ship).unwrap();
+                assert_eq!(sight.clarity(rival), 0.0);
+                let client = session.clients[0].0.world_mut();
+                let mut shots = client.query::<&Projectile>();
+                shot_arrived |= shots.iter(client).next().is_some();
+            }
+            let world = session.server.world_mut();
+            let interest = world.query::<&Interest>().single(world).unwrap();
+            (interest.shows(rival), shot_arrived)
+        };
+        let forget = 2 * LINGER_TICKS;
+        let idle = ShipInput::default();
+        let thrusting = ShipInput {
+            steering: Steering::Absolute { thrust: Vec2::X },
+            ..default()
+        };
+        let firing = |aim| ShipInput {
+            aim,
+            fire: true,
+            ..default()
+        };
+        let laser = WeaponKind::MiningLaser;
+        assert_eq!(hold(deep, laser, idle.clone(), forget), (false, false));
+        assert!(!hold(deep, laser, thrusting.clone(), forget).0);
+        assert!(!hold(near_the_edge, laser, idle.clone(), forget).0);
+        assert!(hold(near_the_edge, laser, thrusting, 16).0, "its flame");
+
+        assert!(!hold(deep, laser, firing(Vec2::X), forget).0);
+        assert!(
+            hold(near_the_edge, laser, firing(Vec2::Y), 64).0,
+            "its laser"
+        );
+
+        assert!(!hold(deep, laser, idle.clone(), forget).0);
+        assert_eq!(
+            hold(deep, WeaponKind::Cannon, firing(Vec2::X), forget),
+            (false, false),
+            "shots that stay behind the rock"
+        );
+        assert_eq!(
+            hold(deep, WeaponKind::Cannon, firing(Vec2::Y), forget),
+            (false, true),
+            "shots that come out from behind it"
+        );
+    }
+
+    /// Something hidden is sent when it is hit and the hit's flash comes into view.
+    #[test]
+    fn a_hidden_ship_is_sent_with_a_hit_in_view() {
+        use crate::interest::Interest;
+        use kyper_sim::asteroid::{AsteroidFieldConfig, asteroid_bundle};
+        use kyper_sim::weapon::{HitSurface, ProjectileHit};
+
+        for (y, is_in_view) in [(0.0, false), (13.5, true)] {
+            let (mut session, _) = match_in_memory();
+            clear_arena(&mut session.server);
+            let world = session.server.world_mut();
+            let rock_config = world.resource::<AsteroidFieldConfig>().clone();
+            let shape = AsteroidShape::procedural(RockFamily::Boulder, 7, 8.0);
+            world.spawn(asteroid_bundle(
+                shape,
+                &rock_config,
+                Vec2::new(25.0, 0.0),
+                0.0,
+            ));
+            let ship_config = world.resource::<ShipConfig>().clone();
+            let at = Vec2::new(70.0, y);
+            let rival = spawn_ship(&mut world.commands(), &ship_config, at);
+            world.flush();
+            let sent = |session: &mut Session| {
+                let world = session.server.world_mut();
+                let interest = world.query::<&Interest>().single(world).unwrap();
+                interest.shows(rival)
+            };
+            for _ in 0..8 {
+                session.tick();
+            }
+            assert!(!sent(&mut session));
+            let world = session.server.world_mut();
+            let until_tick = world.resource::<SimTick>().0 + 16;
+            world.spawn((
+                Position(at),
+                ProjectileHit {
+                    target: rival,
+                    surface: HitSurface::Shield,
+                    direction: Dir2::X,
+                    kind: ProjectileKind::Bolt,
+                    until_tick,
+                },
+            ));
+            for _ in 0..8 {
+                session.tick();
+            }
+            assert_eq!(sent(&mut session), is_in_view);
+            let client = session.clients[0].0.world_mut();
+            let hits = client.query::<&ProjectileHit>().iter(client).count();
+            assert_eq!(hits, usize::from(is_in_view));
+        }
+    }
+
     /// A client sees which of a ship's parts are damaged and broken, and its copy of the ship
     /// gives as little as the server's.
     #[test]

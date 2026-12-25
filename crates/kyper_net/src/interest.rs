@@ -187,6 +187,13 @@ enum Perceived {
     Audible,
 }
 
+/// Whether a ship's engines push hard enough to be seen and heard. What is left of a turn never
+/// quite falls to 0.
+fn engines_run(propulsion: &Propulsion) -> bool {
+    const LEAST: f32 = 0.01;
+    propulsion.linear.length() > LEAST || propulsion.angular.abs() > LEAST
+}
+
 /// What makes the sounds an observable can make.
 #[derive(QueryData)]
 struct Noise {
@@ -214,7 +221,7 @@ impl NoiseItem<'_, '_> {
         }
         let engine = self
             .propulsion
-            .is_some_and(|propulsion| propulsion.linear != Vec2::ZERO || propulsion.angular != 0.0)
+            .is_some_and(engines_run)
             .then_some(NoiseKind::Engine.hearing_range());
         let beam = matches!(
             self.beam,
@@ -308,7 +315,7 @@ impl ShiningItem<'_, '_> {
         }
         let engine = self
             .propulsion
-            .is_some_and(|propulsion| propulsion.linear != Vec2::ZERO || propulsion.angular != 0.0)
+            .is_some_and(engines_run)
             .then_some(glow_reach::ENGINE);
         let is_faulty = matches!(self.controls, Some(ShipControls::Disabled { .. }))
             || matches!(self.ionization, Some(Ionization::Slowed { .. }));

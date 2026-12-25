@@ -15,6 +15,8 @@ pub mod protocol;
 pub mod server;
 pub mod shared;
 mod shots;
+#[cfg(test)]
+mod test_session;
 
 pub use client::NetClientPlugin;
 pub use server::NetServerPlugin;

@@ -939,50 +939,6 @@ mod tests {
         assert!(at.length() < 100.0, "the one nearby: {at}");
     }
 
-    /// A modified client sends input for its own ship and for another player's: only its own one
-    /// follows.
-    #[test]
-    fn a_client_cannot_steer_another_players_ship() {
-        use lightyear::prelude::input::native::{ActionState, InputMarker};
-
-        let (mut server, mut client, own) = joined_match();
-        let world = server.world_mut();
-        let ship_config = world.resource::<ShipConfig>().clone();
-        let rival = spawn_ship(&mut world.commands(), &ship_config, Vec2::new(12.0, 0.0));
-        let rival_link = world.spawn_empty().id();
-        world.flush();
-        world
-            .entity_mut(rival)
-            .insert(player_ship(rival_link, PeerId::Entity(2)));
-        update_until(&mut server, &mut client, "both ships", |_, client| {
-            on_client(client, own)
-                .is_some_and(|ship| client.get::<ActionState<ShipInput>>(ship).is_some())
-                && on_client(client, rival).is_some()
-        });
-
-        let copies = [own, rival].map(|ship| on_client(client.world(), ship).unwrap());
-        client
-            .world_mut()
-            .entity_mut(copies[1])
-            .insert(InputMarker::<ShipInput>::default());
-        let input = ShipInput {
-            aim: Vec2::Y,
-            brake: true,
-            fire: true,
-            ..default()
-        };
-        for copy in copies {
-            *client.world_mut().get_mut(copy).unwrap() = ActionState(input);
-        }
-        // Both ships' inputs travel in the same messages.
-        let mut updates_steered = 0;
-        update_until(&mut server, &mut client, "its own input", |server, _| {
-            assert_eq!(server.get::<ShipInput>(rival), Some(&ShipInput::default()));
-            updates_steered += u32::from(server.get::<ShipInput>(own) == Some(&input));
-            updates_steered == 30
-        });
-    }
-
     /// Despawns the match's rocks, hazards, wrecks and megastructure, so that nothing gets in
     /// the way of the ship in the middle.
     fn clear_arena(server: &mut App) {

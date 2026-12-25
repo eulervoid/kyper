@@ -47,16 +47,37 @@ fn secs(ticks: u64) -> f32 {
     ticks as f32 / TICK_HZ as f32
 }
 
-/// The units a second that all rigs on `rock` together could drill out of substances of `kind`.
-pub(super) fn rigs_rate(world: &GoalWorld, rock: Entity, kind: DepositKind) -> f32 {
+/// The rigs on `rock` that the pilot named `name` knows of: its own, and those it sees.
+fn known_rigs(
+    name: &Name,
+    sight: &Sight,
+    world: &GoalWorld,
+    rock: Entity,
+) -> impl Iterator<Item = RigKind> {
     world
         .machines
         .iter()
-        .filter(|(_, machine, ..)| machine.rock() == Some(rock))
-        .map(|(_, machine, ..)| match machine.kind {
-            MachineKind::Rig(rig) => world.rig_config.rate(rig, kind, &world.drill_config),
-            MachineKind::CanisterDepot | MachineKind::Synthesizer | MachineKind::Sentry => 0.0,
+        .filter(move |(entity, machine, _)| {
+            machine.rock() == Some(rock)
+                && (machine.owner.is(name) || sight.visible.contains(entity))
         })
+        .filter_map(|(_, machine, _)| match machine.kind {
+            MachineKind::Rig(rig) => Some(rig),
+            MachineKind::CanisterDepot | MachineKind::Synthesizer | MachineKind::Sentry => None,
+        })
+}
+
+/// The units a second that all rigs on `rock` the pilot named `name` knows of could drill
+/// together out of substances of `kind`.
+pub(super) fn rigs_rate(
+    name: &Name,
+    sight: &Sight,
+    world: &GoalWorld,
+    rock: Entity,
+    kind: DepositKind,
+) -> f32 {
+    known_rigs(name, sight, world, rock)
+        .map(|rig| world.rig_config.rate(rig, kind, &world.drill_config))
         .sum()
 }
 
@@ -84,10 +105,17 @@ fn units_per_visit(world: &GoalWorld, kind: DepositKind) -> u32 {
     world.config.rig_canisters_per_visit * world.rig_config.canister_units(kind)
 }
 
-/// How long (ticks) the rig on `rock` takes to fill a canister.
-fn canister_ticks(world: &GoalWorld, rock: Entity, deposit: &SubstanceDeposit) -> u64 {
+/// How long (ticks) the rig of the pilot named `name` on `rock` takes to fill a canister, as
+/// far as it knows.
+fn canister_ticks(
+    name: &Name,
+    sight: &Sight,
+    world: &GoalWorld,
+    rock: Entity,
+    deposit: &SubstanceDeposit,
+) -> u64 {
     let units = world.rig_config.canister_units(deposit.kind);
-    let rigs_rate = rigs_rate(world, rock, deposit.kind);
+    let rigs_rate = rigs_rate(name, sight, world, rock, deposit.kind);
     drilling_ticks(world, deposit, rigs_rate, units)
 }
 
@@ -148,7 +176,8 @@ pub(super) fn update_machines(
         let there = place.distance(here) <= world.config.rig_visit_radius * 0.5;
         if there && world.tick.0 >= due && canister_near(place, name, here, sight, world).is_none()
         {
-            own.canisters_due = Some(world.tick.0 + canister_ticks(world, own.rock, &deposit));
+            own.canisters_due =
+                Some(world.tick.0 + canister_ticks(name, sight, world, own.rock, &deposit));
         }
     }
     for (entity, machine, _) in &world.machines {
@@ -161,7 +190,7 @@ pub(super) fn update_machines(
         let canisters_due = match machine.kind {
             MachineKind::Rig(_) => world.known_deposit(survey, weld.base).map(|deposit| {
                 let units = units_per_visit(world, deposit.kind);
-                let rigs_rate = rigs_rate(world, weld.base, deposit.kind);
+                let rigs_rate = rigs_rate(name, sight, world, weld.base, deposit.kind);
                 world.tick.0 + drilling_ticks(world, &deposit, rigs_rate, units)
             }),
             MachineKind::CanisterDepot | MachineKind::Synthesizer | MachineKind::Sentry => None,
@@ -342,9 +371,9 @@ pub(super) fn first_rigs(
                 && position.distance(situation.here)
                     <= super::jobs::reach(config.mine_range, situation.leanings.mining)
                 && !situation.has_enemy_near(world, *position)
-                && !world.machines.iter().any(|(_, machine, _)| {
-                    matches!(machine.kind, MachineKind::Rig(_)) && machine.rock() == Some(*rock)
-                })
+                && known_rigs(situation.name, situation.sight, world, *rock)
+                    .next()
+                    .is_none()
         })
         .filter_map(move |(rock, position, deposit)| {
             let kind = deposit.kind;
@@ -421,7 +450,8 @@ pub(super) fn complete(
                     .filter(|(_, position, _)| near(*position))
                     .map(|(rock, position, deposit)| {
                         let rate = rig_rate(world, deposit.kind);
-                        let total = rate + rigs_rate(world, rock, deposit.kind);
+                        let total = rate
+                            + rigs_rate(situation.name, situation.sight, world, rock, deposit.kind);
                         let pay = deposit.yield_to(rate, total) * deposit.kind.credits() as f32;
                         // A little less farther off; the negative, as the least cost comes first.
                         (rock, position.distance(site) * 0.002 - pay)
@@ -466,7 +496,8 @@ fn visit(situation: &Situation, world: &GoalWorld, own: &OwnMachine, tick: u64) 
     let deposit = world.known_deposit(situation.survey, own.rock)?;
     let overdue_ticks = tick.checked_sub(own.canisters_due?)?;
     let canister_units = world.rig_config.canister_units(deposit.kind);
-    let more_canisters = (overdue_ticks / canister_ticks(world, own.rock, &deposit).max(1)) as u32;
+    let canister_ticks = canister_ticks(situation.name, situation.sight, world, own.rock, &deposit);
+    let more_canisters = (overdue_ticks / canister_ticks.max(1)) as u32;
     let out = units_per_visit(world, deposit.kind)
         .saturating_add(more_canisters.saturating_mul(canister_units));
     let free_mounts = situation

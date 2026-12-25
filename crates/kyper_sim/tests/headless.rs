@@ -8024,6 +8024,41 @@ fn ai_stashes_a_heavy_hold_in_a_canister_and_mounts_it_while_it_cannot_call() {
     );
 }
 
+/// A pilot doesn't stash its hold in a canister that a rock hides from it.
+#[test]
+fn ai_does_not_stash_in_a_canister_it_cannot_see() {
+    for hidden in [false, true] {
+        let mut app = small_arena_app();
+        let ai = spawn_test_ai(&mut app, Vec2::new(10.0, 0.0));
+        spawn_test_transport_in(
+            &mut app,
+            ai,
+            Vec2::new(-20.0, 0.0),
+            TransportState::Aborted {
+                retry_tick: u64::MAX,
+            },
+        );
+        if hidden {
+            spawn_test_asteroid(&mut app, Vec2::new(10.0, -12.0), 5.0);
+        }
+        let canister = spawn_loose_canister(&mut app, Vec2::new(10.0, -24.0), 0);
+        app.update();
+        let heavy = heavy_load(&app, ai);
+        app.world_mut()
+            .get_mut::<Hold>(ai)
+            .unwrap()
+            .set_substances(brack(heavy));
+        run_ticks(&mut app, 20);
+        assert_eq!(sees(&app, ai, canister), !hidden);
+        assert_eq!(
+            matches!(ai_goal(&app, ai), AiGoal::Stash { .. }),
+            !hidden,
+            "hidden: {hidden}, {:?}",
+            ai_goal(&app, ai)
+        );
+    }
+}
+
 /// A rival's loaded transport at the arena centre is near enough to shoot down before it
 /// gets out: a pilot raids it, and once it is down, collects the spill.
 #[test]
@@ -15300,6 +15335,50 @@ fn ai_sets_its_rig_on_the_rock_that_pays_best() {
     // It notes its rig the next time it thinks.
     run_ticks(&mut app, 32);
     assert_eq!(own_rig_rock(&app, ai), Some(exotic));
+}
+
+/// A mining rig of "Rival" on the side of `rock` that faces `direction`.
+fn spawn_rivals_rig(app: &mut App, rock: Entity, direction: Vec2) -> Entity {
+    let position = pos(app, rock);
+    let section = app.world().get::<CrossSection>(rock).unwrap();
+    let (surface, normal) = section.nearest_surface(direction * 10.0).unwrap();
+    let spot = MachineSpot {
+        rock,
+        surface: position + surface,
+        normal,
+    };
+    let config = app.world().resource::<RigConfig>().clone();
+    let rig = kyper_sim::rig::spawn_rig(
+        &mut app.world_mut().commands(),
+        &config,
+        RigKind::Mining,
+        Name::new("Rival"),
+        spot,
+        Isometry2d::from_translation(position),
+    );
+    app.world_mut().flush();
+    rig
+}
+
+/// A rival's rig keeps a pilot from setting its own on that rock only once it sees it.
+#[test]
+fn ai_minds_only_the_rigs_it_sees() {
+    for hidden in [false, true] {
+        let (mut app, ai, RigSceneRocks { for_rig, .. }) = rig_scene();
+        // Peaceful, so it doesn't go and look into the noise of the rig.
+        temper(&mut app, ai, Temperament::Miner);
+        let near_side = if hidden { Vec2::Y } else { Vec2::NEG_Y };
+        let rig = spawn_rivals_rig(&mut app, for_rig, near_side);
+        // The scene as the pilot first thinks about it with everything in place.
+        run_ticks(&mut app, 20);
+        assert_eq!(sees(&app, ai, rig), !hidden);
+        let goal = ai_goal(&app, ai);
+        assert_eq!(
+            matches!(goal, AiGoal::SetMachine { rock, .. } if rock == for_rig),
+            hidden,
+            "hidden: {hidden}, {goal:?}"
+        );
+    }
 }
 
 /// A pilot doesn't give the only rock in reach to its rig: that would leave it idle.

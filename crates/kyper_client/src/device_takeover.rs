@@ -1,7 +1,9 @@
 //! Which device a local player plays with, wherever they are in the game: alone, whichever
 //! they used last. Picking up a gamepad takes over from keyboard and mouse, and a key takes
 //! over from the gamepad. While a second player is being added, the next other device is
-//! theirs instead; with two, each keeps their own (`Roster`).
+//! theirs instead; with two, each keeps their own (`Roster`). Only if one of two loses their
+//! gamepad in a match, the next free gamepad used is theirs ([`DeviceReplaced`]): most often the
+//! same one, which may come back as a new entity.
 //!
 //! Only deliberate use counts ([`UsedDevices`]). Nothing the mouse does takes over: it lies
 //! next to the player, and its clicks work in the menus whatever they play with.
@@ -21,7 +23,7 @@ use bevy::{
 use bevy_enhanced_input::prelude::EnhancedInputSystems;
 
 use crate::GameState;
-use crate::bindings::SavedControls;
+use crate::bindings::{ControllerModel, SavedControls};
 use crate::button_labels::{ButtonLayouts, PadButton};
 use crate::controls_screen;
 use crate::debug;
@@ -31,6 +33,7 @@ use crate::ui;
 pub fn plugin(app: &mut App) {
     app.init_resource::<Roster>()
         .init_resource::<SavedControls>()
+        .add_message::<DeviceReplaced>()
         .configure_sets(
             PreUpdate,
             DeviceTakeover
@@ -42,11 +45,13 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             PreUpdate,
             (
+                remember_models,
                 leave_disconnected_gamepads,
                 // Screenshots don't depend on who plays on this machine meanwhile.
                 follow_used_device
                     .run_if(|| !debug::screenshot_requested())
                     .run_if(not(controls_screen::captures_input)),
+                despawn_gone_gamepads.run_if(|| NEW_ENTITY_ON_RECONNECT),
             )
                 .chain()
                 .in_set(DeviceTakeover),
@@ -56,6 +61,30 @@ pub fn plugin(app: &mut App) {
 /// The [`Roster`] gets the devices the local players use now.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct DeviceTakeover;
+
+/// Of two players, the one on `lost` goes on with `replacement`. Whatever holds on to the device
+/// of a player follows it.
+#[derive(Message, Debug, Clone, Copy)]
+pub(crate) struct DeviceReplaced {
+    pub(crate) lost: InputDevice,
+    pub(crate) replacement: InputDevice,
+}
+
+impl DeviceReplaced {
+    /// What the player on `device` plays with after this.
+    pub(crate) fn follow(&self, device: InputDevice) -> InputDevice {
+        if device == self.lost {
+            self.replacement
+        } else {
+            device
+        }
+    }
+}
+
+/// Whether a gamepad that reconnects gets a new entity, and never its old one: gilrs gives it a
+/// new id on macOS only, and so does `dualsense`. Elsewhere `bevy_gilrs` goes on with the old
+/// entity, which therefore has to stay.
+const NEW_ENTITY_ON_RECONNECT: bool = cfg!(target_os = "macos");
 
 /// The keys of the menus. They and the ship's keys take over: those the game has a use for, so
 /// no volume key or shortcut does.
@@ -148,9 +177,21 @@ impl UsedDevices<'_, '_> {
     }
 }
 
+/// Once a gamepad is gone, its model still tells which one takes its place best.
+fn remember_models(
+    mut commands: Commands,
+    connected: Query<(Entity, &Name, &Gamepad), Added<Gamepad>>,
+) {
+    for (entity, name, gamepad) in &connected {
+        commands
+            .entity(entity)
+            .insert(ControllerModel::new(name, gamepad));
+    }
+}
+
 /// A player who is alone goes on with keyboard and mouse when their gamepad disconnects. Two
-/// players keep their devices through a match, so a gamepad that comes back plays on; at the
-/// base station, whoever lost theirs leaves.
+/// players keep their places through a match, so whoever lost theirs plays on once it is back
+/// ([`replacements`]); at the base station, they leave.
 fn leave_disconnected_gamepads(
     gamepads: Query<(), With<Gamepad>>,
     state: Res<State<GameState>>,
@@ -175,8 +216,68 @@ fn leave_disconnected_gamepads(
     roster.set_if_neq(updated);
 }
 
+/// The gamepads in `used` that go to players whose gamepad is gone: first to those who lost one
+/// of the same model, then to whoever is still without.
+fn replacements(
+    roster: &Roster,
+    used: &[InputDevice],
+    models: &Query<(&ControllerModel, Has<Gamepad>)>,
+) -> Vec<DeviceReplaced> {
+    let model = |device| match device {
+        InputDevice::Gamepad(gamepad) => models.get(gamepad).ok(),
+        InputDevice::KeyboardMouse => None,
+    };
+    // The made-up device of the quickstart's AI player never was a gamepad, so it isn't lost.
+    let mut lost: Vec<_> = roster
+        .local_devices()
+        .filter_map(|device| match model(device)? {
+            (model, false) => Some((device, model)),
+            (_, true) => None,
+        })
+        .collect();
+    let mut free: Vec<_> = used
+        .iter()
+        .filter(|&&device| !roster.local_devices().any(|taken| taken == device))
+        .filter_map(|&device| Some((device, model(device)?.0)))
+        .collect();
+    let mut replaced = Vec::new();
+    for same_model in [true, false] {
+        lost.retain(|&(lost, lost_model)| {
+            let Some(index) = free
+                .iter()
+                .position(|&(_, model)| !same_model || model == lost_model)
+            else {
+                return true;
+            };
+            let (replacement, _) = free.remove(index);
+            replaced.push(DeviceReplaced { lost, replacement });
+            false
+        });
+    }
+    replaced
+}
+
+/// Without this, every reconnect would leave an entity behind. A player's lost gamepad stays
+/// until another takes its place or they leave.
+fn despawn_gone_gamepads(
+    mut commands: Commands,
+    gone: Query<Entity, (With<ControllerModel>, Without<Gamepad>)>,
+    roster: Res<Roster>,
+) {
+    for gamepad in &gone {
+        if !roster
+            .local_devices()
+            .any(|device| device == InputDevice::Gamepad(gamepad))
+        {
+            commands.entity(gamepad).despawn();
+        }
+    }
+}
+
 fn follow_used_device(
     mut used: UsedDevices,
+    models: Query<(&ControllerModel, Has<Gamepad>)>,
+    mut replaced: MessageWriter<DeviceReplaced>,
     mut roster: ResMut<Roster>,
     mut key_messages: ResMut<Messages<KeyboardInput>>,
     focus: Option<Res<InputFocus>>,
@@ -201,7 +302,13 @@ fn follow_used_device(
                 updated.add_second(device);
             }
         }
-        LocalPlayers::Two { .. } => {}
+        LocalPlayers::Two { .. } => {
+            devices.extend(pushed);
+            for replacement in replacements(&roster, &devices, &models) {
+                updated.replace_device(replacement.lost, replacement.replacement);
+                replaced.write(replacement);
+            }
+        }
     }
     if !roster.set_if_neq(updated) {
         return;
@@ -261,11 +368,11 @@ mod tests {
         app
     }
 
-    fn connect(app: &mut App, gamepad: Entity) {
+    fn connect(app: &mut App, gamepad: Entity, name: &str) {
         app.world_mut().write_message(GamepadConnectionEvent::new(
             gamepad,
             GamepadConnection::Connected {
-                name: "test".into(),
+                name: name.into(),
                 vendor_id: None,
                 product_id: None,
             },
@@ -274,8 +381,12 @@ mod tests {
     }
 
     fn connect_gamepad(app: &mut App) -> Entity {
+        connect_model(app, "test")
+    }
+
+    fn connect_model(app: &mut App, name: &str) -> Entity {
         let gamepad = app.world_mut().spawn_empty().id();
-        connect(app, gamepad);
+        connect(app, gamepad, name);
         gamepad
     }
 
@@ -499,7 +610,8 @@ mod tests {
         assert_eq!(players(&app), LocalPlayers::One(KEYBOARD));
     }
 
-    /// In a match both keep their devices, so a gamepad that comes back plays on.
+    /// In a match both keep their places, so a gamepad that comes back plays on: as itself, or as
+    /// a new entity once it is used. (`input` tests that it flies the ship.)
     #[test]
     fn a_second_players_lost_gamepad_ends_split_screen_only_at_the_base_station() {
         let mut app = app();
@@ -511,10 +623,68 @@ mod tests {
         let two = players(&app);
         disconnect(&mut app, gamepad);
         assert_eq!(players(&app), two);
+        connect(&mut app, gamepad, "test");
+        assert_eq!(players(&app), two);
+        disconnect(&mut app, gamepad);
+
+        let returned = connect_gamepad(&mut app);
+        press_key(&mut app, KeyCode::KeyW);
+        assert_eq!(players(&app), two, "not used yet");
+        press_button(&mut app, returned, GamepadButton::South);
+        assert_eq!(
+            players(&app),
+            LocalPlayers::Two {
+                first: KEYBOARD,
+                second: InputDevice::Gamepad(returned),
+            }
+        );
+        let old_is_gone = app.world().get_entity(gamepad).is_err();
+        assert_eq!(old_is_gone, NEW_ENTITY_ON_RECONNECT);
+
+        disconnect(&mut app, returned);
         app.insert_state(GameState::BaseStation);
         app.update();
         app.update();
         assert_eq!(players(&app), LocalPlayers::One(KEYBOARD));
+    }
+
+    /// Two players on gamepads of different models in a match, who both lost theirs.
+    fn app_with_two_lost_gamepads() -> (App, [Entity; 2]) {
+        let mut app = app();
+        app.insert_state(GameState::Match);
+        let gamepads = ["one", "other"].map(|name| connect_model(&mut app, name));
+        let [first, second] = gamepads.map(InputDevice::Gamepad);
+        change_roster(&mut app, |roster| {
+            roster.take_over(first);
+            roster.add_second(second);
+        });
+        for gamepad in gamepads {
+            disconnect(&mut app, gamepad);
+        }
+        (app, gamepads)
+    }
+
+    #[test]
+    fn a_gamepad_goes_to_the_player_who_lost_one_of_its_model() {
+        let (mut app, [first, _]) = app_with_two_lost_gamepads();
+        let other = connect_model(&mut app, "other");
+        set_stick(&mut app, other, 0.9);
+        let [first, other] = [first, other].map(InputDevice::Gamepad);
+        let two = LocalPlayers::Two {
+            first,
+            second: other,
+        };
+        assert_eq!(players(&app), two);
+        let third = connect_model(&mut app, "third");
+        press_button(&mut app, third, GamepadButton::South);
+        let two = LocalPlayers::Two {
+            first: InputDevice::Gamepad(third),
+            second: other,
+        };
+        assert_eq!(players(&app), two, "any model, if none fits");
+        let fourth = connect_model(&mut app, "one");
+        press_button(&mut app, fourth, GamepadButton::South);
+        assert_eq!(players(&app), two, "nobody is without");
     }
 
     fn choose_layout(app: &mut App, gamepad: Entity, layout: ButtonLayout) {

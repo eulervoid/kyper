@@ -21,7 +21,7 @@ use kyper_sim::prelude::*;
 
 use crate::button_labels::{ButtonCaps, ButtonLayout, ButtonLayouts};
 use crate::controls_screen::{self, ControlsButton, ControlsHost, ControlsScreen};
-use crate::device_takeover::DeviceTakeover;
+use crate::device_takeover::{DeviceReplaced, DeviceTakeover};
 use crate::headline::{HeadlineKind, HeadlineSize, headline};
 use crate::input::{PlayerController, ShipInputGate};
 use crate::key_hints::{KeyHint, hint_line};
@@ -135,16 +135,25 @@ fn open_from_env(
     }
 }
 
-/// A player who is alone goes on in the menu with the device they took over with.
+/// A player who is alone goes on in the menu with the device they took over with, one of two with
+/// the gamepad that replaced their lost one.
 fn follow_takeover(
     roster: Res<Roster>,
+    mut replaced: MessageReader<DeviceReplaced>,
     menu: Res<State<MatchMenu>>,
     mut next_menu: ResMut<NextState<MatchMenu>>,
 ) {
-    if let MatchMenu::Open { opener, mode } = *menu.get()
-        && let LocalPlayers::One(device) = roster.local_players()
-        && device != opener
-    {
+    let MatchMenu::Open { opener, mode } = *menu.get() else {
+        return;
+    };
+    let device = match roster.local_players() {
+        LocalPlayers::One(device) => device,
+        LocalPlayers::AddingSecond { .. } => opener,
+        LocalPlayers::Two { .. } => replaced
+            .read()
+            .fold(opener, |device, replaced| replaced.follow(device)),
+    };
+    if device != opener {
         next_menu.set(MatchMenu::Open {
             opener: device,
             mode,
@@ -532,6 +541,31 @@ mod tests {
             let cancel = layout.position(PadButton::Cancel);
             assert!(closes_with(&mut app, gamepad, cancel), "{layout:?}");
         }
+    }
+
+    #[test]
+    fn the_menu_follows_the_gamepad_that_replaced_its_openers() {
+        let (mut app, lost) = app_with_open_menu(ButtonLayout::Xbox, ButtonLayout::Xbox);
+        let replacement = InputDevice::Gamepad(app.world_mut().spawn_empty().id());
+        let mut roster = Roster::default();
+        roster.add_second(replacement);
+        app.insert_resource(roster)
+            .add_message::<DeviceReplaced>()
+            .add_systems(PreUpdate, follow_takeover);
+        app.world_mut().write_message(DeviceReplaced {
+            lost: InputDevice::Gamepad(lost),
+            replacement,
+        });
+        app.update();
+        let menu = *app.world().resource::<State<MatchMenu>>().get();
+        let mode = MenuMode::Pause;
+        assert_eq!(
+            menu,
+            MatchMenu::Open {
+                opener: replacement,
+                mode
+            }
+        );
     }
 
     /// Q closes the menu, but doesn't open it; Escape does both.

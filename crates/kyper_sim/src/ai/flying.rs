@@ -1276,6 +1276,9 @@ fn pack_machine(
         );
     if on_beam {
         next.brake = true;
+        // It may still be moving: a taut rope would set a small rock spinning, which turns the
+        // machine out of the beam.
+        next.reel = -1.0;
         match cockpit.sense.room_for(Thing::Item(what.kind.item())) {
             Room::Fits => next.attach = true,
             // A press acts once, so it lets go every other tick to press again.

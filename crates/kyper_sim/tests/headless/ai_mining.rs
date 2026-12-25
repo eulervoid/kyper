@@ -443,17 +443,13 @@ fn ai_robs_an_unguarded_operation() {
 }
 
 /// A hunter steals a depot whichever of its top berths are taken, from either side, without
-/// its beam catching one of the canisters. They are empty, so it doesn't want them.
+/// its beam catching one of the canisters, or setting the small rock spinning, which would turn
+/// the depot out of the beam. They are empty, so it doesn't want them.
 #[test]
 fn ai_steals_a_depot_with_canisters_in_its_top_berths() {
     // With 7, the left flank is full and the top berth of the right one is free.
     for (moored, x) in [(8, -25.0), (7, 25.0)] {
         let (mut app, owner, depot) = depot_setup();
-        // The small rock would spin at the pull of the beam.
-        let rock = app.world().get::<Machine>(depot).unwrap().rock().unwrap();
-        app.world_mut()
-            .entity_mut(rock)
-            .insert(avian2d::prelude::RigidBody::Static);
         let canisters = moor_canisters(&mut app, depot, moored, 0);
         teleport(&mut app, owner, Vec2::new(0.0, 200.0));
         let ai = spawn_test_ai(&mut app, Vec2::new(x, -12.0));

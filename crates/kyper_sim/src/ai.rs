@@ -441,6 +441,10 @@ pub(crate) fn plugin(app: &mut App) {
             // The server's call, like a ship's end (`ship_end`).
             start_next_runs
                 .in_set(SimSet::Destruction)
+                // A miner's machines destroyed in this tick no longer stand. These two come after
+                // the depots and the rigs.
+                .after(crate::sentry::shoot_down_sentries)
+                .after(crate::synthesizer::spill_destroyed_synthesizers)
                 .run_if(is_authoritative),
         )
         .add_observer(plan_next_run);

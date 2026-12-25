@@ -450,26 +450,47 @@ fn convex_parts(outline: &[Vec2]) -> Vec<Vec<Vec2>> {
 /// z = 0, outward facing). It casts the body's [`StarFootprint`].
 #[derive(Component, Debug, Clone, PartialEq)]
 pub struct ShadowCaster {
-    triangles: Vec<[Vec3; 3]>,
+    triangles: Vec<CasterTriangle>,
     /// Farthest any triangle reaches from the local origin in the plane (m).
     reach: f32,
     /// Highest point (m).
     top: f32,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+struct CasterTriangle {
+    corners: [Vec3; 3],
+    /// Outward, not normalized. Kept, as every star test asks each triangle for it.
+    normal: Vec3,
+}
+
+impl CasterTriangle {
+    /// `corners` counter-clockwise seen from outside.
+    fn new(corners: [Vec3; 3]) -> Self {
+        Self {
+            corners,
+            normal: (corners[1] - corners[0]).cross(corners[2] - corners[0]),
+        }
+    }
+}
+
 impl ShadowCaster {
     /// The part above z = 0 of a closed, outward-facing triangle mesh.
     pub fn of_mesh(vertices: &[Vec3], triangles: &[[u32; 3]]) -> Self {
-        let mut above: Vec<[Vec3; 3]> = Vec::new();
+        let mut above: Vec<CasterTriangle> = Vec::new();
         for triangle in triangles {
             let corners = triangle.map(|index| vertices[index as usize]);
             let clipped = clip_above_plane(&corners);
             // A fan: the clipped polygon is convex (a triangle or a quad).
             for i in 1..clipped.len().saturating_sub(1) {
-                above.push([clipped[0], clipped[i], clipped[i + 1]]);
+                above.push(CasterTriangle::new([
+                    clipped[0],
+                    clipped[i],
+                    clipped[i + 1],
+                ]));
             }
         }
-        let corners = || above.iter().flatten();
+        let corners = || above.iter().flat_map(|triangle| triangle.corners);
         Self {
             reach: corners()
                 .map(|corner| corner.truncate().length())
@@ -557,14 +578,17 @@ impl ShadowCaster {
 
     /// The triangles facing the star, projected along it onto the plane. Every ray from
     /// the plane towards the star that meets the body leaves it through one of them, so
-    /// together they are its shadow.
+    /// together they are its shadow. Facing the star, they come out counter-clockwise.
     fn footprint_parts(&self, star: Vec3) -> impl Iterator<Item = [Vec2; 3]> + '_ {
         let shift = -star.truncate() / star.z;
-        self.triangles.iter().filter_map(move |corners| {
-            let normal = (corners[1] - corners[0]).cross(corners[2] - corners[0]);
-            (normal.dot(star) > 0.0)
-                .then(|| corners.map(|corner| corner.truncate() + shift * corner.z))
-        })
+        self.triangles
+            .iter()
+            .filter(move |triangle| triangle.normal.dot(star) > 0.0)
+            .map(move |triangle| {
+                triangle
+                    .corners
+                    .map(|corner| corner.truncate() + shift * corner.z)
+            })
     }
 }
 
@@ -592,15 +616,12 @@ fn clip_above_plane(corners: &[Vec3; 3]) -> Vec<Vec3> {
     clipped
 }
 
-/// Whether `point` lies in a triangle of either orientation, edges included.
+/// Whether `point` lies in a counter-clockwise triangle, edges included.
 fn triangle_contains(triangle: &[Vec2; 3], point: Vec2) -> bool {
-    let side = |a: Vec2, b: Vec2| (b - a).perp_dot(point - a);
-    let sides = [
-        side(triangle[0], triangle[1]),
-        side(triangle[1], triangle[2]),
-        side(triangle[2], triangle[0]),
-    ];
-    sides.iter().all(|&side| side >= -1e-6) || sides.iter().all(|&side| side <= 1e-6)
+    let inside_edge = |a: Vec2, b: Vec2| (b - a).perp_dot(point - a) >= -1e-6;
+    inside_edge(triangle[0], triangle[1])
+        && inside_edge(triangle[1], triangle[2])
+        && inside_edge(triangle[2], triangle[0])
 }
 
 /// The star's shadow of a body on the plane, in its local frame: the union of convex

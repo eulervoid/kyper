@@ -680,7 +680,7 @@ fn start_units(
 
 /// A synthesizer shot apart spills all that is in it. Its canisters come off
 /// (`mooring::let_canisters_go`) and its collectors break up with it (`tug::destroy_tugs`).
-fn spill_destroyed_synthesizers(
+pub(crate) fn spill_destroyed_synthesizers(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
     pickup_config: Res<PickupConfig>,

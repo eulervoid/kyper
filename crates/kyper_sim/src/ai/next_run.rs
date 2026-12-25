@@ -56,26 +56,31 @@ pub(super) fn plan_next_run(
 }
 
 /// Brings the ships of pilots whose next run is due back into the arena, whole and with the
-/// free fitting.
+/// free fitting. A miner gets machines for another operation: its first is over early in the
+/// match, and the others would have nothing to come across after that. If some of its last one
+/// still stand, it goes on with those.
 pub(crate) fn start_next_runs(
     mut commands: Commands,
     tick: Res<SimTick>,
+    config: Res<AiConfig>,
     mut rng: ResMut<SimRng>,
     arena: Res<ArenaConfig>,
     field: Res<AsteroidFieldConfig>,
     spatial: SpatialQuery,
     hazards: Query<&Position, Or<(With<Mine>, With<Seeker>, With<Grappler>)>>,
     in_play: Query<&Position, (With<Ship>, Without<ShipInactive>)>,
+    machines: Query<&Machine>,
     mut ships: Query<
         (
             Entity,
+            &Name,
             &mut AiPilot,
             (&mut Health, &mut PartConditions),
             &mut Shield,
             (&mut Turret, &mut ShipControls),
             &mut LinearVelocity,
             &mut AngularVelocity,
-            &mut CanisterMounts,
+            (&mut Hold, &mut CanisterMounts),
             &Fitting,
             &Loadout,
         ),
@@ -84,13 +89,14 @@ pub(crate) fn start_next_runs(
 ) {
     for (
         entity,
+        name,
         mut pilot,
         (mut health, mut conditions),
         mut shield,
         (mut turret, mut controls),
         mut lin,
         mut ang,
-        mut mounts,
+        (mut hold, mut mounts),
         fitting,
         loadout,
     ) in &mut ships
@@ -136,31 +142,14 @@ pub(crate) fn start_next_runs(
         if *fitting != comes_back_with {
             commands.entity(entity).insert(comes_back_with);
         }
-    }
-}
-
-/// Hands a miner that comes back for another run machines for another
-/// operation: the first is over early in the match, and the others would have nothing to come
-/// across after that. If some of its last one still stand, it goes on with those.
-pub(super) fn equip_miners_for_next_run(
-    config: Res<AiConfig>,
-    mut rng: ResMut<SimRng>,
-    mut back_in_play: RemovedComponents<ShipInactive>,
-    machines: Query<&Machine>,
-    mut pilots: Query<(&Name, &AiPilot, &mut Hold), Without<ShipInactive>>,
-) {
-    for ship in back_in_play.read() {
-        let Ok((name, pilot, mut hold)) = pilots.get_mut(ship) else {
-            continue;
-        };
-        if pilot.temperament != Temperament::Miner
-            || machines.iter().any(|machine| machine.owner.is(name))
+        // The fitting above sizes the hold before the next tick, when what doesn't fit spills.
+        if pilot.temperament == Temperament::Miner
+            && !machines.iter().any(|machine| machine.owner.is(name))
         {
-            continue;
+            hold.put_gear(&Gear {
+                items: config.starting_gear.roll_operation(&mut rng),
+                ..default()
+            });
         }
-        hold.put_gear(&Gear {
-            items: config.starting_gear.roll_operation(&mut rng),
-            ..default()
-        });
     }
 }

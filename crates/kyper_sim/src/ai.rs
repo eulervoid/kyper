@@ -92,8 +92,8 @@ pub(crate) use goals::choose_goals;
 use hiding::{QuietWay, Suspicion};
 pub(crate) use items::use_items;
 pub use next_run::NextRunConfig;
+use next_run::plan_next_run;
 pub(crate) use next_run::start_next_runs;
-use next_run::{equip_miners_for_next_run, plan_next_run};
 use progress::{FledRival, GivenUp, Progress};
 use sentries::KnownSentry;
 pub(crate) use steering::{Airspace, Craft, FlightCourse};
@@ -430,12 +430,7 @@ pub(crate) fn plugin(app: &mut App) {
         .init_resource::<AiConfig>()
         .add_systems(
             FixedUpdate,
-            (
-                equip_miners_for_next_run.after(crate::loadout::outfit_ships),
-                choose_goals,
-                fly_to_goals,
-                use_items,
-            )
+            (choose_goals, fly_to_goals, use_items)
                 .chain()
                 .in_set(SimSet::Input)
                 .before(crate::input::sanitize_inputs)
@@ -446,6 +441,10 @@ pub(crate) fn plugin(app: &mut App) {
             // The server's call, like a ship's end (`ship_end`).
             start_next_runs
                 .in_set(SimSet::Destruction)
+                // A miner's machines destroyed in this tick no longer stand. These two come after
+                // the depots and the rigs.
+                .after(crate::sentry::shoot_down_sentries)
+                .after(crate::synthesizer::spill_destroyed_synthesizers)
                 .run_if(is_authoritative),
         )
         .add_observer(plan_next_run);

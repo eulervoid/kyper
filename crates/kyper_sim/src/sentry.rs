@@ -832,7 +832,7 @@ pub(crate) fn point_searchlights(
 
 /// The arena's sentries go dead when they are shot down, and drop off their rock. A ship's
 /// breaks up ([`Breakable::Sentry`]): nobody packs up a whole one out of its wreck.
-fn shoot_down_sentries(
+pub(crate) fn shoot_down_sentries(
     mut commands: Commands,
     mut destroyed: MessageReader<Destroyed>,
     mut sentries: Query<&mut Machine, With<Sentry>>,

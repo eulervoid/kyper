@@ -743,7 +743,6 @@ fn ai_pilots_fly_on_while_there_is_time() {
     assert_eq!(health(&app, pilot), main_strength(&app, pilot));
     assert_eq!(shield(&app, pilot), config.max_shield);
     assert!(pos(&app, pilot).distance(pos(&app, other)) > 40.0);
-    app.update();
     assert_eq!(item_count(&app, pilot, ItemKind::MiningRig), 2);
 
     // Too late for another one.
@@ -757,6 +756,44 @@ fn ai_pilots_fly_on_while_there_is_time() {
     destroy_ship(&mut app, pilot);
     assert!(app.world().get::<ShipInactive>(pilot).is_some());
     assert_eq!(next_run_tick(&app), None);
+}
+
+/// A server or a fast client runs several frames per tick, and most frames have none.
+fn run_frames_per_tick(app: &mut App, frames: u32) {
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+        1.0 / (kyper_sim::TICK_HZ * f64::from(frames)),
+    )));
+}
+
+/// Also with several frames per tick, a miner comes back with machines that fit its hold.
+#[test]
+fn ai_miner_comes_back_with_machines_at_any_frame_rate() {
+    const FRAMES_PER_TICK: u32 = 4;
+    let mut app = empty_app();
+    spawn_bystander(&mut app);
+    let miner = spawn_test_ship(&mut app, Vec2::ZERO);
+    // Its next run's fitting has another hold than the one it is destroyed with.
+    app.world_mut()
+        .entity_mut(miner)
+        .insert(StockFitting::Light.fitting());
+    app.update();
+    hand_to_pilot(&mut app, miner);
+    temper(&mut app, miner, Temperament::Miner);
+    destroy_ship(&mut app, miner);
+    assert!(app.world().get::<ShipInactive>(miner).is_some());
+    let hold_of_last_run = app.world().get::<Hold>(miner).unwrap().capacity_grams();
+
+    run_frames_per_tick(&mut app, FRAMES_PER_TICK);
+    run_until(&mut app, (64 + 5) * FRAMES_PER_TICK, |app| {
+        app.world().get::<ShipInactive>(miner).is_none()
+    });
+    assert!(app.world().get::<ShipInactive>(miner).is_none(), "back");
+    // Into the next ticks, which could still spill what doesn't fit.
+    run_until(&mut app, 2 * FRAMES_PER_TICK, |_| false);
+    assert_eq!(item_count(&app, miner, ItemKind::MiningRig), 2);
+    let hold = app.world().get::<Hold>(miner).unwrap();
+    assert!(hold.capacity_grams() > hold_of_last_run);
+    assert!(HoldConfig::default().gear_grams(&hold.gear()) <= hold.capacity_grams());
 }
 
 /// How each ship's run ended, by name.
@@ -7132,6 +7169,23 @@ fn a_ship_drills_a_hidden_vein_only_if_it_knows_of_it() {
         );
         assert_eq!(is_clamped_without_drilling(&app, ship), !knows);
     }
+}
+
+/// Also with several frames per tick, a find goes with its rock.
+#[test]
+fn a_find_goes_with_its_rock_at_any_frame_rate() {
+    const FRAMES_PER_TICK: u32 = 4;
+    let (mut app, ship, rock) = drilling_setup(DepositKind::Halcene);
+    let deposit = *app.world().get::<SubstanceDeposit>(rock).unwrap();
+    let mut survey = app.world_mut().get_mut::<Survey>(ship).unwrap();
+    survey.finds.push(Find { rock, deposit });
+    run_ticks(&mut app, 2);
+    assert_eq!(finds(&app, ship), [(rock, DepositKind::Halcene)]);
+    run_frames_per_tick(&mut app, FRAMES_PER_TICK);
+    hit(&mut app, rock, 1.0e6);
+    run_until(&mut app, 3 * FRAMES_PER_TICK, |_| false);
+    assert!(app.world().get_entity(rock).is_err(), "broken");
+    assert_eq!(finds(&app, ship), []);
 }
 
 /// A pilot with a prospector sends it out where nothing shows, and drills what it found.

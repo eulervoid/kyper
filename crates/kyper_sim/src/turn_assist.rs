@@ -17,6 +17,7 @@ use crate::ai::AiPilot;
 use crate::guards::GuardShip;
 use crate::obstacle::{Obstacle, Obstacles};
 use crate::ship::Ship;
+use crate::switch::switch_from_env;
 
 /// Whether a hull that turns towards the thrust by itself waits while an obstacle is in its
 /// way. The authority sets it, for players' ships by [`TurnAssistConfig::player_ships`], so a
@@ -29,17 +30,6 @@ pub enum TurnAssist {
     #[default]
     Off,
     On,
-}
-
-impl TurnAssist {
-    /// `on` or `off`.
-    pub fn parse(name: &str) -> Option<Self> {
-        match name {
-            "on" => Some(TurnAssist::On),
-            "off" => Some(TurnAssist::Off),
-            _ => None,
-        }
-    }
 }
 
 /// Whether the turn assist held the hull's turn back in the last tick. The next tick's answer
@@ -80,14 +70,12 @@ impl Default for TurnAssistConfig {
 impl TurnAssistConfig {
     /// The defaults, but for the switch if `KYPER_TURN_ASSIST=on|off` is set.
     pub fn from_env() -> Self {
-        let mut config = Self::default();
-        if let Ok(value) = std::env::var("KYPER_TURN_ASSIST") {
-            match TurnAssist::parse(&value) {
-                Some(assist) => config.player_ships = assist,
-                None => warn!("KYPER_TURN_ASSIST: neither on nor off: {value:?}"),
-            }
+        let default = Self::default();
+        Self {
+            player_ships: switch_from_env("KYPER_TURN_ASSIST", TurnAssist::On, TurnAssist::Off)
+                .unwrap_or(default.player_ships),
+            ..default
         }
-        config
     }
 }
 
@@ -394,16 +382,4 @@ fn distance_to(
         -contact.penetration,
         obstacle_rotation * contact.local_normal2,
     ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_switch_reads_on_and_off() {
-        assert_eq!(TurnAssist::parse("on"), Some(TurnAssist::On));
-        assert_eq!(TurnAssist::parse("off"), Some(TurnAssist::Off));
-        assert_eq!(TurnAssist::parse("1"), None);
-    }
 }

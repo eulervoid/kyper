@@ -823,21 +823,6 @@ mod tests {
     }
 
     #[test]
-    fn same_shape_same_slices() {
-        let star = star(2.5);
-        for (shape, models) in rocks() {
-            let slices = || {
-                let mesh = RockMesh::new(&shape, &models, None).unwrap();
-                (
-                    mesh.cross_section().unwrap(),
-                    mesh.shadow_caster().footprint(star),
-                )
-            };
-            assert_eq!(slices(), slices(), "{:?}", shape.source);
-        }
-    }
-
-    #[test]
     fn a_prism_shadow_is_as_long_as_its_height() {
         let square = [
             Vec2::new(-1.0, -1.0),

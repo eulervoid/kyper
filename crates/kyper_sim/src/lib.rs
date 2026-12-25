@@ -86,6 +86,7 @@ pub mod slice;
 pub mod smoke;
 pub mod substance;
 pub mod survey;
+mod switch;
 pub mod synthesizer;
 pub mod tally;
 pub mod transport;

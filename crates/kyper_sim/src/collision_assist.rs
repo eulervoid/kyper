@@ -16,6 +16,7 @@ use crate::ai::AiPilot;
 use crate::guards::GuardShip;
 use crate::obstacle::{Obstacle, Obstacles};
 use crate::ship::Ship;
+use crate::switch::switch_from_env;
 
 /// Whether a ship brakes by itself before it hits an obstacle. The authority sets it, for
 /// players' ships by [`CollisionAssistConfig::player_ships`], so a client predicts every ship
@@ -28,17 +29,6 @@ pub enum CollisionAssist {
     #[default]
     Off,
     On,
-}
-
-impl CollisionAssist {
-    /// `on` or `off`.
-    pub fn parse(name: &str) -> Option<Self> {
-        match name {
-            "on" => Some(CollisionAssist::On),
-            "off" => Some(CollisionAssist::Off),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -71,14 +61,16 @@ impl Default for CollisionAssistConfig {
 impl CollisionAssistConfig {
     /// The defaults, but for the switch if `KYPER_COLLISION_ASSIST=on|off` is set.
     pub fn from_env() -> Self {
-        let mut config = Self::default();
-        if let Ok(value) = std::env::var("KYPER_COLLISION_ASSIST") {
-            match CollisionAssist::parse(&value) {
-                Some(assist) => config.player_ships = assist,
-                None => warn!("KYPER_COLLISION_ASSIST: neither on nor off: {value:?}"),
-            }
+        let default = Self::default();
+        Self {
+            player_ships: switch_from_env(
+                "KYPER_COLLISION_ASSIST",
+                CollisionAssist::On,
+                CollisionAssist::Off,
+            )
+            .unwrap_or(default.player_ships),
+            ..default
         }
-        config
     }
 }
 
@@ -211,17 +203,5 @@ impl CollisionAssistConfig {
         /// Less (m/s²) isn't worth another look.
         const LEAST: f32 = 1e-2;
         (correction > LEAST).then(|| normal * correction)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_switch_reads_on_and_off() {
-        assert_eq!(CollisionAssist::parse("on"), Some(CollisionAssist::On));
-        assert_eq!(CollisionAssist::parse("off"), Some(CollisionAssist::Off));
-        assert_eq!(CollisionAssist::parse("1"), None);
     }
 }

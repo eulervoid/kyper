@@ -1081,14 +1081,18 @@ mod tests {
             "chipping a corner off keeps the rest as tall"
         );
 
-        // The shadow is as long as the mesh is high.
-        let top = |shape: &AsteroidShape| {
-            RockMesh::new(shape, &AsteroidModels::default(), None)
-                .unwrap()
-                .shadow_caster()
-                .top()
-        };
-        assert!(top(&sliver) < top(&rock) * 0.25);
+        // The mesh is squashed to that height, and the shadow is as long as the mesh is high.
+        let mesh = |shape| RockMesh::new(shape, &AsteroidModels::default(), None).unwrap();
+        let sliver_mesh = mesh(&sliver);
+        let tops = sliver_mesh.vertices().iter().map(|vertex| vertex.z);
+        let top = tops.fold(f32::MIN, f32::max);
+        assert!(
+            top <= sliver.height * 0.5 * 1.3,
+            "top {top} for height {}",
+            sliver.height
+        );
+        let shadow_top = |mesh: &RockMesh| mesh.shadow_caster().top();
+        assert!(shadow_top(&sliver_mesh) < shadow_top(&mesh(&rock)) * 0.25);
 
         let sliver_of_sliver = biggest(&sliver, Vec2::ZERO, Vec2::Y);
         assert!(
@@ -1201,7 +1205,6 @@ mod tests {
         let boulder = mean_area(RockFamily::Boulder);
         for family in RockFamily::ALL {
             let share = mean_area(family) / boulder;
-            println!("{family:?}: {share}");
             assert!((0.75..1.15).contains(&share), "{family:?}: {share}");
         }
     }

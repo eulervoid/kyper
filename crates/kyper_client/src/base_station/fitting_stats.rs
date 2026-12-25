@@ -248,7 +248,12 @@ mod tests {
 
     use super::*;
 
-    fn stat(spine: &Spine, caption: &str) -> FittingStat {
+    fn stat(
+        spine: &Spine,
+        modules: &ModuleConfig,
+        impact: &ImpactConfig,
+        caption: &str,
+    ) -> FittingStat {
         let line = STAT_CAPTIONS
             .iter()
             .position(|&listed| listed == caption)
@@ -256,9 +261,9 @@ mod tests {
         fitting_stats(
             spine,
             &FittedConditions::default(),
-            &ModuleConfig::default(),
+            modules,
             &ShipConfig::default(),
-            &ImpactConfig::default(),
+            impact,
         )
         .into_iter()
         .nth(line)
@@ -267,17 +272,30 @@ mod tests {
 
     #[test]
     fn stats_follow_the_modules() {
+        let mut modules = ModuleConfig::default();
+        modules.ram_bow.mass = 300.0;
+        modules.large_core.mass = 400.0;
+        modules.stern.mass = 100.0;
+        modules.basic_jets.mass = 100.0;
+        modules.basic_jets.lateral_thrust = 4000.0;
+        modules.jets_along = 0.3;
+        let mut impact = ImpactConfig::default();
+        impact.ram_bow.taken = 0.5;
+        let stat = |spine: &Spine, caption| stat(spine, &modules, &impact, caption);
+
         let mut spine = StockFitting::Light.fitting().spine().clone();
         spine.bow = Bow::Ram;
-        assert_eq!(stat(&spine, "BOW TAKES").value, "×0.25");
+        assert_eq!(stat(&spine, "BOW TAKES").value, "×0.5");
         spine.core = Core::Large;
         assert!(!stat(&spine, "POWER").applies, "nothing fitted draws power");
         spine.stern.engine = Some(Engine::Vectored);
         let power = stat(&spine, "POWER");
         assert!(power.applies);
-        assert_eq!(power.value, "6 / 18");
+        let (draw, budget) = (Engine::Vectored.power(), Core::Large.power_budget());
+        assert_eq!(power.value, format!("{draw} / {budget}"));
         spine.stern.engine = None;
-        // The jets push a little, enough to limp home on.
+        // The jets push a little, enough to limp home on: 2400 N on 1000 kg, shown twice as
+        // long.
         assert_eq!(stat(&spine, "ACCELERATION").value, "4.8 M/S²");
     }
 
@@ -290,7 +308,12 @@ mod tests {
             StockFitting::Heavy,
         ] {
             for caption in STAT_CAPTIONS {
-                let stat = stat(stock.fitting().spine(), caption);
+                let stat = stat(
+                    stock.fitting().spine(),
+                    &ModuleConfig::default(),
+                    &ImpactConfig::default(),
+                    caption,
+                );
                 assert!(
                     (0.0..=1.0).contains(&stat.share),
                     "{stock:?}: {caption} {} at {}",

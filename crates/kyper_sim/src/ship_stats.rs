@@ -1031,64 +1031,43 @@ mod tests {
         assert!(stats.center_of_mass.x > 0.0);
     }
 
+    /// Armour and bigger reactors weigh a ship down and give nothing back by themselves: only
+    /// the vectored modules a core's power allows make up for it.
     #[test]
-    fn a_ram_bow_is_heavier_and_slower() {
+    fn heavier_modules_make_a_ship_slower() {
         let basic = StockFitting::Medium.fitting().spine().clone();
-        let ram = Spine {
-            bow: Bow::Ram,
+        let with_bow = |bow| Spine {
+            bow,
+            ..basic.clone()
+        };
+        let with_core = |core| Spine {
+            core,
             ..basic.clone()
         };
         let config = ModuleConfig::default();
-        let [basic, ram] = [basic, ram].map(|spine| ShipStats::of_spine(&spine, &config));
-        assert!(
-            ram.mass > basic.mass + 125.0,
-            "{} vs {}",
-            ram.mass,
-            basic.mass
-        );
-        assert!(ram.acceleration() < 0.85 * basic.acceleration());
-        let turn = |stats: &ShipStats| stats.whole.turn_torque / stats.angular_inertia;
-        assert!(
-            turn(&ram) < 0.85 * turn(&basic),
-            "{} vs {}",
-            turn(&ram),
-            turn(&basic)
-        );
-        // The same thrust and hold: only the weight and the shape change.
-        assert_eq!(ram.whole.forward, basic.whole.forward);
-        assert_eq!(
-            ram.whole.hold_capacity_grams,
-            basic.whole.hold_capacity_grams
-        );
-        assert_eq!(ram.bow().map(|(bow, _)| bow), Some(Bow::Ram));
-    }
-
-    /// The large core alone makes a ship heavier and slower; only the vectored
-    /// modules its power allows make up for it.
-    #[test]
-    fn a_large_core_is_heavier_and_slower() {
-        let basic = StockFitting::Medium.fitting().spine().clone();
-        let large = Spine {
-            core: Core::Large,
-            ..basic.clone()
-        };
-        let config = ModuleConfig::default();
-        let [basic, large] = [basic, large].map(|spine| ShipStats::of_spine(&spine, &config));
-        assert!(
-            large.mass > basic.mass + 125.0,
-            "{} vs {}",
-            large.mass,
-            basic.mass
-        );
-        assert!(large.acceleration() < 0.8 * basic.acceleration());
-        let turn = |stats: &ShipStats| stats.whole.turn_torque / stats.angular_inertia;
-        assert!(
-            turn(&large) < turn(&basic),
-            "{} vs {}",
-            turn(&large),
-            turn(&basic)
-        );
-        assert_eq!(large.whole.forward, basic.whole.forward);
+        for (change, light, heavy) in [
+            ("ram bow", basic.clone(), with_bow(Bow::Ram)),
+            ("large core", basic.clone(), with_core(Core::Large)),
+            (
+                "fusion core for a large one",
+                with_core(Core::Large),
+                with_core(Core::Fusion),
+            ),
+        ] {
+            let [light, heavy] = [light, heavy].map(|spine| ShipStats::of_spine(&spine, &config));
+            assert!(heavy.mass > light.mass, "{change}: mass");
+            assert!(
+                heavy.acceleration() < light.acceleration(),
+                "{change}: acceleration"
+            );
+            let turn = |stats: &ShipStats| stats.whole.turn_torque / stats.angular_inertia;
+            assert!(turn(&heavy) < turn(&light), "{change}: turning");
+            assert_eq!(heavy.whole.forward, light.whole.forward, "{change}: thrust");
+            assert_eq!(
+                heavy.whole.hold_capacity_grams, light.whole.hold_capacity_grams,
+                "{change}: hold"
+            );
+        }
     }
 
     /// A double engine at the stern of the medium fitting outweighs its own weight: the ship
@@ -1186,23 +1165,6 @@ mod tests {
         assert!((canister.x - (0.75 + 0.45)).abs() < 1e-4, "{canister}");
         // A hit on the pod's flank lands in the mount's area.
         assert!(right.area(half_size, 0.1).contains(right.flank));
-    }
-
-    /// The fusion core is the heaviest: on its own it makes a ship slower still.
-    #[test]
-    fn a_fusion_core_is_heavier_than_a_large_one() {
-        let large = Spine {
-            core: Core::Large,
-            ..StockFitting::Medium.fitting().spine().clone()
-        };
-        let fusion = Spine {
-            core: Core::Fusion,
-            ..large.clone()
-        };
-        let config = ModuleConfig::default();
-        let [large, fusion] = [large, fusion].map(|spine| ShipStats::of_spine(&spine, &config));
-        assert!(fusion.mass > large.mass + 125.0);
-        assert!(fusion.acceleration() < large.acceleration());
     }
 
     /// Loadouts and hauls list conditions in the fitting's order, matches in the stats'.

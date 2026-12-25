@@ -406,6 +406,8 @@ pub(super) fn usage(
 
 #[cfg(test)]
 mod tests {
+    use kyper_sim::ship_stats::ModuleSpec;
+
     use super::*;
 
     #[test]
@@ -428,14 +430,25 @@ mod tests {
 
     #[test]
     fn a_module_says_what_it_changes() {
-        let effects = |module| {
-            module_effects(module, &ModuleConfig::default(), &ImpactConfig::default()).join(", ")
+        let mut modules = ModuleConfig::default();
+        modules.vectored_engine = ModuleSpec {
+            forward_thrust: 10_000.0,
+            reverse_thrust: 2000.0,
+            lateral_thrust: 6000.0,
+            ..modules.vectored_engine
         };
+        modules.cargo_pod.hold_grams = 50_000;
+        let effects =
+            |module| module_effects(module, &modules, &ImpactConfig::default()).join(", ");
+        let engine = Module::Engine(Engine::Vectored);
         assert_eq!(
-            effects(Module::Engine(Engine::Vectored)),
-            "30 KN AHEAD, 10 KN BACK, 19 KN SIDEWAYS, DRAWS 6 POWER"
+            effects(engine),
+            format!(
+                "20 KN AHEAD, 4 KN BACK, 12 KN SIDEWAYS, DRAWS {} POWER",
+                engine.power()
+            )
         );
-        assert_eq!(effects(Module::CargoPod), "160 KG OF HOLD");
+        assert_eq!(effects(Module::CargoPod), "50 KG OF HOLD");
         assert_eq!(effects(Module::Frame), "");
     }
 

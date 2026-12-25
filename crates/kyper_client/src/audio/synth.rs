@@ -134,7 +134,7 @@ mod tests {
     const RATE: u32 = 48_000;
 
     #[test]
-    fn sounds_are_normalized_and_finite() {
+    fn loops_are_normalized_and_have_no_seam() {
         for samples in [
             tractor_beam(RATE),
             mining_laser(RATE),
@@ -148,18 +148,7 @@ mod tests {
                 .iter()
                 .fold(0.0f32, |peak, sample| peak.max(sample.abs()));
             assert!((peak - PEAK).abs() < 1e-4, "peak {peak}");
-        }
-    }
 
-    #[test]
-    fn loops_have_no_seam() {
-        for samples in [
-            tractor_beam(RATE),
-            mining_laser(RATE),
-            seeker_whine(RATE),
-            drill(RATE),
-            synthesis(RATE),
-        ] {
             let jump = (samples[0] - samples[samples.len() - 1]).abs();
             let largest_step = samples
                 .windows(2)

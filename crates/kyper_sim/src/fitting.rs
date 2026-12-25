@@ -476,13 +476,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn stock_fittings_are_valid() {
-        for stock in StockFitting::ALL {
-            stock.fitting();
-        }
-    }
-
     /// Regular modules draw no power: the basic core flies a ship full of double engines.
     #[test]
     fn only_vectored_modules_draw_power() {

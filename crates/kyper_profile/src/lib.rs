@@ -1122,15 +1122,9 @@ mod tests {
     /// What they banked for while they were sold as they came out.
     #[test]
     fn substances_sell_for_their_credits() {
-        for (kind, credits) in [
-            (SubstanceKind::Brack, 1),
-            (SubstanceKind::Halcene, 4),
-            (SubstanceKind::Pressed, 6),
-            (SubstanceKind::Morvane, 12),
-            (SubstanceKind::Fused, 16),
-        ] {
-            assert_eq!(sell_price(Thing::Substance(kind)), credits);
-            assert_eq!(u64::from(kind.credits()), credits);
+        for kind in SubstanceKind::BY_WORTH {
+            let price = sell_price(Thing::Substance(kind));
+            assert_eq!(price, u64::from(kind.credits()), "{kind:?}");
         }
     }
 

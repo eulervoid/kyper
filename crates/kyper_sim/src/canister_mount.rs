@@ -11,7 +11,8 @@
 //! - **Hits:** a hit landing on a mounted canister, or on the flank it hangs on, strikes the
 //!   canister instead of the ship, ahead of the shield (`health::apply_damage`), and knocks it
 //!   loose, for anyone to take; the hit that breaks it spills it like a loose one.
-//! - A destroyed ship's canisters come off loose; docking takes them aboard the transport.
+//! - The canisters of a ship that is destroyed or whose player left come off loose; docking
+//!   takes them aboard the transport.
 //!
 //! The mounts are ship state, predicted like the hold; only the authoritative instance
 //! spawns and despawns the canister bodies that come and go.
@@ -351,22 +352,46 @@ pub(crate) fn drop_canisters_of_destroyed_ships(
         else {
             continue;
         };
-        for (mount, canister) in mounts.release_all() {
-            let Some(at) = stats.canister_mounts.get(mount) else {
-                continue;
-            };
-            let centre = at.canister_centre(config.half_size);
-            let outwards = *rotation * Vec2::X * centre.x.signum();
-            let speed = pickup_config.drop_speed * rng.random_range(0.5..1.0);
-            let spin = Rot2::radians(rng.random_range(-0.1..0.1) * TAU);
-            spawn_released_canister(
-                &mut commands,
-                &config,
-                canister,
-                position.0 + *rotation * centre,
-                Rot2::from(*rotation) * spin,
-                velocity.0 + outwards * speed,
-            );
-        }
+        drop_mounted_canisters(
+            &mut commands,
+            &mut rng,
+            &config,
+            &pickup_config,
+            &mut mounts,
+            stats,
+            Isometry2d::new(position.0, Rot2::from(*rotation)),
+            velocity.0,
+        );
+    }
+}
+
+/// All canisters on the `mounts` of a ship at `pose` come off loose where they hung, flung
+/// outwards from its `velocity`. Authoritative.
+pub(crate) fn drop_mounted_canisters(
+    commands: &mut Commands,
+    rng: &mut SimRng,
+    config: &CanisterConfig,
+    pickup_config: &PickupConfig,
+    mounts: &mut CanisterMounts,
+    stats: &ShipStats,
+    pose: Isometry2d,
+    velocity: Vec2,
+) {
+    for (mount, canister) in mounts.release_all() {
+        let Some(at) = stats.canister_mounts.get(mount) else {
+            continue;
+        };
+        let centre = at.canister_centre(config.half_size);
+        let outwards = pose.rotation * Vec2::X * centre.x.signum();
+        let speed = pickup_config.drop_speed * rng.random_range(0.5..1.0);
+        let spin = Rot2::radians(rng.random_range(-0.1..0.1) * TAU);
+        spawn_released_canister(
+            commands,
+            config,
+            canister,
+            pose * centre,
+            pose.rotation * spin,
+            velocity + outwards * speed,
+        );
     }
 }

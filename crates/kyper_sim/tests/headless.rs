@@ -14311,6 +14311,46 @@ fn an_abandoned_ship_becomes_a_derelict_holding_what_it_carried() {
     assert_eq!(velocity.0, Vec2::new(1.5, 0.0), "it drifts on");
 }
 
+/// The canisters on the mounts of a player who leaves mid-match come off loose with what they
+/// hold, for anyone to take.
+#[test]
+fn an_abandoned_ship_lets_its_mounted_canisters_go() {
+    use avian2d::prelude::Position;
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::new(3.0, 4.0));
+    app.update();
+    mount_canister(&mut app, ship, 0, 7);
+    mount_canister(&mut app, ship, 1, 5);
+    let hung = [0, 1].map(|mount| mount_flank(&app, ship, mount));
+
+    app.world_mut().trigger(AbandonShip { entity: ship });
+    app.world_mut().flush();
+
+    let mut canisters: Vec<(u32, Vec2)> = app
+        .world_mut()
+        .query::<(&Canister, &Position)>()
+        .iter(app.world())
+        .map(|(canister, position)| {
+            assert_eq!(canister.custody.owner(), None, "anyone's");
+            (canister.substances.units(), position.0)
+        })
+        .collect();
+    canisters.sort_by_key(|(units, _)| std::cmp::Reverse(*units));
+    assert_eq!(
+        canisters
+            .iter()
+            .map(|(units, _)| *units)
+            .collect::<Vec<_>>(),
+        [7, 5]
+    );
+    for ((_, position), hung) in canisters.iter().zip(hung) {
+        assert!(
+            position.distance(hung) < 1.5,
+            "{position} instead of {hung}"
+        );
+    }
+}
+
 /// Whoever salvages an abandoned free ship finds the cannon it had found, not its own.
 #[test]
 fn an_abandoned_free_ship_does_not_hold_its_cannon() {

@@ -28,6 +28,8 @@ use serde::{Deserialize, Serialize};
 use crate::arena::{ArenaConfig, ArenaPart};
 use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::beam::TractorBeam;
+use crate::canister::CanisterConfig;
+use crate::canister_mount::{CanisterMounts, drop_mounted_canisters};
 use crate::extraction_zone::ExtractionZone;
 use crate::fitting::{Bow, Core, Engine, Fitting, Jets, Module};
 use crate::hold::{Hold, Thing};
@@ -39,7 +41,7 @@ use crate::material::{MaterialKind, Materials};
 use crate::megastructure::MegastructureFootprint;
 use crate::mine::{Harm, Mine, hazard_spots};
 use crate::part_damage::{DamagedPart, PartConditions};
-use crate::pickup::Pickup;
+use crate::pickup::{Pickup, PickupConfig};
 use crate::rarity::Rarity;
 use crate::rng::SimRng;
 use crate::seeker::Seeker;
@@ -916,8 +918,9 @@ pub fn derelict_bundle(
 
 /// A player left mid-match (they quit, dropped or were kicked): their ship becomes a
 /// derelict that drifts on, and whatever it carried (cargo, items, weapons, modules) and its
-/// own modules are behind its hatches for anyone to salvage. A ship that is out (destroyed, aboard or extracted)
-/// leaves nothing behind. Authoritative.
+/// own modules are behind its hatches for anyone to salvage. The canisters on its mounts come off
+/// loose. A ship that is out (destroyed, aboard or extracted) leaves nothing behind.
+/// Authoritative.
 #[derive(EntityEvent, Debug, Clone, Copy)]
 pub struct AbandonShip {
     pub entity: Entity,
@@ -928,14 +931,16 @@ fn abandon_ship(
     mut rng: ResMut<SimRng>,
     config: Res<SalvageConfig>,
     modules: Res<ModuleConfig>,
+    canister_config: Res<CanisterConfig>,
+    pickup_config: Res<PickupConfig>,
     mut ships: Query<
         (
-            &Fitting,
+            (&Fitting, &ShipStats),
             &Position,
             &Rotation,
             &LinearVelocity,
             &AngularVelocity,
-            &mut Hold,
+            (&mut Hold, &mut CanisterMounts),
             &mut Weapons,
             (&Loadout, &PartConditions),
             Has<ShipInactive>,
@@ -946,12 +951,12 @@ fn abandon_ship(
 ) {
     let ship = trigger.entity;
     let Ok((
-        fitting,
+        (fitting, stats),
         position,
         rotation,
         velocity,
         spin,
-        mut hold,
+        (mut hold, mut mounts),
         mut weapons,
         (loadout, conditions),
         inactive,
@@ -963,6 +968,16 @@ fn abandon_ship(
     if inactive {
         return;
     }
+    drop_mounted_canisters(
+        &mut commands,
+        &mut rng,
+        &canister_config,
+        &pickup_config,
+        &mut mounts,
+        stats,
+        Isometry2d::new(position.0, Rot2::from(*rotation)),
+        velocity.0,
+    );
     // Its hold, its fitted weapon and its own modules stay aboard, for whoever salvages it,
     // but not the free ship's cannon.
     let gear = loadout.strip(&mut hold, &mut weapons, conditions);

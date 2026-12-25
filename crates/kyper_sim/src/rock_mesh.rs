@@ -19,6 +19,11 @@ use crate::slice::{CrossSection, ShadowCaster};
 /// Distance below which a vertex counts as lying on a cut plane (m).
 const PLANE_EPSILON: f32 = 1e-4;
 
+/// How far every vertex off a cut plane is kept beyond the epsilon of the cut (m), see
+/// [`cut_epsilon`]. Far more than the rounding errors of distances within a rock: `f32`s
+/// are 2e-6 m apart at 30 m.
+const PLANE_EPSILON_MARGIN: f32 = 1e-4;
+
 /// The 3D mesh of an asteroid: its source mesh with its cuts applied. Kept on the entity
 /// so a chip only needs its own cut: carving from scratch costs a few milliseconds once a
 /// rock has a dozen cuts, carving one more a fraction of that. The result is the same, as
@@ -182,13 +187,32 @@ fn carve(mut mesh: TriMesh, cuts: &[Cut]) -> Option<TriMesh> {
         let _ = mesh.set_flags(TriMeshFlags::ORIENTED);
         let normal = cut.normal.extend(0.0);
         let bias = normal.dot(cut.point.extend(0.0));
-        match mesh.local_split(normal, bias, PLANE_EPSILON) {
+        match mesh.local_split(normal, bias, cut_epsilon(&mesh, normal, bias)) {
             SplitResult::Pair(_negative, positive) => mesh = positive,
             SplitResult::Positive => {}
             SplitResult::Negative => return None,
         }
     }
     Some(mesh)
+}
+
+/// The epsilon to split `mesh` with: [`PLANE_EPSILON`], widened to take in the vertices that
+/// lie just outside it. Parry compares a vertex's distance to the plane with the epsilon,
+/// and then again the distance along each edge the plane crosses. On a vertex barely outside,
+/// rounding can make the two disagree, and parry panics.
+fn cut_epsilon(mesh: &TriMesh, normal: Vec3, bias: f32) -> f32 {
+    let mut epsilon = PLANE_EPSILON;
+    // Parry's own formula, so a vertex the epsilon is widened to counts as on the plane.
+    while let Some(farthest) = mesh
+        .vertices()
+        .iter()
+        .map(|vertex| (vertex.dot(normal) - bias).abs())
+        .filter(|&distance| distance > epsilon && distance <= epsilon + PLANE_EPSILON_MARGIN)
+        .reduce(f32::max)
+    {
+        epsilon = farthest;
+    }
+    epsilon
 }
 
 #[cfg(test)]
@@ -281,6 +305,43 @@ pub(crate) mod tests {
                     "{family:?} {seed}: {} and {} of {whole}",
                     half(1.0),
                     half(-1.0)
+                );
+            }
+        }
+    }
+
+    /// Parry panics if a vertex lies so close outside its epsilon of the plane that rounding
+    /// decides whether an edge along the cut's normal crosses it.
+    #[test]
+    fn cuts_that_barely_miss_a_vertex_carve() {
+        let models = AsteroidModels::default();
+        for family in RockFamily::ALL {
+            let rock = AsteroidShape::procedural(family, 3, 12.0);
+            let source = source_trimesh(&rock.source, &models).unwrap();
+            let whole = volume(&source);
+            let flat_edges = source
+                .indices()
+                .iter()
+                .flat_map(|&[a, b, c]| [[a, b], [b, c], [c, a]])
+                .map(|edge| edge.map(|index| source.vertices()[index as usize]))
+                .filter(|[start, end]| {
+                    let edge = end - start;
+                    edge.z.abs() < 0.1 * edge.length()
+                });
+            for (index, [start, end]) in flat_edges.step_by(5).take(60).enumerate() {
+                let normal = (end - start).truncate().normalize();
+                let distance = PLANE_EPSILON + (index % 20) as f32 * 1e-7;
+                let half = |side: f32| {
+                    let cut = Cut {
+                        point: end.truncate() - normal * distance,
+                        normal: normal * side,
+                    };
+                    carve(source.clone(), &[cut]).map_or(0.0, |half| volume(&half))
+                };
+                let halves = half(1.0) + half(-1.0);
+                assert!(
+                    (halves - whole).abs() < 0.01 * whole,
+                    "{family:?}, cut {index}: {halves} of {whole}"
                 );
             }
         }

@@ -1532,7 +1532,9 @@ fn play_scored_match(seed: u64) -> MatchScore {
             } => score.by_rivals += 1,
             ShipFate::Destroyed { by: None } => score.by_arena += 1,
             ShipFate::Stranded => score.stranded += 1,
-            ShipFate::Unknown => unreachable!("a match of only AI ships goes on until all are out"),
+            ShipFate::Unknown { .. } => {
+                unreachable!("a match of only AI ships goes on until all are out")
+            }
         }
     }
     score

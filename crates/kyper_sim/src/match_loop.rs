@@ -160,8 +160,10 @@ pub enum ShipFate {
     /// Still in the arena (flying or aboard a transport) when the time ran out.
     Stranded,
     /// Still in the arena (flying or aboard a transport) when the match was cut short, as no
-    /// player could play on: nobody knows how its run would have ended.
-    Unknown,
+    /// player could play on: nobody knows how its run would have ended. After
+    /// `earlier_runs` ([`Tally::earlier_runs`]), what became of the gear it took in is known
+    /// all the same, as only the first run has any of it.
+    Unknown { earlier_runs: u32 },
 }
 
 pub(crate) fn plugin(app: &mut App) {
@@ -286,10 +288,6 @@ fn end_match(
     if !time_up {
         return;
     }
-    let fate_in_play = match running.end {
-        MatchEnd::FullTime => ShipFate::Stranded,
-        MatchEnd::CutShort { .. } => ShipFate::Unknown,
-    };
     let mut ship_results: Vec<ShipResult> = ships
         .iter()
         .map(|(name, taken_in, haul, tally, inactive, _)| {
@@ -298,7 +296,12 @@ fn end_match(
                 Some(ShipInactive::Destroyed { .. }) => ShipFate::Destroyed {
                     by: tally.destroyed_by.clone(),
                 },
-                Some(ShipInactive::Aboard) | None => fate_in_play.clone(),
+                Some(ShipInactive::Aboard) | None => match running.end {
+                    MatchEnd::FullTime => ShipFate::Stranded,
+                    MatchEnd::CutShort { .. } => ShipFate::Unknown {
+                        earlier_runs: tally.earlier_runs,
+                    },
+                },
             };
             ShipResult {
                 name: name.to_string(),

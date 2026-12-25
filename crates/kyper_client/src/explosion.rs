@@ -1,4 +1,5 @@
-//! Explosions where ships blow up and where the sim's `Explosion`s (mines, seekers) go off,
+//! Explosions where ships and transports (`crate::breakup`) blow up and where the sim's
+//! `Explosion`s (mines, seekers) go off,
 //! the dust, sparks and debris where a chip comes off an asteroid, the burst where a transport's
 //! cargo container is shot open, and the flash where a transport warps out at the arena edge.
 //! Presentation only.
@@ -230,6 +231,9 @@ struct Shard {
 
 /// Only in the views whose player could see the ship right before it died: the layers
 /// `render::apply_sight` put it on. A glow never reveals a ship (PLAN §7.4).
+///
+/// Not for a ship that goes down aboard its transport: its `ShipInactive` only changes then, and
+/// the transport's explosion (`crate::breakup`) is the end of both.
 fn explode_ship(
     add: On<Add<ShipInactive>>,
     ships: Query<(&ShipInactive, &Propagate<RenderLayers>)>,
@@ -368,7 +372,7 @@ fn spawn_emp_pulse(
     ));
 }
 
-fn spawn_explosion(
+pub(crate) fn spawn_explosion(
     commands: &mut Commands,
     assets: &ExplosionAssets,
     towards_star: Vec3,
@@ -508,14 +512,14 @@ fn follow_light_views(
 
 /// The sim's star, for shading.
 #[derive(bevy::ecs::system::SystemParam)]
-struct StarDirection<'w> {
+pub(crate) struct StarDirection<'w> {
     tick: Res<'w, SimTick>,
     config: Res<'w, LightConfig>,
 }
 
 impl StarDirection<'_> {
     /// Unit vector towards the star.
-    fn towards(&self) -> Vec3 {
+    pub(crate) fn towards(&self) -> Vec3 {
         let elevation = self.config.star_elevation;
         (self.config.star_direction(*self.tick) * elevation.cos()).extend(elevation.sin())
     }

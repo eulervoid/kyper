@@ -5261,6 +5261,44 @@ fn a_transport_shot_down_while_docking_takes_only_a_gripped_ship_with_it() {
     }
 }
 
+/// Shot down, a transport leaves one break-up, whether it is empty or has a ship aboard.
+#[test]
+fn a_transport_shot_down_breaks_up_once() {
+    for aboard in [false, true] {
+        let mut app = small_arena_app();
+        let caller = spawn_test_ship(&mut app, Vec2::new(0.0, -30.0));
+        let beacon = Vec2::new(5.0, 3.0);
+        let state = if aboard {
+            app.world_mut()
+                .entity_mut(caller)
+                .insert(ShipInactive::Aboard);
+            TransportState::Departing {
+                course: Course::Holding,
+            }
+        } else {
+            TransportState::Waiting {
+                departs_tick: u64::MAX,
+            }
+        };
+        let transport = spawn_test_transport_in(&mut app, caller, beacon, state);
+        app.update();
+        break_shield(&mut app, transport);
+        hit(&mut app, transport, 1000.0);
+        hit(&mut app, transport, 1000.0);
+        app.update();
+        assert!(app.world().get_entity(transport).is_err());
+        let broken = breakups(&mut app);
+        assert_eq!(broken.len(), 1, "aboard: {aboard}");
+        assert_eq!(broken[0].0.of, Breakable::Transport);
+        assert!(broken[0].1.distance(beacon) < 0.5, "{broken:?}");
+        let is_destroyed = matches!(
+            app.world().get::<ShipInactive>(caller),
+            Some(ShipInactive::Destroyed { .. })
+        );
+        assert_eq!(is_destroyed, aboard);
+    }
+}
+
 /// A shot at the ship in the arms hits the transport.
 #[test]
 fn the_ship_in_the_arms_is_part_of_the_transport() {

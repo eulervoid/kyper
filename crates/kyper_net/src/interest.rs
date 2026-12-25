@@ -8,7 +8,8 @@
 //! beyond their reach (which the client draws faintly), plus a margin, so things are sent a
 //! little before they come into sight: everything within the sensor radius plus [`INTEREST_MARGIN`], and
 //! anything still in sight [`LINGER_TICKS`] ago. Rocks, derelicts, substances, transports and fog
-//! clouds are always visible and always sent, and so are ships in the arms of a transport.
+//! clouds are always visible and always sent, and so are ships in the arms of a transport and
+//! the explosion of one shot down.
 //!
 //! Lights shine past what hides their owner: something whose light falls where one of the
 //! client's ships sees it is sent, so the client can draw that light. It doesn't draw the
@@ -148,7 +149,7 @@ struct Noise {
     synthesizer: Option<&'static Synthesizer>,
     scout: Option<&'static GuardScout>,
     explosion: Has<Explosion>,
-    breakup: Has<Breakup>,
+    breakup: Option<&'static Breakup>,
     inactive: Option<&'static ShipInactive>,
 }
 
@@ -200,7 +201,7 @@ impl NoiseItem<'_, '_> {
         let explosion = self
             .explosion
             .then_some(NoiseKind::Explosion.hearing_range());
-        let breakup = self.breakup.then_some(BREAKUP_HEARING_RANGE);
+        let breakup = self.breakup.map(|_| BREAKUP_HEARING_RANGE);
         [
             engine,
             beam,
@@ -270,7 +271,11 @@ fn update_interest(
                 .is_some_and(|target| ships.iter().any(|&(ship, ..)| ship == target));
             // In the arms of its transport, which everyone sees.
             let is_aboard = noise.inactive == Some(&ShipInactive::Aboard);
-            if distance <= reveal_radius || holds_own_ship || is_aboard {
+            // A transport's end shows wherever the transport did.
+            let is_transport_end = noise
+                .breakup
+                .is_some_and(|breakup| breakup.of == Breakable::Transport);
+            if distance <= reveal_radius || holds_own_ship || is_aboard || is_transport_end {
                 perceived.entry(entity).or_insert(Perceived::Nearby);
             } else if noise.hearing_range().is_some_and(|range| distance <= range) {
                 perceived.entry(entity).or_insert(Perceived::Audible);
@@ -452,7 +457,15 @@ fn rebroadcast_inputs_to_viewers(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use kyper_sim::breakup::BREAKUP_TICKS;
+    use kyper_sim::health::{Damage, DamageKind, HitArea};
+    use kyper_sim::transport::{Course, Transport, TransportState, transport_bundle};
+
     use super::*;
+    use crate::server::player_ship;
+    use crate::test_session::Session;
 
     #[test]
     fn a_ship_that_gathers_space_is_heard_from_afar() {
@@ -489,5 +502,128 @@ mod tests {
         let sent: Vec<Entity> = in_sight(&ships).collect();
         assert_eq!(sent, [own, seen, glimpsed]);
         assert!(!sent.contains(&deep), "beyond the band");
+    }
+
+    /// A transport shot down explodes for everyone: for the caller aboard, whose ship sees nothing
+    /// any more, and for a player far out of its perception. Neither gets the ship's own explosion
+    /// on top, which the client shows when a ship becomes inactive by being destroyed.
+    #[test]
+    fn a_transport_shot_down_ends_once_on_every_client() {
+        #[derive(Resource, Default)]
+        struct ShownEnds {
+            ships: usize,
+            transports: usize,
+        }
+
+        for aboard in [false, true] {
+            let mut session = Session::start(2);
+            session.server.insert_resource(MatchSettings {
+                ai_count: 0,
+                duration: Duration::MAX,
+                seed: Some(1),
+                ..default()
+            });
+            session
+                .server
+                .world_mut()
+                .resource_mut::<NextState<MatchState>>()
+                .set(MatchState::Running);
+            // The match places its world.
+            session.tick();
+            for (client, _) in &mut session.clients {
+                client
+                    .init_resource::<ShownEnds>()
+                    .add_observer(
+                        |add: On<Add<ShipInactive>>,
+                         ships: Query<&ShipInactive>,
+                         mut shown: ResMut<ShownEnds>| {
+                            if let Ok(ShipInactive::Destroyed { .. }) = ships.get(add.entity) {
+                                shown.ships += 1;
+                            }
+                        },
+                    )
+                    .add_observer(
+                        |add: On<Add<Breakup>>,
+                         breakups: Query<&Breakup>,
+                         mut shown: ResMut<ShownEnds>| {
+                            let breakup = breakups.get(add.entity).unwrap();
+                            shown.transports += usize::from(breakup.of == Breakable::Transport);
+                        },
+                    );
+            }
+            let links = [session.clients[0].1, session.clients[1].1];
+            let world = session.server.world_mut();
+            let ship_config = world.resource::<ShipConfig>().clone();
+            let [caller, _far] = [
+                (links[0], 1, Vec2::new(0.0, -15.0)),
+                (links[1], 2, Vec2::new(0.0, 300.0)),
+            ]
+            .map(|(link, number, place)| {
+                let ship = spawn_ship(&mut world.commands(), &ship_config, place);
+                world.flush();
+                world
+                    .entity_mut(ship)
+                    .insert(player_ship(link, PeerId::Entity(number)));
+                ship
+            });
+            let config = world.resource::<TransportConfig>().clone();
+            let state = if aboard {
+                world.entity_mut(caller).insert(ShipInactive::Aboard);
+                TransportState::Departing {
+                    course: Course::Holding,
+                }
+            } else {
+                TransportState::Waiting {
+                    departs_tick: u64::MAX,
+                }
+            };
+            let transport = world
+                .spawn(transport_bundle(
+                    &config,
+                    caller,
+                    Vec2::ZERO,
+                    Vec2::Y,
+                    state,
+                ))
+                .id();
+            session.tick_until("the transport", |clients| {
+                clients.iter_mut().all(|(client, _)| {
+                    let world = client.world_mut();
+                    let transports = world.query::<&Transport>().iter(world).len();
+                    let boarded = world
+                        .query::<&ShipInactive>()
+                        .iter(world)
+                        .filter(|&&inactive| inactive == ShipInactive::Aboard)
+                        .count();
+                    transports == 1 && boarded == usize::from(aboard)
+                })
+            });
+
+            let world = session.server.world_mut();
+            world.get_mut::<Shield>(transport).unwrap().charge = 0.0;
+            world.write_message(Damage {
+                target: transport,
+                amount: 1e6,
+                point: Vec2::ZERO,
+                direction: Vec2::X,
+                area: HitArea::Point,
+                source: None,
+                kind: DamageKind::Force,
+            });
+            // Long enough for all of it to arrive, and to be gone again.
+            for _ in 0..2 * BREAKUP_TICKS {
+                session.tick();
+            }
+            assert!(session.server.world().get_entity(transport).is_err());
+            let is_destroyed = matches!(
+                session.server.world().get::<ShipInactive>(caller),
+                Some(ShipInactive::Destroyed { .. })
+            );
+            assert_eq!(is_destroyed, aboard);
+            for (client, _) in &session.clients {
+                let shown = client.world().resource::<ShownEnds>();
+                assert_eq!((shown.transports, shown.ships), (1, 0), "aboard: {aboard}");
+            }
+        }
     }
 }

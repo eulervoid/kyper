@@ -1,6 +1,7 @@
 //! The burst where something small breaks up: shards flying off all round, fine motes and a
 //! soft cloud, for things built also sparks and a brief flicker of their lamp. An explosion's
-//! calm little sibling: no fire, no blast, so it doesn't read as something that does damage.
+//! calm little sibling: no fire, no blast, so it doesn't read as something that does damage. Only a
+//! transport, far bigger than the rest, goes up in an explosion on top.
 //!
 //! Every burst is a [`BreakupLook`]: which of the shared parts, how much of each, how big and in
 //! which colours. All bursts share the same few effect assets, and what differs is set per
@@ -16,7 +17,10 @@ use bevy_hanabi::{Gradient, prelude::*};
 use kyper_sim::prelude::*;
 
 use crate::blast_dust::{BLAST_DUST_TEXTURE_SLOTS, BlastDustModifier, DustLook, MOTE_ALBEDO};
-use crate::explosion::{ExpiresAfter, FadingFlash, LIGHT_VIEW_PROPERTY, ReadsMediaGrid, ShownIn};
+use crate::explosion::{
+    ExpiresAfter, ExplosionAssets, FadingFlash, LIGHT_VIEW_PROPERTY, ReadsMediaGrid, ShownIn,
+    StarDirection, spawn_explosion,
+};
 use crate::guards::GUARD_ACCENT;
 use crate::hit::{HitAssets, spawn_spark_ring};
 use crate::lighting::{LightPool, MediaGrid, PEACEFUL_SEARCHLIGHT_COLOR};
@@ -37,6 +41,9 @@ const MOTION_PROPERTY: &str = "motion";
 const COLOR_PROPERTY: &str = "color";
 /// Name of the effect property scaling the shards.
 const SHARD_SCALE_PROPERTY: &str = "shard_scale";
+
+/// Blast radius (m) of a transport's explosion, against 3 for a ship's: it covers the hull.
+const TRANSPORT_BLAST_RADIUS: f32 = 7.0;
 
 const FLASH_SECS: f32 = 0.35;
 const FLASH_BRIGHTNESS: f32 = 3.0;
@@ -130,26 +137,43 @@ fn breakup_look(of: Breakable) -> BreakupLook {
             glow: None,
             ..wreckage(2.1, 2.0, None)
         },
+        // Its explosion lights it up.
+        Breakable::Transport => wreckage(2.4, 3.0, None),
         // Its hoard glows in the substances' colour.
         Breakable::Nest => wreckage(2.1, 2.0, lamp(SUBSTANCE_COLOR)),
     }
 }
 
 /// Each break-up once, in each view once its player sees the spot: like an explosion, it lights
-/// itself up.
+/// itself up. A transport's shows in every view, as the transport did, also in that of a player
+/// who goes down aboard it and sees nothing any more.
 fn show_breakups(
     mut breakups: Query<(Entity, &Breakup, &Position, Option<&mut ShownIn>)>,
     sight: LocalSight,
     assets: Res<BreakupAssets>,
     hit_assets: Res<HitAssets>,
+    explosion_assets: Res<ExplosionAssets>,
+    star: StarDirection,
     mut commands: Commands,
 ) {
     for (entity, breakup, position, shown_in) in &mut breakups {
-        let seeing = sight.layers_drawing(entity);
+        let is_transport = breakup.of == Breakable::Transport;
+        let seeing = sight.layers_where(|view| is_transport || sight.draws(view, entity));
         let Some(unshown) = ShownIn::show_in_new_views(shown_in, entity, seeing, &mut commands)
         else {
             continue;
         };
+        if is_transport {
+            spawn_explosion(
+                &mut commands,
+                &explosion_assets,
+                star.towards(),
+                position.0,
+                TRANSPORT_BLAST_RADIUS,
+                entity.to_bits() as u32,
+                unshown.clone(),
+            );
+        }
         spawn_burst(
             &mut commands,
             &assets,

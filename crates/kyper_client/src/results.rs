@@ -606,17 +606,22 @@ fn show_stashes(profiles: Profiles, mut texts: Query<(&StashText, &mut Text)>) {
     }
 }
 
-/// The ships with the values they gained, the highest first, then those whose fate is unknown:
-/// what they had aboard is neither lost nor brought out, so they have no value to rank by.
+/// The ships with the values they gained, the highest first, then those still on their first run
+/// when the match was cut short: the gear they took in is neither lost nor brought out, so they
+/// have no value to rank by. On a later run, that gear is settled and the free loadout costs
+/// nothing, so the value is what the ship has gained so far.
 fn ranked(ships: &[ShipResult]) -> Vec<(&ShipResult, Option<i64>)> {
     let mut ranked: Vec<(&ShipResult, Option<i64>)> = ships
         .iter()
         .map(|ship| {
             let value = match ship.fate {
-                ShipFate::Extracted | ShipFate::Destroyed { .. } | ShipFate::Stranded => {
+                ShipFate::Unknown { earlier_runs: 0 } => None,
+                ShipFate::Extracted
+                | ShipFate::Destroyed { .. }
+                | ShipFate::Stranded
+                | ShipFate::Unknown { earlier_runs: 1.. } => {
                     Some(MatchBalance::of(ship).value_gained())
                 }
-                ShipFate::Unknown => None,
             };
             (ship, value)
         })
@@ -626,7 +631,7 @@ fn ranked(ships: &[ShipResult]) -> Vec<(&ShipResult, Option<i64>)> {
     ranked
 }
 
-/// Shown for the place and the value of a ship whose fate is unknown.
+/// Shown for the place and the value of a ship that has no value to rank by.
 const NO_VALUE: &str = "--";
 
 /// Every ship by the value it gained, the local players' marked, with a bar of that value.
@@ -765,7 +770,7 @@ fn fate_lines(fate: &ShipFate) -> (&'static str, String, Color) {
             "STILL IN THE ARENA WHEN THE TIME RAN OUT".into(),
             colors::LOSS,
         ),
-        ShipFate::Unknown => (
+        ShipFate::Unknown { .. } => (
             "UNKNOWN",
             "STILL IN THE ARENA WHEN THE MATCH WAS CUT SHORT".into(),
             colors::TEXT,
@@ -785,7 +790,7 @@ fn fate_name(fate: &ShipFate) -> String {
             by: Some(Killer::Guards),
         } => "DESTROYED BY THE GUARDS".into(),
         ShipFate::Stranded => "STRANDED".into(),
-        ShipFate::Unknown => "UNKNOWN".into(),
+        ShipFate::Unknown { .. } => "UNKNOWN".into(),
     }
 }
 
@@ -995,11 +1000,15 @@ mod tests {
     }
 
     #[test]
-    fn ships_rank_by_value_gained_and_unknown_fates_come_last_without_one() {
-        let mut unknown = result("AI 3", substances(70), Gear::default());
-        unknown.fate = ShipFate::Unknown;
+    fn ships_rank_by_value_gained_and_those_cut_short_on_their_first_run_come_last() {
+        // It sent some of what it drilled off in canisters.
+        let mut on_first_run = result("AI 3", substances(70), substances(20));
+        on_first_run.fate = ShipFate::Unknown { earlier_runs: 0 };
+        let mut on_next_run = result("AI 4", substances(70), substances(90));
+        on_next_run.fate = ShipFate::Unknown { earlier_runs: 1 };
         let ships = [
-            unknown,
+            on_first_run,
+            on_next_run,
             result("AI 1", substances(50), Gear::default()),
             result("AI 2", substances(90), substances(100)),
             result("P1", Gear::default(), substances(30)),
@@ -1013,6 +1022,7 @@ mod tests {
             ranked,
             [
                 ("P1", Some(30)),
+                ("AI 4", Some(20)),
                 ("AI 2", Some(10)),
                 ("P2", Some(0)),
                 ("AI 1", Some(-50)),

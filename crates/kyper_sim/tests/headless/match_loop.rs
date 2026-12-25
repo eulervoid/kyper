@@ -458,13 +458,40 @@ fn the_match_ends_once_the_players_are_out_even_with_ai_flying() {
     assert_eq!(
         fates(&app),
         [
-            ("AI 1", ShipFate::Unknown),
-            ("AI 2", ShipFate::Unknown),
+            ("AI 1", ShipFate::Unknown { earlier_runs: 0 }),
+            ("AI 2", ShipFate::Unknown { earlier_runs: 0 }),
             ("AI 3", ShipFate::Extracted),
             ("AI 4", ShipFate::Destroyed { by: None }),
             ("P1", ShipFate::Destroyed { by: None }),
         ]
         .map(|(name, fate)| (name.to_owned(), fate))
+    );
+}
+
+/// The results tell that a pilot still in play was on a later run, as the gear it took in is
+/// settled then.
+#[test]
+fn a_match_cut_short_knows_the_earlier_runs_of_ai_ships() {
+    let (mut app, player) = match_with_a_player_and_ai_ships(1);
+    let pilot = app
+        .world_mut()
+        .query_filtered::<Entity, With<AiPilot>>()
+        .single(app.world())
+        .unwrap();
+    app.world_mut().resource_mut::<AiConfig>().next_run = Some(NextRunConfig {
+        after_ticks: 64,
+        least_left_ticks: 0,
+    });
+    destroy_ship(&mut app, pilot);
+    run_until_next_run(&mut app, pilot);
+    destroy_ship(&mut app, player);
+    linger_after_the_last_player(&mut app);
+    assert_eq!(
+        fates(&app),
+        [
+            ("AI 1".to_owned(), ShipFate::Unknown { earlier_runs: 1 }),
+            ("P1".to_owned(), ShipFate::Destroyed { by: None }),
+        ]
     );
 }
 

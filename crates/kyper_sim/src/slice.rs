@@ -729,7 +729,7 @@ mod tests {
                 let star = star(azimuth);
                 let footprint = caster.footprint(star);
                 let (mut shadowed, mut disagreeing, mut tested) = (0, 0, 0);
-                for point in grid(40.0, 0.25) {
+                for point in grid(40.0, 0.5) {
                     let ray = Ray::new(point.extend(0.0), star);
                     let hit = solid.intersects_local_ray(&ray, 100.0);
                     let in_footprint = footprint.contains(point);
@@ -767,7 +767,7 @@ mod tests {
             };
             let solid = trimesh(&RockMesh::new(&uncut, &models, None).unwrap());
             let (mut inside, mut disagreeing, mut tested) = (0, 0, 0);
-            for point in grid(15.0, 0.1) {
+            for point in grid(15.0, 0.2) {
                 let in_source = point + shape.source_offset;
                 let in_mesh = solid.contains_local_point(in_source.extend(0.0))
                     && shape

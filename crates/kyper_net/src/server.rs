@@ -116,14 +116,19 @@ pub fn start_server(commands: &mut Commands, transport: ServerTransport) -> Enti
             .id(),
     };
     commands.trigger(Start { entity: server });
-    commands.spawn((
+    commands.spawn(server_session());
+    server
+}
+
+/// The session entity: clients follow the server's match by it.
+pub(crate) fn server_session() -> impl Bundle {
+    (
         Name::new("ServerSession"),
         ServerMatch::default(),
         ServerSettings::default(),
         ServerRoster::default(),
         Replicate::to_clients(NetworkTarget::All),
-    ));
-    server
+    )
 }
 
 /// The countdown to the next match, in the lobby. The app inserts it, ticks it and starts
@@ -360,7 +365,7 @@ mod tests {
             let entity_map = client.world().resource::<ServerEntityMap>();
             entity_map.to_client().get(&ship).copied()
         };
-        session.tick_until("the ships", |clients| {
+        session.tick_until("the ships", |_, clients| {
             let client = &clients[0].0;
             copy(client, rival).is_some()
                 && copy(client, own)

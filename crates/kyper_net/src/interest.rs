@@ -467,8 +467,6 @@ fn rebroadcast_inputs_to_viewers(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use kyper_sim::breakup::BREAKUP_TICKS;
     use kyper_sim::health::{Damage, DamageKind, HitArea};
     use kyper_sim::transport::{Course, Transport, TransportState, transport_bundle};
@@ -544,20 +542,7 @@ mod tests {
         }
 
         for aboard in [false, true] {
-            let mut session = Session::start(2);
-            session.server.insert_resource(MatchSettings {
-                ai_count: 0,
-                duration: Duration::MAX,
-                seed: Some(1),
-                ..default()
-            });
-            session
-                .server
-                .world_mut()
-                .resource_mut::<NextState<MatchState>>()
-                .set(MatchState::Running);
-            // The match places its world.
-            session.tick();
+            let mut session = Session::start_match(2);
             for (client, _) in &mut session.clients {
                 client
                     .init_resource::<ShownEnds>()
@@ -614,7 +599,7 @@ mod tests {
                     state,
                 ))
                 .id();
-            session.tick_until("the transport", |clients| {
+            session.tick_until("the transport", |_, clients| {
                 clients.iter_mut().all(|(client, _)| {
                     let world = client.world_mut();
                     let transports = world.query::<&Transport>().iter(world).len();

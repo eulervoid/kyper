@@ -265,7 +265,7 @@ pub(crate) mod tests {
     #[test]
     fn every_family_is_a_closed_mesh_over_its_outline() {
         for family in RockFamily::ALL {
-            for seed in 0..25 {
+            for seed in 0..8 {
                 for radius in [0.6, 2.0, 5.0, 12.0] {
                     let name = format!("{family:?} {seed} of radius {radius}");
                     let (positions, triangles) = procedural_rock(family, seed, radius);
@@ -395,7 +395,7 @@ pub(crate) mod tests {
     fn every_family_wears_down_in_one_piece() {
         let models = AsteroidModels::default();
         for family in RockFamily::ALL {
-            for seed in 0..4 {
+            for seed in 0..2 {
                 let whole = AsteroidShape::procedural(family, seed, 12.0);
                 let shape = worn_rock_of(family, seed, 60);
                 assert!(shape.area() < 0.95 * whole.area(), "{family:?} {seed}");

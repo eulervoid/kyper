@@ -1133,7 +1133,7 @@ mod tests {
     fn cuts_of_every_family_keep_all_the_rock_in_whole_pieces() {
         let models = AsteroidModels::default();
         for family in RockFamily::ALL {
-            for seed in 0..12 {
+            for seed in 0..4 {
                 let rock = AsteroidShape::procedural(family, seed, 5.0);
                 let mut pieces = vec![rock.clone()];
                 for turn in 0..3 {

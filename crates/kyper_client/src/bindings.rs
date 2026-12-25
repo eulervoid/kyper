@@ -873,20 +873,28 @@ mod tests {
                     let Ok(swapped) = twice.assign(second, second_input) else {
                         continue;
                     };
-                    let what = format!(
-                        "{set:?}: {first:?} on {first_input:?}, {second:?} on {second_input:?}"
-                    );
-                    assert_eq!(twice.input(second), Some(second_input), "{what}");
-                    assert_eq!(clashes(&twice), [], "{what}");
+                    // Only on failure: there are too many pairs to describe each.
+                    let what = || {
+                        format!(
+                            "{set:?}: {first:?} on {first_input:?}, {second:?} on {second_input:?}"
+                        )
+                    };
+                    assert_eq!(twice.input(second), Some(second_input), "{}", what());
+                    assert_eq!(clashes(&twice), [], "{}", what());
                     for action in ShipAction::ALL {
                         let has_input = twice.input(action).is_some();
-                        assert_eq!(has_input, defaults.input(action).is_some(), "{what}");
+                        assert_eq!(has_input, defaults.input(action).is_some(), "{}", what());
                         let changed = twice.input(action) != once.input(action);
                         let told = swapped.contains(&action) || action == second;
-                        assert!(!changed || told, "{what}: {action:?}");
+                        assert!(!changed || told, "{}: {action:?}", what());
                     }
                     let changes: Vec<_> = twice.changes().collect();
-                    assert_eq!(ShipBindings::with_changes(set, &changes), twice, "{what}");
+                    assert_eq!(
+                        ShipBindings::with_changes(set, &changes),
+                        twice,
+                        "{}",
+                        what()
+                    );
                 }
             }
         }

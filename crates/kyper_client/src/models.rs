@@ -1745,13 +1745,14 @@ mod tests {
 
     #[test]
     fn missing_and_broken_models_are_errors() {
-        let root = std::env::temp_dir().join("kyper_models_test");
+        let root = std::env::temp_dir().join(format!("kyper-models-{}", std::process::id()));
         std::fs::create_dir_all(root.join("models")).unwrap();
         std::fs::write(root.join("models/broken.glb"), b"not a model").unwrap();
-        let asset_files = AssetFiles::Folder(root);
+        let asset_files = AssetFiles::Folder(root.clone());
         for file_name in ["broken.glb", "missing.glb"] {
             assert!(ModelMeshes::load(&asset_files, file_name, Vec3::ONE).is_err());
         }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

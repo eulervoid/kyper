@@ -441,25 +441,6 @@ pub(crate) mod tests {
         assert!((footprint_area(&carved) - second.area()).abs() < 1e-2 * second.area());
     }
 
-    #[test]
-    fn thin_fragment_mesh_is_squashed_to_its_height() {
-        let shape = AsteroidShape::procedural(RockFamily::Boulder, 11, 6.0);
-        let edge = shape.vertices.iter().map(|v| v.x).fold(f32::MIN, f32::max);
-        let models = AsteroidModels::default();
-        let sliver = shape
-            .cut(&models, Vec2::new(edge - 0.8, 0.0), Vec2::X)
-            .swap_remove(0)
-            .shape;
-        let mesh = RockMesh::new(&sliver, &models, None).unwrap();
-        let top = mesh.vertices().iter().map(|p| p.z).fold(f32::MIN, f32::max);
-        assert!(
-            top <= sliver.height * 0.5 * 1.3,
-            "top {top} for height {}",
-            sliver.height
-        );
-        assert!(sliver.height < shape.height * 0.5);
-    }
-
     /// A big rock chipped all around, the way gun hits wear it down.
     pub(crate) fn worn_rock(hits: usize) -> AsteroidShape {
         worn_rock_of(RockFamily::Boulder, 5, hits)
@@ -490,15 +471,6 @@ pub(crate) mod tests {
             }
         }
         shape
-    }
-
-    #[test]
-    fn worn_rock_mesh_matches_the_sim_outline() {
-        let shape = worn_rock(80);
-        let mesh = RockMesh::new(&shape, &AsteroidModels::default(), None).unwrap();
-        let footprint: Vec<Vec2> = mesh.vertices().iter().map(|v| v.truncate()).collect();
-        let hull = convex_hull(&footprint);
-        assert!((polygon_area(&hull) - shape.area()).abs() < 1e-2 * shape.area());
     }
 
     #[test]

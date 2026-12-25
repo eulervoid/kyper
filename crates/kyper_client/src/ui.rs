@@ -1003,6 +1003,11 @@ pub fn substance_name(kind: SubstanceKind) -> &'static str {
     }
 }
 
+/// What the gas in rocks is called, likewise. It is no substance (`kyper_sim::gas`).
+pub const ETHRINE_NAME: &str = "ETHRINE";
+/// Its class: as rare as Morvane.
+pub const ETHRINE_RARITY: Rarity = Rarity::Exotic;
+
 /// What a device is called in menus.
 pub fn device_name(device: InputDevice) -> &'static str {
     match device {

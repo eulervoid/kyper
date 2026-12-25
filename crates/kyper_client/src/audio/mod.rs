@@ -665,9 +665,7 @@ fn play_discoveries(
         return;
     }
     let in_hatches = hatches.read().map(|hatch| (hatch.ship, hatch.class));
-    let in_rocks = prospector_finds
-        .read()
-        .map(|find| (find.ship, Thing::Substance(find.kind).rarity()));
+    let in_rocks = prospector_finds.read().map(|find| (find.ship, find.class));
     for (ship, class) in in_hatches.chain(in_rocks) {
         let sample = match class {
             // In a hatch never told, in a rock it chirps ([`play_common_finds`]).
@@ -1745,7 +1743,7 @@ fn play_slowed_engines(mut slowed: MessageReader<EnginesSlowed>, mut sounds: One
 /// Better ones are discoveries ([`play_discoveries`]).
 fn play_common_finds(mut found: MessageReader<ProspectorFound>, mut sounds: OneShots) {
     for find in found.read() {
-        if Thing::Substance(find.kind).rarity() == Rarity::Common {
+        if find.class == Rarity::Common {
             sounds.play(
                 SoundFile::ScavengerSpots,
                 find.ship_position,

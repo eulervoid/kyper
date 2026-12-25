@@ -10,6 +10,7 @@ use crate::arena::{ArenaConfig, ArenaPart};
 use crate::asteroid_model::{AsteroidModel, AsteroidModelId, AsteroidModels};
 use crate::drill::DrillConfig;
 use crate::extraction_zone::{ExtractionZone, clear_of_zones};
+use crate::gas::{GasConfig, GasPocket, choose_gas_rocks};
 use crate::geometry::{
     clip_half_plane, convex_hull, nearest_surface, polygon_area, polygon_centroid, polygon_width,
 };
@@ -675,6 +676,7 @@ pub(crate) fn spawn_asteroid_field(
     arena: Res<ArenaConfig>,
     substance_config: Res<SubstanceConfig>,
     drill_config: Res<DrillConfig>,
+    gas_config: Res<GasConfig>,
     footprint: Res<MegastructureFootprint>,
     zones: Query<&ExtractionZone>,
 ) {
@@ -766,8 +768,20 @@ pub(crate) fn spawn_asteroid_field(
         let deposit = SubstanceDeposit::feeding(kind, drills, &drill_config);
         veins[motherlodes + index] = Some(HiddenVein(deposit));
     }
-    for (((shape, pos, velocity, spin), deposit), vein) in
-        rocks.into_iter().zip(deposits).zip(veins)
+    // Others hold gas. They look bare too, and are as big, but lie anywhere.
+    let mut pockets: Vec<Option<GasPocket>> = vec![None; rocks.len()];
+    let bare = (motherlodes..rocks.len())
+        .filter(|&index| {
+            placed[index].1 >= substance_config.min_deposit_radius
+                && deposits[index].is_none()
+                && veins[index].is_none()
+        })
+        .collect();
+    for (index, pocket) in choose_gas_rocks(&mut rng, bare, &gas_config) {
+        pockets[index] = Some(pocket);
+    }
+    for ((((shape, pos, velocity, spin), deposit), vein), pocket) in
+        rocks.into_iter().zip(deposits).zip(veins).zip(pockets)
     {
         let mut rock = commands.spawn((
             asteroid_bundle(shape, &field, pos, 0.0),
@@ -779,6 +793,9 @@ pub(crate) fn spawn_asteroid_field(
         }
         if let Some(vein) = vein {
             rock.insert(vein);
+        }
+        if let Some(pocket) = pocket {
+            rock.insert(pocket);
         }
     }
 }

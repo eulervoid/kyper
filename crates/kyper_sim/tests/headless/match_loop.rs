@@ -178,6 +178,7 @@ fn every_match_starts_as_it_should() {
         app.update();
         assert_no_hazard_starts_near_a_spawn(&mut app);
         assert_rich_veins_are_hidden(&mut app);
+        assert_gas_rocks_hold_nothing_else(&mut app);
         assert_empty_canisters_float_loose(&mut app);
         assert_mines_are_clear_of_rocks(&mut app);
         assert_sentries_stand_on_rich_rocks(&mut app);
@@ -741,4 +742,18 @@ fn assert_wrecks_and_satellites_are_placed(app: &mut App) {
             .count(),
         config.satellite_count
     );
+}
+
+/// Every match has a few rocks with gas, which hold nothing else.
+fn assert_gas_rocks_hold_nothing_else(app: &mut App) {
+    let config = app.world().resource::<GasConfig>().clone();
+    let mut pockets = app
+        .world_mut()
+        .query::<(&GasPocket, Has<SubstanceDeposit>, Has<HiddenVein>)>();
+    let pockets: Vec<_> = pockets.iter(app.world()).collect();
+    assert_eq!(pockets.len(), config.gas_rocks);
+    for (pocket, shows, hides) in pockets {
+        assert!(config.pocket_units.contains(&pocket.units));
+        assert!(!shows && !hides);
+    }
 }

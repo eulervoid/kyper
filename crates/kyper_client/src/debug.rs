@@ -85,7 +85,7 @@
 //! rows of five, to compare the liveries in starlight, shadow or a headlight (local matches only).
 //! `KYPER_ROCKS=<x>,<y>,<radius>[,<substances>[,<family>[,<drills>]]][;...]` adds rocks at rest there, to
 //! shoot at or to compare (local matches only), with `brack`, `halcene` or `morvane` in
-//! them (`hidden_halcene`: a hidden vein) or nothing (empty), and of a family (`boulder` unless given, `splinter`,
+//! them (`hidden_halcene`: a hidden vein), `ethrine` (a gas rock) or nothing (empty), and of a family (`boulder` unless given, `splinter`,
 //! `slab`, `block`, `twin`, `bitten`), so rich that they keep `drills` ships' drills busy (1
 //! unless given; a motherlode from 1.6). Screenshot runs log where the
 //! biggest rocks, the derelicts, the mines, the rocks with substances and the extraction zones lie, to put the ship next to one. `KYPER_RIG=1` then sets a
@@ -587,7 +587,7 @@ fn spawn_rocks(
             None => (false, substances_name),
         };
         let deposit = match kind_name {
-            "" => None,
+            "" | "ethrine" => None,
             "brack" => substances(DepositKind::Brack),
             "halcene" => substances(DepositKind::Halcene),
             "morvane" => substances(DepositKind::Morvane),
@@ -623,6 +623,9 @@ fn spawn_rocks(
                 rock.insert(deposit);
             }
             None => {}
+        }
+        if kind_name == "ethrine" {
+            rock.insert(GasPocket { units: 90 });
         }
     }
 }
@@ -1214,6 +1217,7 @@ fn log_big_rocks(
     rocks: Query<(&AsteroidShape, &Position)>,
     deposits: Query<(&SubstanceDeposit, &AsteroidShape, &Position)>,
     veins: Query<(&HiddenVein, &Position)>,
+    pockets: Query<(&GasPocket, &Position)>,
     derelicts: Query<(&Derelict, &Position)>,
     mines: Query<&Position, With<Mine>>,
 ) {
@@ -1251,6 +1255,12 @@ fn log_big_rocks(
         info!(
             "hidden {:?} vein in the rock at {}",
             vein.0.kind, position.0
+        );
+    }
+    for (pocket, position) in &pockets {
+        info!(
+            "{} units of gas in the rock at {}",
+            pocket.units, position.0
         );
     }
 }

@@ -141,6 +141,8 @@ impl FogLooks {
             FogKind::Veil => (0.95, 10.0),
             // Small, close billows, so it reads as smoke, not a cloud.
             FogKind::Smoke => (0.55, 2.5),
+            // Smaller and more torn: a wisp, gone soon.
+            FogKind::Gas => (0.8, 1.6),
         };
         Self {
             wispiness,
@@ -178,7 +180,7 @@ impl FogMaterial {
         material
     }
 
-    /// Takes `cloud`'s blobs, as they are now (smoke thickens and thins out).
+    /// Takes `cloud`'s blobs, as they are now (smoke thickens and thins out, gas drifts and spreads).
     pub fn set_blobs(&mut self, cloud: &FogCloud) {
         self.params.blobs = [Vec4::ZERO; FogCloud::MAX_BLOBS];
         for (packed, blob) in self.params.blobs.iter_mut().zip(cloud.blobs()) {

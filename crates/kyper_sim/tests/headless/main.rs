@@ -19,6 +19,7 @@ mod depots;
 mod determinism;
 mod drilling;
 mod flight;
+mod gas;
 mod guard_probes;
 mod guard_scouts;
 mod guards;

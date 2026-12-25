@@ -1,6 +1,6 @@
 # Substances
 
-How Brack, Halcene and Morvane look (PLAN §6.2, §6.4, §12.2), 2026-12-24. All at Retina scale
+How Brack, Halcene, Morvane and the gas Ethrine look (PLAN §6.2, §6.4, §12.2), 2026-12-24. All at Retina scale
 except `rocks_in_match.png` and `trade.png`, with `KYPER_QUICKSTART=1 KYPER_NO_AI=1 KYPER_SEED=6`.
 
 - `rocks_starlight.png`, `rocks_shadow.png`: the same six rocks in the star's light and in the
@@ -15,3 +15,7 @@ except `rocks_in_match.png` and `trade.png`, with `KYPER_QUICKSTART=1 KYPER_NO_A
 - `machines.png`: a synthesizer with its tanks of Brack and Halcene, canisters, and a compressing
   rig on a rock with Brack (`KYPER_RIG=compressing KYPER_SYNTHESIZER=-9,-8,4`).
 - `trade.png`: icons and names, the frames and names in the class colours (§12.2).
+- `gas_vented.png` (2026-12-25): 90 units of Ethrine, 0.6, 1.5, 4 and 9 s after shots opened the rock, with
+  `KYPER_SEED=7 KYPER_SHIP_AT=0,0 KYPER_AIM=0,1 KYPER_ROCKS="0,13,5,ethrine;13,2,4" KYPER_HOLD=fire@2.5-3`.
+- `gas_found.png` (likewise): a puff in the headlight beside a gas rock that a prospector found,
+  with its callout, and an arrow with a ring to another one.

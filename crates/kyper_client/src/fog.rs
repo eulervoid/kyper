@@ -63,17 +63,26 @@ fn show_fog_style(
     }
 }
 
-/// A cloud that changed (smoke thickening or thinning out) changes its material. Its blobs
-/// stay where they are, so its box still fits.
+/// A cloud that changed (smoke thickening or thinning out, gas that drifts and spreads) changes
+/// its material and the box round it.
 fn update_fog_visuals(
-    clouds: Query<(&FogCloud, &MeshMaterial3d<FogMaterial>), Changed<FogCloud>>,
+    mut clouds: Query<(&FogCloud, &MeshMaterial3d<FogMaterial>, &mut Transform), Changed<FogCloud>>,
     mut materials: ResMut<Assets<FogMaterial>>,
 ) {
-    for (cloud, material) in &clouds {
+    for (cloud, material, mut transform) in &mut clouds {
+        transform.set_if_neq(cloud_box(cloud));
         if let Some(mut material) = materials.get_mut(&material.0) {
             material.set_blobs(cloud);
         }
     }
+}
+
+/// Puts a cube of 1 m round `cloud`.
+fn cloud_box(cloud: &FogCloud) -> Transform {
+    let bounds = cloud.bounds();
+    let height = FOG_TOP - FOG_BOTTOM;
+    Transform::from_translation(bounds.center().extend(FOG_BOTTOM + height * 0.5))
+        .with_scale(bounds.size().extend(height))
 }
 
 fn add_fog_visuals(
@@ -96,10 +105,9 @@ fn add_fog_visuals(
         bounds.min,
         bounds.max
     );
-    let height = FOG_TOP - FOG_BOTTOM;
     commands.entity(add.entity).insert((
-        Mesh3d(meshes.add(Cuboid::new(bounds.width(), bounds.height(), height))),
+        Mesh3d(meshes.add(Cuboid::from_length(1.0))),
         MeshMaterial3d(materials.add(FogMaterial::new(&grid, &scene_buffers, &noise, cloud))),
-        Transform::from_translation(bounds.center().extend(FOG_BOTTOM + height * 0.5)),
+        cloud_box(cloud),
     ));
 }

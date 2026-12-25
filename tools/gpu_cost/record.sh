@@ -12,6 +12,8 @@ mkdir -p $2
 out=${2:A}
 runs=${3:-2}
 
+# In seed 6's big fog bank, by rocks and a megastructure: the start of a match shows no fog.
+bank="KYPER_SHIP_AT=-45,155"
 # SCALE 2 is 2560x1440, 3 is 4K.
 typeset -A settings=(
   1440p_full        "KYPER_SCREENSHOT_SCALE=2"
@@ -26,6 +28,12 @@ typeset -A settings=(
   4k_eco_split      "KYPER_SCREENSHOT_SCALE=3 KYPER_QUICKSTART_PLAYERS=2 KYPER_GRAPHICS=eco"
   4k_full_no_fog    "KYPER_SCREENSHOT_SCALE=3 KYPER_NO_FOG=1"
   4k_full_half      "KYPER_SCREENSHOT_SCALE=3 KYPER_RENDER_SCALE=50"
+  1440p_full_bank         "KYPER_SCREENSHOT_SCALE=2 $bank"
+  4k_full_bank            "KYPER_SCREENSHOT_SCALE=3 $bank"
+  4k_full_bank_no_fog     "KYPER_SCREENSHOT_SCALE=3 $bank KYPER_NO_FOG=1"
+  4k_full_bank_fight      "KYPER_SCREENSHOT_SCALE=3 $bank KYPER_HOLD=fire KYPER_GRAPPLERS=3"
+  4k_full_split_bank      "KYPER_SCREENSHOT_SCALE=3 $bank KYPER_QUICKSTART_PLAYERS=2"
+  4k_eco_bank             "KYPER_SCREENSHOT_SCALE=3 $bank KYPER_GRAPHICS=eco"
 )
 chosen=(${@:4})
 (( $#chosen )) || chosen=(${(ko)settings})

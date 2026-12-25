@@ -62,7 +62,7 @@ pub enum FogKind {
     /// for a few seconds. Never placed with the match.
     Smoke,
     /// Gas out of a rock ([`crate::gas`]): a puff a few metres across or a plume of up to about
-    /// 25 m, which drifts, spreads and thins out within seconds. Never placed with the match.
+    /// 35 m, which drifts, spreads and thins out within seconds. Never placed with the match.
     Gas,
 }
 

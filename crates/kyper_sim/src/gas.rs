@@ -55,8 +55,9 @@ impl Default for GasConfig {
             pocket_units: 60..=120,
             puff_gap_secs: 20.0..=40.0,
             puff_units: 6,
-            // A puff reaches 3 m and lasts 4 s, a pocket's gas 9–13 m and 12–17 s.
-            plume_reach: 1.2,
+            // A puff reaches 4.4 m, its thin rim included, and lasts 4 s; a pocket's gas 14–20 m and
+            // 12–17 s.
+            plume_reach: 1.8,
             plume_secs: 1.6,
         }
     }
@@ -98,6 +99,10 @@ const PLUME_RISE: f32 = 0.12;
 /// How big a plume is as it comes out, as a share of its full size.
 const PLUME_START_SIZE: f32 = 0.25;
 
+/// How far the middle of a plume is from where it came out, as a share of its reach: near enough
+/// that it still touches the rock.
+const PLUME_DRIFT: f32 = 0.6;
+
 impl GasPlume {
     fn new(units: u32, tick: u64, leak: Leak, rng: &mut SimRng) -> Self {
         Self {
@@ -126,8 +131,8 @@ impl GasPlume {
         let spread = 1.0 - (1.0 - age).powi(3);
         let full_reach = config.plume_reach * (self.units as f32).sqrt();
         let reach = full_reach * (PLUME_START_SIZE + (1.0 - PLUME_START_SIZE) * spread);
-        let strength = (age / PLUME_RISE).min(1.0) * (1.0 - age);
-        let middle = self.origin + self.outward * reach + self.velocity * secs;
+        let strength = (age / PLUME_RISE).min(1.0) * (1.0 - age * age);
+        let middle = self.origin + self.outward * reach * PLUME_DRIFT + self.velocity * secs;
         let blobs = self
             .blobs
             .iter()

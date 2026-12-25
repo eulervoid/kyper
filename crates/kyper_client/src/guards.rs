@@ -629,20 +629,6 @@ fn compass(offset: Vec2) -> &'static str {
     POINTS[index % 8]
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn compass_points_go_round_from_north() {
-        assert_eq!(compass(Vec2::Y), "N");
-        assert_eq!(compass(Vec2::X), "E");
-        assert_eq!(compass(Vec2::new(1.0, 1.0)), "NE");
-        assert_eq!(compass(Vec2::NEG_X), "W");
-        assert_eq!(compass(Vec2::new(-1.0, -1.0)), "SW");
-    }
-}
-
 /// Where a scout's pulse is (0 at its flash, towards 1 as it fades), while it signals.
 pub fn signal_pulse(scout: &GuardScout, tick: u64) -> Option<f32> {
     match *scout {
@@ -851,5 +837,19 @@ fn notice_scout_signals(
                 color: GUARD_ACCENT,
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compass_points_go_round_from_north() {
+        assert_eq!(compass(Vec2::Y), "N");
+        assert_eq!(compass(Vec2::X), "E");
+        assert_eq!(compass(Vec2::new(1.0, 1.0)), "NE");
+        assert_eq!(compass(Vec2::NEG_X), "W");
+        assert_eq!(compass(Vec2::new(-1.0, -1.0)), "SW");
     }
 }

@@ -777,7 +777,7 @@ fn lead_direction(offset: Vec2, velocity: Vec2, speed: f32) -> Vec2 {
     let b = 2.0 * offset.dot(velocity);
     let c = offset.length_squared();
     let time = if a.abs() < 1e-6 {
-        (b < 0.0).then(|| -c / b)
+        (b < 0.0).then_some(-c / b)
     } else {
         let discriminant = b * b - 4.0 * a * c;
         (discriminant >= 0.0)

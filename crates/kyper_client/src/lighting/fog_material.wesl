@@ -5,7 +5,8 @@ import bevy_pbr::{
         forward_io::VertexOutput,
         mesh_view_bindings::{globals, lights, view},
         mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
-        shadows::fetch_directional_shadow,
+        shadow_sampling::sample_shadow_map_hardware,
+        shadows::{get_cascade_index, world_to_directional_light_local},
         view_transformations::{frag_coord_to_ndc, position_ndc_to_world},
     },
     prepass::utils::prepass_depth,
@@ -37,14 +38,11 @@ struct FogParams {
 @group(constants::MATERIAL_BIND_GROUP) @binding(123) var media_grid: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(124) var media_grid_sampler: sampler;
 
-/// Samples along each view ray through the layer. TAA averages their jitter (`pixel_jitter`)
-/// into a smooth march; without it (Eco, `GraphicsMode`), fewer steps show as grain. The
-/// temporal shadow filter tells the two apart: it goes with TAA, while `TEMPORAL_JITTER` stays
-/// defined after a switch from Full to Eco, as Bevy leaves `TemporalJitter` on the camera.
-@if(SHADOW_FILTER_METHOD_TEMPORAL)
-const STEPS: i32 = 8;
-@else
-const STEPS: i32 = 14;
+/// Samples along each view ray through the layer, in the middle of its steps: the fog changes
+/// so smoothly with height that a few of them do. Jittered, they took 8 steps with TAA and 14
+/// without it (Eco) to hide the grain. Only the star's shadow has hard edges, so it alone is
+/// jittered (`star_unshadowed_along`).
+const STEPS: i32 = 6;
 /// Extinction (per m) where the cloud is at its thickest.
 const EXTINCTION: f32 = 0.55;
 /// A light, slightly blue grey (against the star's warm white): the share of the light the
@@ -108,6 +106,17 @@ fn cloud_shape(point: vec2<f32>) -> f32 {
     return min(density, 1.0 + DENSITY_KNEE) - over * over / (4.0 * DENSITY_KNEE);
 }
 
+/// The cloud shape at the share `along` (0..1) of a view ray, from its values `shapes` at the
+/// ray's start, middle and end: a parabola through them. A ray crosses the layer within a few
+/// metres, over which the blobs' smooth bumps hardly stray from it.
+fn shape_along(shapes: vec3<f32>, along: f32) -> f32 {
+    return dot(shapes, vec3(
+        (1.0 - along) * (1.0 - 2.0 * along),
+        4.0 * along * (1.0 - along),
+        along * (2.0 * along - 1.0),
+    ));
+}
+
 /// Where `point` lies in the noise texture's billows (1 = the texture's size): turned so x
 /// runs along the wind, stretched along it, squashed vertically so it reads as layers, and
 /// drifting with the wind.
@@ -161,10 +170,25 @@ fn self_shadow_depth(point: vec3<f32>, towards_star: vec3<f32>, time: f32, shape
     return depth * LIGHT_STEP_LENGTH * EXTINCTION * SELF_SHADOW;
 }
 
+/// How much thicker than its shape the cloud is in its clumps.
+const CLUMPS_GAIN: f32 = 1.5;
+
 /// How thick the cloud is at large scale: its shape, thicker in clumps and thinner
 /// between them, so the thin stretches break up into holes and gaps.
 fn clumped_shape(shape: f32, noise: FogNoise) -> f32 {
-    return shape * (0.5 + 1.0 * smoothstep(0.25, 0.75, noise.clumps));
+    return shape * mix(0.5, CLUMPS_GAIN, smoothstep(0.25, 0.75, noise.clumps));
+}
+
+/// The height of the cloud's billowing top where it is `clumped` thick (`clumped_shape`) and
+/// its billows are `billows`.
+fn cloud_top(clumped: f32, billows: f32) -> f32 {
+    return params.bottom + (params.top - params.bottom) * (0.4 + 0.6 * min(clumped, 1.0)) * (0.55 + 0.45 * billows);
+}
+
+/// The highest the cloud's top gets where its shape is `shape`, whatever the noise: above it
+/// there is no fog, so no noise to read.
+fn highest_top(shape: f32) -> f32 {
+    return cloud_top(CLUMPS_GAIN * shape, 1.0);
 }
 
 struct FogDensity {
@@ -188,7 +212,7 @@ fn fog_density(point: vec3<f32>, shape: f32, noise: FogNoise) -> FogDensity {
     let eroded = smoothstep(threshold - EROSION_SOFTNESS, threshold + EROSION_SOFTNESS, noise.billows) * clumped;
     // Inside, the billows are denser than the gaps between them.
     let billowed = eroded * (0.35 + 1.3 * smoothstep(0.3, 0.75, noise.billows));
-    let top = params.bottom + (params.top - params.bottom) * (0.4 + 0.6 * min(clumped, 1.0)) * (0.55 + 0.45 * noise.billows);
+    let top = cloud_top(clumped, noise.billows);
     let height = (point.z - params.bottom) / max(top - params.bottom, 1e-3);
     let density = min(billowed, 1.5) * (1.0 - smoothstep(0.55, 1.0, height)) * smoothstep(-0.05, 0.15, height);
     return FogDensity(density, saturate(height));
@@ -210,18 +234,38 @@ fn fog_tint(point: vec2<f32>, time: f32) -> vec3<f32> {
 
 /// The share of the star's light that reaches `point` past the solid bodies: Bevy's star
 /// shadow map, so a rock's shadow cuts through the cloud at the right height. 1 without its
-/// shadow map.
-fn star_unshadowed(point: vec3<f32>, towards_star: vec3<f32>, frag_coord: vec2<f32>) -> f32 {
-    if (lights.directional_lights[0].flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) == 0u {
+/// shadow map. One filtered read (as `fetch_directional_shadow` without PCSS): the star is so
+/// low that the shadow shifts by metres from step to step, so the march softens its edge by
+/// itself, and PCSS (16 reads) looks the same.
+fn star_unshadowed(point: vec3<f32>, towards_star: vec3<f32>) -> f32 {
+    let star = &lights.directional_lights[0];
+    if ((*star).flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) == 0u {
         return 1.0;
     }
     let view_z = (view.view_from_world * vec4(point, 1.0)).z;
-    return fetch_directional_shadow(0u, vec4(point, 1.0), towards_star, view_z, frag_coord);
+    let cascade = get_cascade_index(0u, view_z);
+    if cascade >= (*star).num_cascades {
+        return 1.0;
+    }
+    let bias = (*star).shadow_normal_bias * (*star).cascades[cascade].texel_size + (*star).shadow_depth_bias;
+    let in_map = world_to_directional_light_local(0u, cascade, vec4(point + bias * towards_star, 1.0));
+    // Outside the map.
+    if in_map.w == 0.0 {
+        return 1.0;
+    }
+    return sample_shadow_map_hardware(in_map.xy, in_map.z, i32((*star).depth_texture_base_index + cascade));
 }
 
-/// Interleaved gradient noise: a per-pixel offset for the march, so its steps don't show
-/// as bands. It shifts every frame (by the golden ratio, so frames in a row differ most),
-/// and TAA averages the offsets into a smooth march, also where a rock cuts it short.
+/// `star_unshadowed` over the march step of `step` around `point`: two reads, half a step
+/// apart, so the shadow's edges don't show as a band per step. `jitter` (0..1) shifts them.
+fn star_unshadowed_along(point: vec3<f32>, step: vec3<f32>, towards_star: vec3<f32>, jitter: f32) -> f32 {
+    let first = star_unshadowed(point + step * 0.5 * (jitter - 1.0), towards_star);
+    let second = star_unshadowed(point + step * 0.5 * jitter, towards_star);
+    return 0.5 * (first + second);
+}
+
+/// Interleaved gradient noise: a per-pixel offset (0..1) for the star's shadow. It shifts every
+/// frame (by the golden ratio, so frames in a row differ most), and TAA averages the offsets.
 fn pixel_jitter(frag_coord: vec2<f32>) -> f32 {
     let pattern = fract(52.9829189 * fract(dot(frag_coord, vec2(0.06711056, 0.00583715))));
     return fract(pattern + 0.618034 * f32(globals.frame_count % 64u));
@@ -246,6 +290,14 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     if march_length <= 0.0 {
         discard;
     }
+    let shapes = vec3(
+        cloud_shape(entry.xy),
+        cloud_shape(entry.xy + direction.xy * (0.5 * march_length)),
+        cloud_shape(entry.xy + direction.xy * march_length),
+    );
+    if all(shapes <= vec3(0.0)) {
+        discard;
+    }
 
     // The view drawing this, and the star (none: the fog is lit by the lamps alone).
     let view = view_index();
@@ -267,12 +319,13 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     }
     var transmittance = 1.0;
     var light = vec3(0.0);
-    var t = step_length * pixel_jitter(mesh.position.xy);
+    let shadow_jitter = pixel_jitter(mesh.position.xy);
+    var t = 0.5 * step_length;
     for (var i = 0; i < STEPS; i++) {
         let point = entry + direction * t;
+        let shape = shape_along(shapes, t / march_length);
         t += step_length;
-        let shape = cloud_shape(point.xy);
-        if shape <= 0.0 {
+        if shape <= 0.0 || point.z >= highest_top(shape) {
             continue;
         }
         let noise = fog_noise(point, time);
@@ -291,7 +344,7 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
         if has_star {
             let star_depth = mix(star_depth_at.x, star_depth_at.y, saturate((t - step_length) / march_length));
             let depth = FOG_ABSORPTION * star_depth + self_shadow_depth(point, towards_star, time, shape, noise);
-            star_reach = star_unshadowed(point, towards_star, mesh.position.xy) * media_self_shadow(depth);
+            star_reach = star_unshadowed_along(point, direction * step_length, towards_star, shadow_jitter) * media_self_shadow(depth);
         }
         let ambient = AMBIENT_GAIN * mix(AMBIENT_DEPTH_FLOOR, 1.0, sample.height) * params.ambient_color;
         let lit = media_light(params.star_color, star_reach, here.rgb, LAMP_GAIN, ambient);

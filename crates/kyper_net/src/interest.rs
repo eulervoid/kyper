@@ -65,6 +65,8 @@ pub(crate) fn plugin(app: &mut App) {
         PostUpdate,
         (update_interest, rebroadcast_inputs_to_viewers)
             .chain()
+            // A frame without a tick changes nothing in the world, and nothing is replicated in it.
+            .run_if(resource_changed::<SimTick>)
             .before(ReplicationSystems::Send),
     );
 }
@@ -221,8 +223,16 @@ impl NoiseItem<'_, '_> {
     }
 }
 
+/// Whether the light or beam of `entity` is checked for showing in a frame whose last tick is
+/// `tick`, the last of `ticks_passed` since the previous check. They take turns, so each tick
+/// checks a share of them.
+fn showing_check_due(entity: Entity, tick: u64, ticks_passed: u64) -> bool {
+    (tick + u64::from(entity.index_u32())) % SHOWING_CHECK_TICKS < ticks_passed
+}
+
 fn update_interest(
     tick: Res<SimTick>,
+    mut last_tick: Local<u64>,
     light: Res<LightConfig>,
     beam_config: Res<BeamConfig>,
     mut links: Query<(Entity, &mut Interest), With<ClientVisibility>>,
@@ -243,10 +253,10 @@ fn update_interest(
     mut commands: Commands,
 ) {
     let reveal_radius = light.sensor_radius + INTEREST_MARGIN;
-    // They take turns, so each tick checks a share of them.
-    let check_due = |entity: Entity| {
-        (tick.0 + u64::from(entity.index_u32())).is_multiple_of(SHOWING_CHECK_TICKS)
-    };
+    // A slow frame holds several ticks.
+    let ticks_passed = tick.0.saturating_sub(*last_tick);
+    *last_tick = tick.0;
+    let check_due = |entity: Entity| showing_check_due(entity, tick.0, ticks_passed);
     for (link, mut interest) in &mut links {
         let ships: Vec<(Entity, Vec2, &Sight)> = own_ships
             .iter()
@@ -483,6 +493,24 @@ mod tests {
             hearing_range(&mut world, using(ItemKind::WarpBeacon)),
             Some(NoiseKind::GatheringSpace.hearing_range())
         );
+    }
+
+    /// However many ticks the frames hold, each entity is checked once in every
+    /// [`SHOWING_CHECK_TICKS`], or in every frame if that holds more.
+    #[test]
+    fn slow_frames_skip_no_check() {
+        let mut world = World::new();
+        let entities = [(); 8].map(|_| world.spawn_empty().id());
+        for ticks_per_frame in 1..=6 {
+            for entity in entities {
+                let checks = (1..=SHOWING_CHECK_TICKS)
+                    .filter(|frame| {
+                        showing_check_due(entity, 100 + frame * ticks_per_frame, ticks_per_frame)
+                    })
+                    .count() as u64;
+                assert_eq!(checks, ticks_per_frame.min(SHOWING_CHECK_TICKS));
+            }
+        }
     }
 
     #[test]

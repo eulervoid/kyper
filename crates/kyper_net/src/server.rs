@@ -151,9 +151,12 @@ fn publish_match(
     }
 }
 
+/// Mirrors the match's settings on the session entity when they change or it is new.
 fn publish_settings(settings: Res<MatchSettings>, mut sessions: Query<&mut ServerSettings>) {
     for mut session in &mut sessions {
-        session.set_if_neq(ServerSettings(settings.clone()));
+        if settings.is_changed() || session.is_added() {
+            session.set_if_neq(ServerSettings(settings.clone()));
+        }
     }
 }
 

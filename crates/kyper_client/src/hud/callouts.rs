@@ -33,6 +33,7 @@ use crate::GameState;
 use crate::bindings::{ShipAction, ShipBindings};
 use crate::button_labels::{ButtonCap, ButtonCaps};
 use crate::camera::{PlayerView, ViewUi};
+use crate::hud::place_node;
 use crate::icons::{Icon, IconNode, accent_color};
 use crate::input::{ControlledShip, InventoryWorld};
 use crate::inventory_overlay::{InventoryOverlay, OverlayNodes};
@@ -564,13 +565,11 @@ fn update_callouts(
             }
             // Hidden outside its own view, so it can't show in the other half of a split
             // screen.
-            let Some(screen) = project(thing).filter(in_view) else {
-                node.display = Display::None;
+            let screen = project(thing).filter(in_view);
+            place_node(&mut node, screen);
+            let Some(screen) = screen else {
                 continue;
             };
-            node.display = Display::Flex;
-            node.left = px(screen.x);
-            node.top = px(screen.y);
             let offset = screen - ship_screen;
             callout.side = side_for(offset.x, Some(callout.side));
             callout.rise = rise_for(offset.y, Some(callout.rise));

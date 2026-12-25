@@ -13,6 +13,7 @@ use avian2d::prelude::*;
 use bevy::prelude::*;
 
 use crate::beam::TractorBeam;
+use crate::breakup::{Breakable, Breakup};
 use crate::clamp::Clamp;
 use crate::drill::DrillConfig;
 use crate::explosion::Explosion;
@@ -170,6 +171,7 @@ pub(crate) fn plugin(app: &mut App) {
         })
         .add_observer(shot_noise)
         .add_observer(explosion_noise)
+        .add_observer(transport_end_noise)
         .add_observer(ship_end_noise);
 }
 
@@ -255,6 +257,21 @@ fn explosion_noise(
     explosions: Query<&Position>,
 ) {
     if let (true, Ok(position)) = (role.is_authoritative(), explosions.get(add.entity)) {
+        noises.make(NoiseKind::Explosion, add.entity, position.0, *tick);
+    }
+}
+
+/// A transport shot down explodes; other break-ups are only heard by players.
+fn transport_end_noise(
+    add: On<Add<Breakup>>,
+    role: Res<SimRole>,
+    tick: Res<SimTick>,
+    mut noises: ResMut<Noises>,
+    breakups: Query<(&Breakup, &Position)>,
+) {
+    if let (true, Ok((breakup, position))) = (role.is_authoritative(), breakups.get(add.entity))
+        && breakup.of == Breakable::Transport
+    {
         noises.make(NoiseKind::Explosion, add.entity, position.0, *tick);
     }
 }

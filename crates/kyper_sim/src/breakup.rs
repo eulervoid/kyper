@@ -1,17 +1,18 @@
-//! Break-ups: how anything small enough to vanish when it is destroyed (drones, probes, nests,
-//! canisters, ...) leaves behind what broke, where, how big it was and how it was moving, for
+//! Break-ups: how anything that vanishes when it is destroyed (drones, probes, nests, canisters,
+//! transports, ...) leaves behind what broke, where, how big it was and how it was moving, for
 //! the clients to show it coming apart (PLAN §6.6).
 //!
 //! - What breaks up requires a [`Breakable`]. That is all a new kind of thing needs here; the
 //!   client's effect for it follows from the exhaustive match on the enum.
 //! - What goes out with a blast (mines, seekers) leaves an
 //!   [`Explosion`](crate::explosion::Explosion) instead, and ships ([`crate::ship_end`]),
-//!   transports, the arena's sentries and rocks have ends of their own.
+//!   the arena's sentries and rocks have ends of their own.
 //! - A [`Breakup`] is a short-lived entity rather than a message, for the same reasons as an
 //!   `Explosion`. A client can't go by the thing's despawn: things also despawn there when its
 //!   ships stop perceiving them, when a battery runs flat and when the match ends.
 //! - Its sparks light it up for as long as it lasts: anyone with line of sight to the spot sees
-//!   it (PLAN §7.3), nobody else does.
+//!   it (PLAN §7.3), nobody else does. Only a transport's is seen by everyone, like the transport,
+//!   and heard as far as an explosion, as the clients show it as one.
 
 use std::f32::consts::PI;
 
@@ -30,7 +31,8 @@ use crate::{SimSet, SimTick, is_authoritative};
 pub const BREAKUP_TICKS: u64 = 32;
 
 /// How far (m) a break-up can be heard, by players only: it is no
-/// [`NoiseKind`](crate::noise::NoiseKind), as the shots and explosions that break things are.
+/// [`NoiseKind`](crate::noise::NoiseKind), as the shots and explosions that break things are. A transport's is a
+/// [`NoiseKind::Explosion`](crate::noise::NoiseKind::Explosion).
 pub const BREAKUP_HEARING_RANGE: f32 = 50.0;
 
 /// What breaks up when it is destroyed, required by the component that makes it what it is.
@@ -56,6 +58,8 @@ pub enum Breakable {
     GuardScout,
     /// The empty derelict of a destroyed ship ([`crate::ship_end`]).
     DerelictShip,
+    /// Goes up in a big explosion, with the ship in its arms.
+    Transport,
 }
 
 /// Something broke up here, at its `Position`.

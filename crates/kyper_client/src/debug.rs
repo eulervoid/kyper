@@ -118,7 +118,7 @@
 //! first local ship, a row for each: the next one along every 0.15 s, so one screenshot shows a
 //! burst at every age (`nest`, `canister`, `mining_rig`, `canister_depot`, `synthesizer`,
 //! `collector`, `probe`, `decoy`, `guard_probe`,
-//! `guard_scout`; local matches only).
+//! `guard_scout`, `transport`; local matches only).
 //! `KYPER_SHIP_ENDS=<dx>,<dy>,<secs>` puts a ship of every end that far (m) from the first local
 //! ship and destroys them `secs` into the match, 8 m apart along x: a derelict, an explosion and a
 //! Guard ship's derelict, all drifting to the right with 40 units aboard (local matches only).
@@ -137,7 +137,8 @@
 //! ship, to look at shields being hit and recharged, or to dock (`KYPER_AIM=0,1
 //! KYPER_HOLD=beam,interact@1.5-1.6` from behind it); `KYPER_TRANSPORT_AT=<x>,<y>,<secs>` has it
 //! warp in after that long, and `KYPER_TRANSPORT_LOAD=<units>` puts Brack aboard, to
-//! see how full it is (204 is full; local matches only).
+//! see how full it is (204 is full; local matches only). `KYPER_TRANSPORT_DOWN=<secs>` shoots
+//! down every transport that long into the match, with a ship aboard if it has docked by then.
 //! `KYPER_NOTICES=1` keeps the longest notices showing in every view's notice area, and
 //! the longest salvage and canister prompts in its prompt slot, to check that nothing in
 //! the HUD draws over anything else.
@@ -416,6 +417,14 @@ pub fn plugin(app: &mut App) {
             .run_if(in_state(MatchState::Running))
             .run_if(is_authoritative)
             .run_if(|| std::env::var_os("KYPER_TRANSPORT_AT").is_some()),
+    )
+    .add_systems(
+        FixedUpdate,
+        shoot_down_transports_once
+            .before(SimSet::Damage)
+            .run_if(in_state(MatchState::Running))
+            .run_if(is_authoritative)
+            .run_if(|| std::env::var_os("KYPER_TRANSPORT_DOWN").is_some()),
     )
     .add_systems(
         OnEnter(MatchState::Running),
@@ -1567,6 +1576,38 @@ fn spawn_own_transport(
         });
 }
 
+/// `KYPER_TRANSPORT_DOWN`, see the module docs.
+fn shoot_down_transports_once(
+    mut is_done: Local<bool>,
+    tick: Res<SimTick>,
+    running: Res<RunningMatch>,
+    mut transports: Query<(Entity, &Position, &mut Shield), With<Transport>>,
+    mut damage: MessageWriter<kyper_sim::health::Damage>,
+) {
+    let value = std::env::var("KYPER_TRANSPORT_DOWN").unwrap_or_default();
+    let Ok(secs) = value.trim().parse::<f32>() else {
+        warn!("KYPER_TRANSPORT_DOWN: {value:?} is no number of seconds");
+        return;
+    };
+    let match_ticks = tick.0.saturating_sub(running.start_tick);
+    if *is_done || (match_ticks as f32) < secs * kyper_sim::TICK_HZ as f32 {
+        return;
+    }
+    *is_done = true;
+    for (transport, position, mut shield) in &mut transports {
+        shield.charge = 0.0;
+        damage.write(kyper_sim::health::Damage {
+            target: transport,
+            amount: 1e6,
+            point: position.0,
+            direction: Vec2::X,
+            area: HitArea::Point,
+            kind: kyper_sim::health::DamageKind::Force,
+            source: None,
+        });
+    }
+}
+
 /// How far [`show_ship_ends`] got.
 #[derive(Default)]
 enum ShipEndsShown {
@@ -1690,6 +1731,7 @@ fn line_up_breakups(
             "decoy" => (Breakable::Decoy, 0.3),
             "guard_probe" => (Breakable::GuardProbe, 0.55),
             "guard_scout" => (Breakable::GuardScout, 0.5),
+            "transport" => (Breakable::Transport, 3.5),
             _ => continue,
         };
         let until_tick = tick.0 + BREAKUP_TICKS;

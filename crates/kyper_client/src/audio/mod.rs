@@ -1268,7 +1268,7 @@ fn play_sim_explosions(
 }
 
 /// Something built breaking up: the clang of its hull, lower the bigger it is, and the crackle
-/// of its electronics going out if it had any. Heard whether or not the spot is in sight.
+/// of its electronics going out if it had any. A transport explodes on top. Heard whether or not the spot is in sight.
 fn play_breakups(
     breakups: Query<(Entity, &Breakup, &Position), Added<Breakup>>,
     mut sounds: OneShots,
@@ -1289,6 +1289,11 @@ fn play_breakups(
             Breakable::ShipPart => (1.0, 0.75, Some(1.1)),
             Breakable::Nest => (1.0, 0.5, None),
             Breakable::DerelictShip => (0.9, 0.55, None),
+            Breakable::Transport => {
+                // Deeper than a ship's.
+                sounds.play_explosion(position.0, seed, 0.55);
+                (1.0, 0.4, Some(0.8))
+            }
         };
         sounds.play(
             SoundFile::Breakup,

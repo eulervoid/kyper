@@ -34,6 +34,7 @@ use bevy::{
 use serde::{Deserialize, Serialize};
 
 use crate::arena::{ArenaConfig, ArenaPart};
+use crate::breakup::Breakable;
 use crate::canister::Canister;
 use crate::docking::{
     DockingConfig, DockingStage, carry_callers, cover_ships_in_arms, run_docking,
@@ -185,7 +186,7 @@ fn container_areas(half_size: Vec2) -> [Rect; CONTAINERS] {
 #[derive(Component, Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 #[component(map_entities)]
-#[require(DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
+#[require(Breakable = Breakable::Transport, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 pub struct Transport {
     /// The ship that called it. Only the caller can dock with it.
     pub caller: Entity,
@@ -1402,7 +1403,8 @@ pub(crate) fn breach_containers(
 }
 
 /// A destroyed transport spills what its intact containers hold; a caller aboard goes down
-/// with it.
+/// with it. What the clients show of it is its [`Breakup`](crate::breakup::Breakup), also for
+/// the ship aboard.
 pub(crate) fn shoot_down_transports(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,

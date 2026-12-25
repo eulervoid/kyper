@@ -20715,23 +20715,23 @@ fn pilots_think_on_different_ticks() {
 }
 
 /// How long the ticks of a match with 8 AI ships take, above all the slowest, which an average
-/// hides: the whole tick, and [`SimSet::Input`] by itself, which without Guards is next to only
-/// the pilots. Plays the first `KYPER_TICK_COST_SECS` (60) of the matches of 3 seeds, each 3
-/// times over, and counts for each tick the shortest time it took: the simulation repeats
-/// exactly, what else the machine does meanwhile doesn't. The digest tells whether a change
-/// left the matches as they were. Run with `--release -- --ignored --nocapture`.
+/// hides: the whole tick, and each of its parts by itself ([`TICK_PARTS`]; without Guards,
+/// [`SimSet::Input`] is next to only the pilots). Below them, the slowest ticks part by part,
+/// and how many rocks were carved in them. Plays the first `KYPER_TICK_COST_SECS` (60) of the
+/// matches of 3 seeds, each 3 times over, and counts for each tick the shortest time it took:
+/// the simulation repeats exactly, what else the machine does meanwhile doesn't. The digest
+/// tells whether a change left the matches as they were. Run with
+/// `--release -- --ignored --nocapture`.
 #[test]
 #[ignore]
 fn slowest_ticks() {
     const REPEATS: u32 = 3;
+    const SLOWEST_SHOWN: usize = 5;
     let secs: u32 = std::env::var("KYPER_TICK_COST_SECS")
         .ok()
         .and_then(|secs| secs.parse().ok())
         .unwrap_or(60);
-    println!(
-        "{:<8}{:<8}{:>10}{:>10}{:>10}{:>10}  (ms)",
-        "seed", "", "mean", "99 %", "99.9 %", "slowest"
-    );
+    let ms = |time: Duration| format!("{:.2}", time.as_secs_f64() * 1e3);
     for seed in 1..=3 {
         let (mut costs, digest) = time_ticks(seed, secs * 64);
         for _ in 1..REPEATS {
@@ -20739,16 +20739,25 @@ fn slowest_ticks() {
             assert_eq!(digest, digest_again, "seed {seed} plays out the same");
             for (cost, again) in costs.iter_mut().zip(again) {
                 cost.whole = cost.whole.min(again.whole);
-                cost.pilots = cost.pilots.min(again.pilots);
+                for (part, again) in cost.parts.iter_mut().zip(again.parts) {
+                    *part = (*part).min(again);
+                }
             }
         }
+        println!(
+            "{:<13}{:>8}{:>8}{:>8}{:>8}  (ms)",
+            format!("seed {seed}"),
+            "mean",
+            "99 %",
+            "99.9 %",
+            "slowest"
+        );
         let row = |label: &str, mut times: Vec<Duration>| {
             times.sort();
             let mean = times.iter().sum::<Duration>() / times.len() as u32;
             let quantile = |share: f64| times[((times.len() - 1) as f64 * share) as usize];
-            let ms = |time: Duration| format!("{:.2}", time.as_secs_f64() * 1e3);
             println!(
-                "{seed:<8}{label:<8}{:>10}{:>10}{:>10}{:>10}",
+                "{label:<13}{:>8}{:>8}{:>8}{:>8}",
                 ms(mean),
                 ms(quantile(0.99)),
                 ms(quantile(0.999)),
@@ -20756,14 +20765,47 @@ fn slowest_ticks() {
             );
         };
         row("tick", costs.iter().map(|cost| cost.whole).collect());
-        row("pilots", costs.iter().map(|cost| cost.pilots).collect());
-        println!("{seed:<8}digest {digest:016x}");
+        for (index, part) in TICK_PARTS.iter().enumerate() {
+            row(part, costs.iter().map(|cost| cost.parts[index]).collect());
+        }
+        let mut slowest: Vec<usize> = (0..costs.len()).collect();
+        slowest.sort_by_key(|&tick| std::cmp::Reverse(costs[tick].whole));
+        for &tick in slowest.iter().take(SLOWEST_SHOWN) {
+            let cost = &costs[tick];
+            let parts: Vec<String> = TICK_PARTS
+                .iter()
+                .zip(cost.parts)
+                .filter(|(_, took)| *took >= Duration::from_micros(100))
+                .map(|(part, took)| format!("{part} {}", ms(took)))
+                .collect();
+            println!(
+                "tick {tick}: {} ms, {} rocks carved; {}",
+                ms(cost.whole),
+                cost.rocks_carved,
+                parts.join(", ")
+            );
+        }
+        println!("digest {digest:016x}\n");
     }
 }
 
+/// What [`slowest_ticks`] times by itself: each [`SimSet`], and all of `FixedPostUpdate`.
+const TICK_PARTS: [&str; 9] = [
+    "Input",
+    "Control",
+    "Hazards",
+    "Beams",
+    "Projectiles",
+    "Damage",
+    "Destruction",
+    "Gameplay",
+    "physics",
+];
+
 struct TickCost {
     whole: Duration,
-    pilots: Duration,
+    parts: [Duration; TICK_PARTS.len()],
+    rocks_carved: u32,
 }
 
 /// Plays `ticks` of a match with 8 AI ships and returns what each took, and a digest of where
@@ -20773,10 +20815,19 @@ fn time_ticks(seed: u64, ticks: u32) -> (Vec<TickCost>, u64) {
     use std::time::Instant;
 
     #[derive(Resource)]
-    struct PilotTimer {
-        started: Instant,
-        took: Duration,
+    struct Stopwatch {
+        lap_started: Instant,
+        parts: [Duration; TICK_PARTS.len()],
+        rocks_carved: u32,
     }
+    let start = |mut stopwatch: ResMut<Stopwatch>| stopwatch.lap_started = Instant::now();
+    let end_of = |part: usize| {
+        move |mut stopwatch: ResMut<Stopwatch>| {
+            let now = Instant::now();
+            stopwatch.parts[part] = now - stopwatch.lap_started;
+            stopwatch.lap_started = now;
+        }
+    };
 
     let mut app = match_app(MatchSettings {
         ai_count: 8,
@@ -20784,20 +20835,35 @@ fn time_ticks(seed: u64, ticks: u32) -> (Vec<TickCost>, u64) {
         ..default()
     });
     app.insert_resource(MegastructureConfig::default())
-        .insert_resource(PilotTimer {
-            started: Instant::now(),
-            took: Duration::ZERO,
+        .insert_resource(Stopwatch {
+            lap_started: Instant::now(),
+            parts: default(),
+            rocks_carved: 0,
         })
-        .add_systems(
-            FixedUpdate,
-            (
-                (|mut timer: ResMut<PilotTimer>| timer.started = Instant::now())
-                    .before(SimSet::Input),
-                (|mut timer: ResMut<PilotTimer>| timer.took = timer.started.elapsed())
-                    .after(SimSet::Input)
-                    .before(SimSet::Control),
-            ),
-        );
+        .add_observer(
+            |_: On<Insert<AsteroidShape>>, mut stopwatch: ResMut<Stopwatch>| {
+                stopwatch.rocks_carved += 1;
+            },
+        )
+        .add_systems(FixedUpdate, start.before(SimSet::Input))
+        .add_systems(FixedLast, end_of(8));
+    let sets = [
+        SimSet::Input,
+        SimSet::Control,
+        SimSet::Hazards,
+        SimSet::Beams,
+        SimSet::Projectiles,
+        SimSet::Damage,
+        SimSet::Destruction,
+        SimSet::Gameplay,
+    ];
+    for (part, set) in sets.iter().enumerate() {
+        let end = end_of(part).after(set.clone());
+        match sets.get(part + 1) {
+            Some(next) => app.add_systems(FixedUpdate, end.before(next.clone())),
+            None => app.add_systems(FixedUpdate, end),
+        };
+    }
     for _ in 0..64 {
         app.update();
     }
@@ -20807,15 +20873,18 @@ fn time_ticks(seed: u64, ticks: u32) -> (Vec<TickCost>, u64) {
         .query_filtered::<&avian2d::prelude::Position, With<AiPilot>>();
     let mut costs = Vec::new();
     for _ in 0..ticks {
+        app.world_mut().resource_mut::<Stopwatch>().rocks_carved = 0;
         let started = Instant::now();
         app.update();
         let whole = started.elapsed();
         if match_state(&app) != MatchState::Running {
             break;
         }
+        let stopwatch = app.world().resource::<Stopwatch>();
         costs.push(TickCost {
             whole,
-            pilots: app.world().resource::<PilotTimer>().took,
+            parts: stopwatch.parts,
+            rocks_carved: stopwatch.rocks_carved,
         });
         for position in ships.iter(app.world()) {
             position.0.to_array().map(f32::to_bits).hash(&mut digest);

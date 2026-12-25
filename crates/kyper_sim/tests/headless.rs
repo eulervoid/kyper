@@ -20716,6 +20716,24 @@ fn a_collector_drone_is_shot_down_or_left_behind() {
     assert_eq!(pickups(&mut app), [Pickup::Item(ItemKind::CollectorDrone)]);
 }
 
+/// 8 pilots that choose their goals every 16 ticks do so on 8 different ones.
+#[test]
+fn pilots_think_on_different_ticks() {
+    let mut app = match_app(MatchSettings {
+        ai_count: 8,
+        seed: Some(1),
+        ..default()
+    });
+    app.update();
+    let interval = app.world().resource::<AiConfig>().think_interval_ticks as u64;
+    let mut pilots = app.world_mut().query::<&AiPilot>();
+    let turns: std::collections::HashSet<u64> = pilots
+        .iter(app.world())
+        .map(|pilot| pilot.next_think_tick % interval)
+        .collect();
+    assert_eq!(turns.len(), 8, "{turns:?}");
+}
+
 /// How long the ticks of a match with 8 AI ships take, above all the slowest, which an average
 /// hides: the whole tick, and [`SimSet::Input`] by itself, which without Guards is next to only
 /// the pilots. Plays the first `KYPER_TICK_COST_SECS` (60) of the matches of 3 seeds, each 3

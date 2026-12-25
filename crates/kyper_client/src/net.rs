@@ -15,7 +15,7 @@ use std::time::Duration;
 use avian2d::prelude::RigidBody;
 use bevy::prelude::*;
 use kyper_net::client::ServerLinkEnd;
-use kyper_net::iroh::{IrohNetwork, IrohTransportPlugin};
+use kyper_net::iroh::{IrohNetwork, IrohTransportPlugin, RefusedForProtocolVersion};
 use kyper_net::protocol::{Readiness, ServerMatch, ServerRoster, ServerRosterSlot};
 use kyper_net::shared::{ServerUnlinkReason, TurnedAway};
 use kyper_net::{ClientTransport, NetClientPlugin, NetServerPlugin, NetSharedPlugin};
@@ -81,6 +81,8 @@ pub enum SessionNotice {
     None,
     NotAnInviteCode,
     ServerUnreachable,
+    /// The server is another build than this game, with another protocol.
+    ServerOfAnotherVersion,
     TurnedAway(TurnedAway),
     ServerStopped,
     ServerLost,
@@ -149,7 +151,11 @@ fn mark_server_reached(
 /// is stopped too.
 fn end_lost_session(
     mut session: ResMut<Session>,
-    clients: Query<(&Unlinked, Has<ServerReached>)>,
+    clients: Query<(
+        &Unlinked,
+        Has<ServerReached>,
+        Has<RefusedForProtocolVersion>,
+    )>,
     mut notice: ResMut<SessionNotice>,
     mut next_state: ResMut<NextState<GameState>>,
     mut next_match: ResMut<NextState<MatchState>>,
@@ -160,7 +166,7 @@ fn end_lost_session(
     };
     // Not lightyear's `Disconnected`: it only learns why once the client had connected, and a
     // server can turn a player away before that.
-    let Ok((unlinked, reached)) = clients.get(client) else {
+    let Ok((unlinked, reached, refused_for_version)) = clients.get(client) else {
         return;
     };
     let Some(end) = ServerLinkEnd::of(&unlinked.reason) else {
@@ -174,6 +180,7 @@ fn end_lost_session(
         (_, ServerLinkEnd::Closed(ServerUnlinkReason::ServerStopped)) => {
             SessionNotice::ServerStopped
         }
+        (_, ServerLinkEnd::Lost) if refused_for_version => SessionNotice::ServerOfAnotherVersion,
         (false, ServerLinkEnd::Lost) => SessionNotice::ServerUnreachable,
         (true, ServerLinkEnd::Lost) => SessionNotice::ServerLost,
     };
@@ -296,5 +303,43 @@ pub(crate) fn server_match_status(
         }
         ServerMatch::Running(_) => "A MATCH IS ON: YOU PLAY IN THE NEXT ONE".to_string(),
         ServerMatch::Over(_) => "THE MATCH IS OVER".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::state::app::StatesPlugin;
+
+    use super::*;
+
+    /// `kyper_net::iroh` tests that a host's refusal leaves the client like this.
+    #[test]
+    fn a_client_refused_for_its_version_gets_the_notice() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin))
+            .init_state::<GameState>()
+            .init_state::<MatchState>()
+            .init_resource::<SessionNotice>()
+            .insert_resource(SimRole::Client)
+            .add_systems(Update, end_lost_session);
+        let client = app
+            .world_mut()
+            .spawn((
+                Unlinked {
+                    reason: UnlinkReason::TransportError("failed to connect".into()),
+                },
+                RefusedForProtocolVersion,
+            ))
+            .id();
+        app.insert_resource(Session::Join { client });
+
+        app.update();
+
+        let world = app.world();
+        assert_eq!(
+            *world.resource::<SessionNotice>(),
+            SessionNotice::ServerOfAnotherVersion
+        );
+        assert_eq!(*world.resource::<Session>(), Session::Local);
     }
 }

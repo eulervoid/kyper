@@ -43,6 +43,10 @@ lightyear_replication = { version = "0.31", default-features = false }
 postcard = { version = "1", default-features = false, features = ["alloc"] }
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "time"] }
 
+[build-dependencies]
+# For the protocol version (`build.rs`): a hash that stays the same between Rust releases.
+fnv = "1"
+
 [dev-dependencies]
 bytes = "1"
 lightyear_raw_connection = { version = "0.31", default-features = false, features = ["server"] }

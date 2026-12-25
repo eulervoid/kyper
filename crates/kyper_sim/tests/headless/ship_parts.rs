@@ -391,12 +391,7 @@ fn an_extracted_own_ship_brings_out_what_is_left_of_its_parts() {
         damage_parts(&mut app, ship, 0.5, is_jets);
         damage_parts(&mut app, ship, 1.0, is_engine);
         let transport = spawn_test_transport(&mut app, ship, Vec2::ZERO);
-        app.world_mut().entity_mut(ship).insert(ShipInput {
-            steering: Steering::Absolute {
-                thrust: Vec2::Y * 0.5,
-            },
-            ..default()
-        });
+        start_docking(&mut app, ship, transport);
         run_until(&mut app, 64 * 60, |app| {
             app.world().get_entity(transport).is_err()
         });

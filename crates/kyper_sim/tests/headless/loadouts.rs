@@ -292,12 +292,7 @@ fn weapons_extracted_with(spares: &[WeaponKind]) -> Vec<WeaponKind> {
         give_spare(&mut app, ship, kind);
     }
     let transport = spawn_test_transport(&mut app, ship, Vec2::ZERO);
-    app.world_mut().entity_mut(ship).insert(ShipInput {
-        steering: Steering::Absolute {
-            thrust: Vec2::Y * 0.5,
-        },
-        ..default()
-    });
+    start_docking(&mut app, ship, transport);
     run_until(&mut app, 64 * 25, |app| {
         app.world().get_entity(transport).is_err()
     });

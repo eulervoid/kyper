@@ -35,6 +35,7 @@ use crate::blast_dust::{
 use crate::camera::PlayerView;
 use crate::hit::{HitAssets, ROCK_HIT_Z, spawn_chip_burst};
 use crate::lighting::{GlowMaterial, LightPool, MediaFrame, MediaGrid, SceneBuffers};
+use crate::random::decoration_random;
 use crate::render::LocalSight;
 use crate::smoke::{
     SMOKE_GRID, SMOKE_TEXTURE_SLOTS, SixWaySmokeModifier, SmokeLightmaps, bake_smoke_lightmaps,
@@ -520,8 +521,7 @@ pub(crate) struct StarDirection<'w> {
 impl StarDirection<'_> {
     /// Unit vector towards the star.
     pub(crate) fn towards(&self) -> Vec3 {
-        let elevation = self.config.star_elevation;
-        (self.config.star_direction(*self.tick) * elevation.cos()).extend(elevation.sin())
+        self.config.star_vector(*self.tick)
     }
 }
 
@@ -983,7 +983,7 @@ fn spawn_chip_debris(
     let glow = |color: LinearRgba, lit: LinearRgba| {
         GlowMaterial::new(grid, scene_buffers, color.into(), lit.into(), lit.into())
     };
-    let mut random = xorshift(seed ^ at.x.to_bits() ^ at.y.to_bits().rotate_left(16));
+    let mut random = decoration_random(seed ^ at.x.to_bits() ^ at.y.to_bits().rotate_left(16));
 
     let debris_material = materials.add(glow(DEBRIS_COLOR, DEBRIS_LIT_COLOR));
     let count = (area * 8.0).round().clamp(3.0, 10.0) as usize;
@@ -1019,17 +1019,6 @@ fn spawn_chip_debris(
                 ));
             }
         });
-}
-
-/// Small deterministic hash for scattering the shards; decoration needs no sim RNG.
-pub(crate) fn xorshift(seed: u32) -> impl FnMut() -> f32 {
-    let mut state = seed.max(1);
-    move || {
-        state ^= state << 13;
-        state ^= state >> 17;
-        state ^= state << 5;
-        state as f32 / u32::MAX as f32
-    }
 }
 
 #[cfg(test)]

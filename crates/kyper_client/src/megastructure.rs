@@ -25,11 +25,12 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
 use fittings::{DeckPlans, Relief, SegmentGlows};
-use relief::{Face, SlabSide, rect_corners};
+use relief::{Face, SlabSide};
 
 use crate::lighting::{
     Finish, SceneBuffers, SceneMaterial, SightFog, overhang, plating_scene_material, scene_material,
 };
+use crate::render::rect_corners;
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<MegastructureMaterials>()

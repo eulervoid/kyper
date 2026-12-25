@@ -25,6 +25,7 @@ use crate::lighting::{
     rock_scene_material, scene_material,
 };
 use crate::prospecting::KnownDeposits;
+use crate::random::decoration_random;
 use crate::render::{substance_color, substance_light};
 
 /// Different lumps and clusters; each loose chunk picks one.
@@ -157,7 +158,7 @@ fn create_substance_assets(
     let morvane = material(SubstanceKind::Morvane, 0.45, liquid);
     let pressed = material(SubstanceKind::Pressed, 0.75, metal);
 
-    let mut random = xorshift(0x9e37_79b9);
+    let mut random = decoration_random(0x9e37_79b9);
     let mut part = |mesh: Mesh, radius: f32, material: &Handle<SceneMaterial>| {
         let mesh = meshes.add(mesh.scaled_by(Vec3::splat(radius)));
         (mesh, material.clone())
@@ -558,15 +559,4 @@ fn flat_shaded_mesh(faces: impl IntoIterator<Item = Vec<Vec3>>) -> Mesh {
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
     .with_inserted_indices(Indices::U32((0..vertex_count).collect()))
-}
-
-/// Small deterministic random numbers in `0..1` for decoration, which needs no sim RNG.
-fn xorshift(seed: u32) -> impl FnMut() -> f32 {
-    let mut state = seed.max(1);
-    move || {
-        state ^= state << 13;
-        state ^= state >> 17;
-        state ^= state << 5;
-        state as f32 / u32::MAX as f32
-    }
 }

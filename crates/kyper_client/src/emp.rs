@@ -11,11 +11,11 @@ use bevy::{
 use kyper_sim::{prelude::*, ship_stats::ShipStats};
 
 use crate::GameState;
-use crate::explosion::xorshift;
 use crate::hud::HudNotice;
 use crate::lighting::{
     LightPool, SceneBuffers, SceneMaterial, SightFog, additive_glow, scene_material,
 };
+use crate::random::decoration_random;
 use crate::render::{EMP_COLOR, ION_CANNON_COLOR};
 
 /// How often (Hz) the arcs over a ship jump.
@@ -205,7 +205,7 @@ fn crackle(
 ) {
     let step = (time.elapsed_secs() * ARC_HZ) as u32;
     for (entity, FaultArcs(fault), mut mesh, mut light) in &mut arcs {
-        let mut random = xorshift(entity.index_u32() ^ step.wrapping_mul(0x2545_F491) | 1);
+        let mut random = decoration_random(entity.index_u32() ^ step.wrapping_mul(0x2545_F491) | 1);
         let shape = &assets.shapes[(random() * ARC_SHAPES as f32) as usize % assets.shapes.len()];
         if mesh.0 != *shape {
             mesh.0 = shape.clone();
@@ -216,7 +216,7 @@ fn crackle(
 
 /// Short bolts across a hull that reaches 1 m fore and aft, about a third as wide.
 fn hull_arcs(seed: u32) -> Mesh {
-    let mut random = xorshift(seed.wrapping_mul(0x9e37_79b9) | 1);
+    let mut random = decoration_random(seed.wrapping_mul(0x9e37_79b9) | 1);
     let bolts: Vec<Vec<Vec2>> = (0..6)
         .map(|_| {
             let mut on_hull = || Vec2::new((random() - 0.5) * 0.8, (random() - 0.5) * 1.8);
@@ -236,7 +236,7 @@ fn hull_arcs(seed: u32) -> Mesh {
 /// forking.
 pub(crate) fn pulse_lightning(seed: u32) -> Mesh {
     const BOLTS: u32 = 11;
-    let mut random = xorshift(seed | 1);
+    let mut random = decoration_random(seed | 1);
     let mut bolts = Vec::new();
     for index in 0..BOLTS {
         let angle = (index as f32 + random() * 0.8) / BOLTS as f32 * std::f32::consts::TAU;

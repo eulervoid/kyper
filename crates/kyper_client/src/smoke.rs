@@ -27,6 +27,7 @@ use bevy_hanabi::prelude::*;
 use noise::{Fbm, MultiFractal, NoiseFn, Perlin};
 
 use crate::lighting::{AMBIENT_COLOR, MEDIA_WGSL, STAR_COLOR};
+use crate::random::decoration_random;
 
 /// Sprites in the smoke atlases, along each side: `SMOKE_GRID²` different puffs.
 pub const SMOKE_GRID: u32 = 3;
@@ -113,7 +114,7 @@ fn density_volume(seed: u32) -> Vec<f32> {
     let detail = Fbm::<Perlin>::new(seed + 100)
         .set_octaves(3)
         .set_frequency(6.0);
-    let mut random = xorshift(seed.wrapping_mul(0x9e37_79b9) | 1);
+    let mut random = decoration_random(seed.wrapping_mul(0x9e37_79b9) | 1);
     let blobs: Vec<(Vec3, f32)> = (0..4)
         .map(|_| {
             let center = Vec3::new(random() - 0.5, random() - 0.5, (random() - 0.5) * 0.6) * 0.55;
@@ -241,17 +242,6 @@ fn atlas_image(size: usize, texels: &[[f32; 4]]) -> Image {
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::RENDER_WORLD,
     )
-}
-
-/// Small deterministic random numbers in `0..1`: the same puffs every run.
-fn xorshift(seed: u32) -> impl FnMut() -> f32 {
-    let mut state = seed.max(1);
-    move || {
-        state ^= state << 13;
-        state ^= state >> 17;
-        state ^= state << 5;
-        state as f32 / u32::MAX as f32
-    }
 }
 
 fn smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {

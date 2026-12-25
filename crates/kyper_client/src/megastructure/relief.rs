@@ -5,6 +5,7 @@ use bevy::prelude::*;
 use kyper_sim::prelude::*;
 
 use super::{Coat, FlatMesh};
+use crate::render::rect_corners;
 
 /// How far (m) a fitting may rise off its face: lower than the ribs, so the outline that
 /// blocks ships and the shadow it throws stay the sim's.
@@ -319,15 +320,6 @@ impl Fitter<'_> {
             self.mesh.polygon(&corners, self.face.normal);
         }
     }
-}
-
-pub(super) fn rect_corners(area: Rect) -> [Vec2; 4] {
-    [
-        area.min,
-        Vec2::new(area.max.x, area.min.y),
-        area.max,
-        Vec2::new(area.min.x, area.max.y),
-    ]
 }
 
 pub(super) fn circle<const CORNERS: usize>(centre: Vec2, radius: f32) -> [Vec2; CORNERS] {

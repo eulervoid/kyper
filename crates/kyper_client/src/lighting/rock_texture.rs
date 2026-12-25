@@ -8,7 +8,8 @@
 
 use bevy::prelude::*;
 
-use super::noise_texture::{mipmapped_tiling_image, random_sequence, tiling_value_noise};
+use super::noise_texture::{mipmapped_tiling_image, tiling_value_noise};
+use crate::random::decoration_random;
 
 /// Texels along each side of the texture.
 const ROCK_TEXELS: usize = 64;
@@ -58,7 +59,7 @@ impl FromWorld for RockTextures {
 /// The grain has several sizes, cut by cracks along the edges of the cell pattern where a broad
 /// noise lets them run, so some areas are cracked and others whole.
 fn bake_rock_textures() -> [Image; 4] {
-    let mut random = random_sequence(0x6b79_7065);
+    let mut random = decoration_random(0x6b79_7065);
     let grain = tiling_value_noise(
         &mut random,
         ROCK_TEXELS,

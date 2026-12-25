@@ -28,6 +28,8 @@ use firewheel::{
     },
 };
 
+use crate::random::next_random;
+
 /// How hard the ship is thrusting, `0..=1`.
 #[derive(Diff, Patch, Component, Clone, Copy, Debug, Default)]
 pub struct ThrusterNode {
@@ -408,15 +410,12 @@ impl Comb {
     }
 }
 
-/// Uniform white noise in `-1..1` from a nonzero seed (xorshift).
+/// Uniform white noise in `-1..1` from a nonzero seed.
 struct WhiteNoise(u32);
 
 impl WhiteNoise {
     fn next(&mut self) -> f32 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 17;
-        self.0 ^= self.0 << 5;
-        self.0 as f32 / u32::MAX as f32 * 2.0 - 1.0
+        next_random(&mut self.0) * 2.0 - 1.0
     }
 }
 

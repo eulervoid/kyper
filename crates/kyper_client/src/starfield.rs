@@ -17,7 +17,8 @@ use bevy::{
 use kyper_sim::arena::ArenaConfig;
 
 use crate::camera::farthest_seen;
-use crate::render::{decoration_random, rect_corners};
+use crate::random::decoration_random;
+use crate::render::rect_corners;
 
 /// Over all that can ever be in view (`farthest_seen`); a view shows only a small part.
 const STAR_COUNT: usize = 7500;

@@ -19,9 +19,10 @@ use kyper_sim::prelude::*;
 use rand::{RngExt, seq::IndexedRandom, seq::SliceRandom};
 use rand_chacha::ChaCha8Rng;
 
-use super::relief::{Face, Fitter, SlabSide, circle, rect_corners};
+use super::relief::{Face, Fitter, SlabSide, circle};
 use super::{Coat, FlatMesh, HAZARD_BAND, covers};
 use crate::lighting::Finish;
+use crate::render::rect_corners;
 
 /// Girders at least this wide (m) are decks; narrower ones are the strips torn off at a
 /// break.

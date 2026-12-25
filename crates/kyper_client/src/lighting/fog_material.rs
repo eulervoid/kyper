@@ -31,8 +31,9 @@ use bevy::{
 use kyper_sim::prelude::*;
 
 use super::materials::shader;
-use super::noise_texture::{random_sequence, tiling_image, tiling_value_noise};
+use super::noise_texture::{tiling_image, tiling_value_noise};
 use super::{AMBIENT_COLOR, MediaGrid, STAR_COLOR, SceneBuffers};
+use crate::random::decoration_random;
 
 pub(super) fn plugin(app: &mut App) {
     embedded_asset!(app, "fog_material.wesl");
@@ -71,7 +72,7 @@ impl FromWorld for FogNoise {
 
 /// The four noises of `NOISE_CHANNELS`, interleaved per texel.
 fn bake_fog_noise() -> Image {
-    let mut random = random_sequence(0x2545_f491);
+    let mut random = decoration_random(0x2545_f491);
     let channels: Vec<Vec<f32>> = NOISE_CHANNELS
         .iter()
         .map(|octaves| tiling_value_noise(&mut random, NOISE_TEXELS, octaves))

@@ -5,6 +5,8 @@
 
 use std::f32::consts::TAU;
 
+use crate::random::decoration_random;
+
 /// Peak level every sound is normalized to; the mix sets loudness per sound.
 const PEAK: f32 = 0.8;
 
@@ -45,7 +47,7 @@ pub fn mining_laser(rate: u32) -> Vec<f32> {
 /// with the loop.
 pub fn drill(rate: u32) -> Vec<f32> {
     let frames = rate as usize;
-    let mut state = 0x2545_f491u32;
+    let mut random = decoration_random(0x2545_f491);
     let mut smoothed = 0.0f32;
     let samples = (0..frames)
         .map(|frame| {
@@ -53,10 +55,7 @@ pub fn drill(rate: u32) -> Vec<f32> {
             let growl: f32 = (1..=6)
                 .map(|harmonic| (TAU * 60.0 * harmonic as f32 * time).sin() / harmonic as f32)
                 .sum();
-            state ^= state << 13;
-            state ^= state >> 17;
-            state ^= state << 5;
-            let white = state as f32 / u32::MAX as f32 * 2.0 - 1.0;
+            let white = random() * 2.0 - 1.0;
             // Low-passed: grinding, not hiss.
             smoothed += (white - smoothed) * 0.15;
             let turn = 0.55 + 0.45 * (TAU * 6.0 * time).cos();

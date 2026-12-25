@@ -55,6 +55,7 @@ mod preferences;
 mod prompt;
 mod prospecting;
 mod ram;
+mod random;
 mod render;
 mod results;
 mod rock_dust;

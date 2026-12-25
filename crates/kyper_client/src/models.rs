@@ -1092,7 +1092,6 @@ fn fill_strips(
     mounted_canisters: Query<&MountedCanisterModel>,
     rigs: Query<(&Rig, &Machine)>,
     synthesizers: Query<&Synthesizer>,
-    hold_config: Res<HoldConfig>,
     transport_config: Res<TransportConfig>,
     canister_config: Res<CanisterConfig>,
     rig_config: Res<RigConfig>,

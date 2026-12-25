@@ -8,7 +8,7 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use avian2d::prelude::{Position, SpatialQuery, SpatialQueryFilter};
 use bevy::prelude::*;
 use kyper_sim::prelude::*;
-use kyper_sim::salvage::HatchContents;
+use kyper_sim::salvage::{HatchContents, Stowage};
 
 use crate::bindings::ShipAction;
 use crate::button_labels::ButtonCaps;
@@ -780,5 +780,44 @@ mod tests {
         let watch = app.world().get::<SalvageWatch>(ship).unwrap();
         let opened = watch.opened.expect("noted");
         assert_eq!((opened.body, opened.spot), (derelict, 2));
+    }
+
+    /// A rival's hold isn't known, so what is gone from the hatch is what it reels in.
+    #[test]
+    fn what_a_rival_takes_from_a_hatch_is_reeled_in() {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<SalvageAssets>()
+            .add_systems(Update, watch_rivals_salvage);
+        let kit = Stowage::from(kyper_sim::salvage::Loot::Item(ItemKind::RepairKit));
+        let derelict = app.world_mut().spawn(HatchContents(vec![None, None])).id();
+        let rival = app
+            .world_mut()
+            .spawn((
+                Ship,
+                TractorBeam::Attached {
+                    target: derelict,
+                    local_anchor: Vec2::ZERO,
+                    tension: 0.0,
+                    pull: kyper_sim::beam::BeamPull::Rope { length: 5.0 },
+                },
+            ))
+            .id();
+        let mut reeled_after = |contents: Vec<Option<Stowage>>| {
+            app.world_mut()
+                .entity_mut(derelict)
+                .insert(HatchContents(contents));
+            app.update();
+            app.world_mut()
+                .query::<&ReeledLoot>()
+                .iter(app.world())
+                .map(|loot| (loot.ship, loot.spot))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(reeled_after(vec![None, None]), []);
+        assert_eq!(reeled_after(vec![None, Some(kit)]), [], "opened");
+        assert_eq!(reeled_after(vec![None, Some(Stowage::EMPTY)]), [(rival, 1)]);
     }
 }

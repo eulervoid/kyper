@@ -17,6 +17,7 @@
 //! The sound goes silent while virtual time is paused (the in-match menu pausing a local
 //! match): the engines are live nodes, which pausing the sample players wouldn't stop.
 
+mod output;
 mod synth;
 mod thruster;
 
@@ -62,13 +63,14 @@ use crate::{
     synthesizer::SubstanceFused,
     warp::{OPENING_SECS, RiftOpens, RiftPassed, WarpTraveller},
 };
+use output::{AudioOutput, has_output};
 use thruster::ThrusterNode;
 
 /// Sounds closer than this (m) play at full volume.
 const FULL_VOLUME_DISTANCE: f32 = 4.0;
 
 pub fn plugin(app: &mut App) {
-    app.add_plugins(SeedlingPlugins)
+    app.add_plugins((SeedlingPlugins, output::plugin))
         .register_node::<ThrusterNode>()
         .add_systems(
             Startup,
@@ -82,7 +84,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Update,
             synthesize_samples
-                .run_if(resource_exists::<SampleRate>)
+                .run_if(has_output)
                 .run_if(not(resource_exists::<SoundSamples>)),
         )
         .add_systems(
@@ -577,8 +579,8 @@ fn spawn_pools(mut commands: Commands) {
     ));
 }
 
-/// The synthesized loops, indexed like `SampledLoop::ALL`. Absent without an audio
-/// output: then no loop plays.
+/// The synthesized loops, indexed like `SampledLoop::ALL`. Absent until there is an audio
+/// output, as they are made at its sample rate.
 #[derive(Resource)]
 struct SoundSamples {
     loops: Vec<Handle<AudioSample>>,
@@ -653,11 +655,11 @@ fn play_discoveries(
     mut hatches: MessageReader<HatchDiscovered>,
     mut prospector_finds: MessageReader<ProspectorFound>,
     sounds: Res<DiscoverySounds>,
-    output: Option<Res<SampleRate>>,
+    output: Res<AudioOutput>,
     views: Query<&PlayerView>,
     mut commands: Commands,
 ) {
-    if output.is_none() {
+    if !output.is_playing() {
         hatches.clear();
         prospector_finds.clear();
         return;
@@ -722,11 +724,11 @@ fn load_station_sounds(assets: Res<AssetServer>, mut commands: Commands) {
 fn play_station_news(
     mut news: MessageReader<StationNews>,
     sounds: Res<StationSounds>,
-    output: Option<Res<SampleRate>>,
+    output: Res<AudioOutput>,
     mut commands: Commands,
 ) {
     for &news in news.read() {
-        if output.is_none() {
+        if !output.is_playing() {
             continue;
         }
         let sample = match news {
@@ -957,16 +959,19 @@ fn rig_intensity(kind: RigKind, state: &MachineState) -> Intensity {
 }
 
 /// Starts each loop when its source becomes audible, and stops it once it has been quiet
-/// for [`LOOP_HOLD`].
+/// for [`LOOP_HOLD`]. Without an audio output, it leaves them as they are.
 fn start_and_stop_loops(
     sources: Query<(Entity, LoopSource, Option<&Children>)>,
     mut loops: Query<(&LoopSound, &mut QuietFor)>,
     ears: Query<&Transform, With<Ears>>,
     samples: Option<Res<SoundSamples>>,
+    output: Res<AudioOutput>,
     time: Res<Time>,
     mut commands: Commands,
 ) {
-    let Some(samples) = samples else { return };
+    let Some(samples) = samples.filter(|_| output.is_playing()) else {
+        return;
+    };
     for (source, state, children) in &sources {
         for sound in LoopSound::ALL {
             let Some(intensity) = state.intensity(sound) else {
@@ -1101,13 +1106,12 @@ fn drive_loops(
 struct OneShots<'w, 's> {
     commands: Commands<'w, 's>,
     files: Res<'w, SoundFiles>,
-    /// Absent without an audio output.
-    output: Option<Res<'w, SampleRate>>,
+    output: Res<'w, AudioOutput>,
 }
 
 impl OneShots<'_, '_> {
     fn has_output(&self) -> bool {
-        self.output.is_some()
+        self.output.is_playing()
     }
 
     /// Plays a variation of `file` at `at`, picked by `playing.seed`, so a burst doesn't
@@ -1957,6 +1961,7 @@ mod tests {
     fn app() -> App {
         let mut app = App::new();
         app.init_resource::<Time>()
+            .insert_resource(AudioOutput::Playing)
             .add_systems(Update, start_and_stop_loops);
         app.insert_resource(SoundSamples {
             loops: vec![Handle::default(); SampledLoop::ALL.len()],
@@ -2064,5 +2069,84 @@ mod tests {
             engine,
             "the engine pans through a node of its own"
         );
+    }
+
+    /// The audio graph without anything that plays it, as on a machine without an audio output.
+    /// Bevy's own error handler makes any error of it a panic.
+    #[test]
+    fn sounds_start_only_while_there_is_an_output() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            TransformPlugin,
+            bevy_seedling::SeedlingCorePlugin,
+            output::plugin,
+        ))
+        .register_node::<ThrusterNode>()
+        .add_systems(Startup, (spawn_pools, load_sound_files))
+        .add_systems(
+            Update,
+            (
+                synthesize_samples
+                    .run_if(has_output)
+                    .run_if(not(resource_exists::<SoundSamples>)),
+                start_and_stop_loops,
+                |mut sounds: OneShots| sounds.play(SoundFile::Shot, Vec2::ZERO, Playing::new(0)),
+            )
+                .chain(),
+        );
+        app.finish();
+        app.cleanup();
+        let ship = app.world_mut().spawn_empty().id();
+        app.world_mut().spawn((Ears { ship }, Transform::default()));
+        app.world_mut().spawn((
+            Position::default(),
+            Propulsion {
+                linear: Vec2::Y,
+                angular: 0.0,
+            },
+            TractorBeam::Searching { direction: Vec2::X },
+        ));
+        let one_shots = |app: &mut App| {
+            let world = app.world_mut();
+            let mut players = world.query_filtered::<(), (With<OneShotPool>, With<SamplePlayer>)>();
+            players.iter(world).count()
+        };
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(voices(&mut app), []);
+        assert_eq!(one_shots(&mut app), 0);
+
+        // The first device comes.
+        let rate = std::num::NonZeroU32::new(48_000).unwrap();
+        app.insert_resource(SampleRate::new(rate));
+        app.world_mut()
+            .trigger(bevy_seedling::context::StreamRestartEvent {
+                previous_rate: rate,
+                current_rate: rate,
+            });
+        app.update();
+        app.update();
+        assert_eq!(voices(&mut app), [LoopSound::Engine, BEAM]);
+        let is_heard = app
+            .world_mut()
+            .resource_mut::<AudioContext>()
+            .with(|context| {
+                let output = context.graph_out_node_id();
+                context.edges().any(|edge| edge.dst_node == output)
+            });
+        assert!(is_heard, "the graph leads to the output");
+        let played = one_shots(&mut app);
+        assert!(played > 0);
+
+        // It goes again.
+        app.world_mut()
+            .trigger(bevy_seedling::context::PreStreamRestartEvent);
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(one_shots(&mut app), played);
     }
 }

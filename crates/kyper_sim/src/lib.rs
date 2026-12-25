@@ -34,6 +34,7 @@ pub mod depot;
 pub(crate) mod detour;
 pub mod docking;
 pub mod drill;
+pub mod error_handler;
 pub mod explosion;
 pub mod extraction_zone;
 pub mod fitting;

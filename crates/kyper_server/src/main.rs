@@ -89,6 +89,7 @@ fn main() {
         });
     }
     let mut app = App::new();
+    app.set_error_handler(kyper_sim::error_handler::log_and_go_on);
     app.add_plugins((
         MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(
             1.0 / 240.0,

@@ -34,12 +34,13 @@ pub(super) fn plugin(app: &mut App) {
     let Ok(value) = std::env::var("KYPER_MOTION_REPORT") else {
         return;
     };
-    let Ok(secs) = value.parse() else {
+    let after = value.parse().ok();
+    let Some(after) = after.and_then(|secs| Duration::try_from_secs_f32(secs).ok()) else {
         warn!("KYPER_MOTION_REPORT: {value:?} is no number of seconds");
         return;
     };
     app.insert_resource(MotionReport {
-        after: Duration::from_secs_f32(secs),
+        after,
         match_time: Duration::ZERO,
         frame_start: Instant::now(),
         drawn_at: HashMap::new(),

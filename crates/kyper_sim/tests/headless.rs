@@ -8518,10 +8518,12 @@ fn ai_leaves_with_a_half_full_hold_before_time_out() {
 }
 
 /// Of two rocks as far off, a pilot drills the one that yields more to it: the richer one, or
-/// the one without rigs that share it.
+/// the one without rigs in sight that share it.
 #[test]
 fn ai_drills_the_rock_that_yields_more() {
-    for rigs_on_first in [0, 3] {
+    // Towards the pilot, so it sees them all.
+    let near_side = [-0.9, 0.0, 0.9].map(|angle| Rot2::radians(angle) * Vec2::NEG_Y);
+    for rigs_on_first in [&[][..], &near_side] {
         let mut app = empty_app();
         // Too far off to hear the rigs, or it would go and look.
         let first = spawn_test_asteroid(&mut app, Vec2::new(0.0, 70.0), 4.0);
@@ -8529,12 +8531,18 @@ fn ai_drills_the_rock_that_yields_more() {
         app.update();
         set_deposit_feeding(&mut app, first, DepositKind::Brack, 1.0);
         set_deposit_feeding(&mut app, second, DepositKind::Brack, 0.7);
-        set_rigs_round(&mut app, first, rigs_on_first);
+        for &direction in rigs_on_first {
+            spawn_rivals_rig(&mut app, first, direction);
+        }
         let ai = spawn_test_ai(&mut app, Vec2::ZERO);
         // One that leaves the rigs alone.
         temper(&mut app, ai, Temperament::Miner);
         run_ticks(&mut app, 32);
-        let expected = if rigs_on_first == 0 { first } else { second };
+        let expected = if rigs_on_first.is_empty() {
+            first
+        } else {
+            second
+        };
         assert_eq!(ai_goal(&app, ai), AiGoal::Mine { asteroid: expected });
     }
 }

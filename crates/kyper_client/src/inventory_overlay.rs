@@ -580,30 +580,27 @@ impl InventoryOverlay {
         } else {
             Column::Nearby
         };
-        InventoryOverlay::Open(OpenOverlay {
-            column,
-            focus: listing.rows(column).first().map(|row| row.key),
-            index: 0,
-            making_room_for: None,
-            pointed: None,
-            confirm_held: true,
-            throw: ThrowButton::Up,
-        })
+        InventoryOverlay::open_at(listing, column, 0)
     }
 
-    /// Opens on the first hatch of the derelict the beam caught. The player pressed the beam,
-    /// not the overlay's buttons, so one held right now (West calls the evac) throws nothing
-    /// out until it is pressed again.
+    /// Opens on the first hatch of the derelict the beam caught.
     pub fn open_on_derelict(listing: &Listing) -> Self {
         let first_hatch = listing
             .nearby
             .iter()
             .position(|row| matches!(row.key, RowKey::Nearby(NearbyRow::Hatch { .. })))
             .unwrap_or(0);
+        InventoryOverlay::open_at(listing, Column::Nearby, first_hatch)
+    }
+
+    /// Opens on row `index` of `column`. The confirm and throw buttons may be held right now for
+    /// what they do outside the overlay (West calls the evac), so both start as held and do
+    /// nothing until they are released and pressed again.
+    fn open_at(listing: &Listing, column: Column, index: usize) -> Self {
         InventoryOverlay::Open(OpenOverlay {
-            column: Column::Nearby,
-            focus: listing.nearby.get(first_hatch).map(|row| row.key),
-            index: first_hatch,
+            column,
+            focus: listing.rows(column).get(index).map(|row| row.key),
+            index,
             making_room_for: None,
             pointed: None,
             confirm_held: true,
@@ -2280,10 +2277,44 @@ mod tests {
                 count,
             })
         };
+        overlay.step(&controls(), 0.0, &listing);
         assert_eq!(overlay.step(&throw, 0.0, &listing), drop(BATCH));
         assert_eq!(overlay.step(&throw, 0.2, &listing), OverlayCommand::None);
         assert_eq!(overlay.step(&throw, THROW_ALL_SECS, &listing), drop(40));
         assert_eq!(overlay.step(&throw, 1.0, &listing), OverlayCommand::None);
+    }
+
+    /// A throw button held as the overlay opens (West calls the evac) throws nothing out, however
+    /// long it is held, until it is released and pressed again.
+    #[test]
+    fn a_throw_button_held_on_opening_throws_nothing_until_pressed_again() {
+        let hold = hold_with(480_000, Substances::of(SubstanceKind::Halcene, 40), &[]);
+        let listing = listing(&hold, None);
+        let mut overlay = InventoryOverlay::Closed;
+        let throw = OverlayControls {
+            throw: true,
+            ..controls()
+        };
+        let toggle = OverlayControls {
+            toggle: true,
+            ..throw
+        };
+        overlay.step(&toggle, 5.0, &listing);
+        assert!(overlay.is_open());
+        for now_secs in [5.1, 5.1 + THROW_ALL_SECS, 10.0] {
+            assert_eq!(
+                overlay.step(&throw, now_secs, &listing),
+                OverlayCommand::None
+            );
+        }
+        overlay.step(&controls(), 10.1, &listing);
+        assert_eq!(
+            overlay.step(&throw, 10.2, &listing),
+            OverlayCommand::Press(InventoryAction::Drop {
+                thing: Thing::Substance(SubstanceKind::Halcene),
+                count: BATCH,
+            })
+        );
     }
 
     /// South on a hold row uses an item and equips a weapon; the focus stays on its row

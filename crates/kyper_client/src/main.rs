@@ -69,6 +69,7 @@ mod ship_model;
 mod shot;
 mod smoke;
 mod starfield;
+mod storage;
 mod substances;
 mod synthesizer;
 mod thruster;

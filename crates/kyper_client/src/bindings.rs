@@ -8,11 +8,11 @@
 //! to the keys of [`ShipAction::Interact`] and [`ShipAction::Back`].
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_enhanced_input::prelude::Binding;
-use kyper_profile::{SaveFileError, controls_path, load_or_default, save};
+use kyper_profile::{SaveFileError, controls_path};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::button_labels::{
@@ -20,6 +20,7 @@ use crate::button_labels::{
 };
 use crate::match_menu::{MENU_BUTTON, MENU_KEY};
 use crate::roster::InputDevice;
+use crate::storage::Storage;
 use crate::ui;
 
 pub fn plugin(app: &mut App) {
@@ -543,17 +544,6 @@ pub struct SavedControls {
     storage: Storage,
 }
 
-/// Where the controls are saved.
-#[derive(Debug, Default)]
-enum Storage {
-    /// Only for this run.
-    #[default]
-    Nowhere,
-    File(PathBuf),
-    /// The file there can't be read. It is moved aside before a new one takes its place.
-    BrokenFile(PathBuf),
-}
-
 /// The defaults, not saved.
 impl Default for SavedControls {
     fn default() -> Self {
@@ -573,18 +563,8 @@ impl SavedControls {
     }
 
     fn load_from(path: PathBuf) -> Self {
-        match load_or_default(&path) {
-            Ok(file) => Self::from_file(file, Storage::File(path)),
-            Err(error) => {
-                warn!("{}: {error}; using the default controls", path.display());
-                let storage = match error {
-                    SaveFileError::Parse(_) => Storage::BrokenFile(path),
-                    // Perhaps a good file.
-                    SaveFileError::Io(_) | SaveFileError::Write(_) => Storage::Nowhere,
-                };
-                Self::from_file(ControlsFile::default(), storage)
-            }
-        }
+        let (file, storage) = Storage::load(path);
+        Self::from_file(file, storage)
     }
 
     /// Nothing of this run is saved.
@@ -752,25 +732,9 @@ impl SavedControls {
     }
 
     fn save(&mut self) -> Result<(), SaveFileError> {
-        if let Storage::BrokenFile(path) = &self.storage {
-            let aside = free_path_beside(path);
-            std::fs::rename(path, &aside)?;
-            warn!("the controls that can't be read are in {}", aside.display());
-            self.storage = Storage::File(path.clone());
-        }
-        match &self.storage {
-            Storage::File(path) => save(&self.to_file(), path),
-            Storage::Nowhere | Storage::BrokenFile(_) => Ok(()),
-        }
+        let file = self.to_file();
+        self.storage.save(&file)
     }
-}
-
-/// `controls.broken-1.ron` beside `controls.ron`, or the first number that is free.
-fn free_path_beside(path: &Path) -> PathBuf {
-    (1..)
-        .map(|number| path.with_extension(format!("broken-{number}.ron")))
-        .find(|aside| !aside.exists())
-        .expect("a free number")
 }
 
 fn save_controls(mut controls: ResMut<SavedControls>) {
@@ -839,6 +803,8 @@ impl DeviceBindings<'_, '_> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use bevy::ecs::system::RunSystemOnce;
 
     use super::*;

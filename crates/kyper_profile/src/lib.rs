@@ -508,6 +508,11 @@ pub fn controls_path() -> Option<PathBuf> {
     Some(data_dir()?.join("controls.ron"))
 }
 
+/// The file of the preferences the players of this machine chose, in [`data_dir`].
+pub fn preferences_path() -> Option<PathBuf> {
+    Some(data_dir()?.join("preferences.ron"))
+}
+
 /// The file of an identity, an iroh key the game joins servers with, in [`data_dir`]: `copy`
 /// 0 is the player's; the others are for more copies of the game running at once.
 pub fn identity_key_path(copy: usize) -> Option<PathBuf> {

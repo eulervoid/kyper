@@ -12,7 +12,8 @@
 //! - the fog clouds marched in 14 steps instead of 8, the one thing it does more of: without
 //!   TAA, fewer show as grain (`STEPS` in `lighting/fog_material.wesl`).
 //!
-//! Set it at the base station or in the in-match menu (GRAPHICS), in F2, or with `KYPER_GRAPHICS=eco`.
+//! Set it at the base station or in the in-match menu (GRAPHICS), which `preferences` keeps between
+//! runs, or for one run in F2 or with `KYPER_GRAPHICS=eco`.
 //!
 //! Beside the mode, [`RenderScale`] sets how many pixels the views are drawn with. The two are
 //! apart, as they suit different machines: a strong one with a dense display may want
@@ -25,10 +26,11 @@ use bevy::{
     pbr::{ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel},
     prelude::*,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::camera::FollowCamera;
 
-#[derive(Resource, Reflect, Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Resource, Reflect, Serialize, Deserialize, Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[reflect(Resource)]
 pub enum GraphicsMode {
     #[default]
@@ -38,7 +40,7 @@ pub enum GraphicsMode {
 
 impl GraphicsMode {
     /// `KYPER_GRAPHICS=full|eco`.
-    fn from_env() -> Option<Self> {
+    pub fn from_env() -> Option<Self> {
         match std::env::var("KYPER_GRAPHICS").ok()?.as_str() {
             "full" => Some(Self::Full),
             "eco" => Some(Self::Eco),
@@ -91,9 +93,9 @@ impl GraphicsMode {
 /// How many pixels the views of the world are drawn with, per side, as a share of those they
 /// cover on screen (`camera::lay_out_views`). The HUD and the menus always get all of them.
 ///
-/// Set it at the base station or in the in-match menu (RENDER SCALE), in F2, or with
-/// `KYPER_RENDER_SCALE=100|75|50`.
-#[derive(Resource, Reflect, Debug, Default, Clone, Copy, PartialEq, Eq)]
+/// Set it at the base station or in the in-match menu (RENDER SCALE), which `preferences` keeps
+/// between runs, or for one run in F2 or with `KYPER_RENDER_SCALE=100|75|50`.
+#[derive(Resource, Reflect, Serialize, Deserialize, Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[reflect(Resource)]
 pub enum RenderScale {
     #[default]
@@ -106,7 +108,7 @@ impl RenderScale {
     const ALL: [Self; 3] = [Self::Half, Self::ThreeQuarters, Self::Full];
 
     /// `KYPER_RENDER_SCALE=100|75|50`.
-    fn from_env() -> Option<Self> {
+    pub fn from_env() -> Option<Self> {
         match std::env::var("KYPER_RENDER_SCALE").ok()?.as_str() {
             "100" => Some(Self::Full),
             "75" => Some(Self::ThreeQuarters),
@@ -144,11 +146,10 @@ impl RenderScale {
 }
 
 pub fn plugin(app: &mut App) {
-    let mode = GraphicsMode::from_env().unwrap_or_default();
     app.register_type::<GraphicsMode>()
-        .insert_resource(mode)
+        .init_resource::<GraphicsMode>()
         .register_type::<RenderScale>()
-        .insert_resource(RenderScale::from_env().unwrap_or_default())
+        .init_resource::<RenderScale>()
         .add_systems(PostUpdate, apply_graphics_mode);
 }
 

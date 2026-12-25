@@ -41,6 +41,8 @@ bevy_replicon = { version = "0.45", default-features = false }
 lightyear_replication = { version = "0.31", default-features = false }
 # The spike's traffic breakdown measures components at the size replicon sends them.
 postcard = { version = "1", default-features = false, features = ["alloc"] }
+# Writes the key file as a whole or not at all.
+tempfile = "3"
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "time"] }
 
 [build-dependencies]

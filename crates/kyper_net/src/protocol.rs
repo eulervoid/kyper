@@ -159,7 +159,12 @@ impl ProfileRequest {
 /// A player's own profile, server to that player only, on [`LobbyChannel`]: once they join,
 /// after each [`ProfileRequest`] and whenever a match takes their loadout or banks their haul.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct OwnProfile(pub Profile);
+pub struct OwnProfile {
+    pub profile: Profile,
+    /// The name of the file on the server with the player's earlier profile, if that couldn't be
+    /// read and this is a new one (`StoredProfile::unreadable_file`).
+    pub unreadable_file: Option<String>,
+}
 
 /// Lobby messages: few, and each must arrive, in order.
 pub struct LobbyChannel;

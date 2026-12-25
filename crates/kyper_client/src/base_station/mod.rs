@@ -125,7 +125,7 @@ pub fn plugin(app: &mut App) {
                 block_way_up,
                 show_players,
                 show_key_hints,
-                show_credits,
+                (show_credits, show_unreadable_profile),
                 show_details,
                 show_launch,
                 tint_row_icons,
@@ -199,15 +199,14 @@ fn settle_profiles(
 ) {
     for taken in &taken.0 {
         let local = &mut profiles.0[taken.profile];
-        match &results {
+        local.change(|profile| match &results {
             Some(results) => {
                 if let Some(ship) = results.ships.iter().find(|ship| ship.name == taken.ship) {
-                    local.profile.settle(&ship.haul, &hold_config, &modules);
+                    profile.settle(&ship.haul, &hold_config, &modules);
                 }
             }
-            None => local.profile.return_loadout(),
-        }
-        local.save();
+            None => profile.return_loadout(),
+        });
     }
     commands.remove_resource::<TakenLoadouts>();
 }
@@ -220,7 +219,7 @@ fn refit_loadouts(
     modules: Res<ModuleConfig>,
 ) {
     for local in &mut profiles.0 {
-        local.profile.refit(&hold_config, &modules);
+        local.adjust(|profile| profile.refit(&hold_config, &modules));
     }
 }
 
@@ -295,6 +294,10 @@ struct PlayerList(Vec<String>);
 /// Shows the local player at this place when clicked.
 #[derive(Component)]
 struct PlayerButton(usize);
+
+/// Says that the shown player's earlier profile couldn't be read. Hidden otherwise.
+#[derive(Component)]
+struct UnreadableProfileText;
 
 /// Shows the shown player's credits.
 #[derive(Component)]
@@ -412,6 +415,20 @@ fn spawn_base_station(
             });
             panel.with_children(|panel| {
                 spawn_header(panel, font);
+                panel.spawn((
+                    UnreadableProfileText,
+                    font.text("", TEXT_SIZE, colors::REFUSAL),
+                    // A path has few places to break at.
+                    TextLayout::linebreak(LineBreak::WordOrCharacter),
+                    Node {
+                        // Above the panel, whose tabs need all its height.
+                        position_type: PositionType::Absolute,
+                        bottom: percent(100),
+                        margin: UiRect::bottom(px(GAP / 2.0)),
+                        display: Display::None,
+                        ..default()
+                    },
+                ));
                 panel.spawn(ui::rule());
                 panel.spawn((
                     Page::default(),
@@ -1118,6 +1135,24 @@ fn show_credits(
     }
 }
 
+fn show_unreadable_profile(
+    player: Res<ShownPlayer>,
+    profiles: Profiles,
+    mut notices: Query<(&mut Text, &mut Node), With<UnreadableProfileText>>,
+) {
+    let notice = profiles.unreadable_notice(player.0);
+    let display = match notice {
+        Some(_) => Display::Flex,
+        None => Display::None,
+    };
+    for (mut text, mut node) in &mut notices {
+        ui::set_text(&mut text, notice.clone().unwrap_or_default());
+        if node.display != display {
+            node.display = display;
+        }
+    }
+}
+
 /// Describes what is focused: a thing, or what a setting means.
 fn show_details(
     focus: Res<InputFocus>,
@@ -1449,12 +1484,11 @@ fn start_match(
     settings.ship_colors.clear();
     let mut taken = Vec::new();
     for ((index, local), ship) in profiles.0.iter_mut().enumerate().zip(local_ships) {
-        let loadout = local.profile.take_loadout(&hold_config, &modules);
-        local.save();
+        let loadout = local.change(|profile| profile.take_loadout(&hold_config, &modules));
         settings.loadouts.insert(ship.clone(), loadout);
         settings
             .ship_colors
-            .insert(ship.clone(), local.profile.ship_color);
+            .insert(ship.clone(), local.profile().ship_color);
         taken.push(TakenLoadout {
             profile: index,
             ship,

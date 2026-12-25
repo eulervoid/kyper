@@ -927,14 +927,14 @@ fn buy_once_joined(
     let net::Session::Join { client } = *session else {
         return;
     };
-    let (false, Ok(ServerProfile(profile)), Ok(mut sender)) =
+    let (false, Ok(ServerProfile(own)), Ok(mut sender)) =
         (*done, profiles.get(client), senders.get_mut(client))
     else {
         return;
     };
     *done = true;
     let value = std::env::var("KYPER_BUY").unwrap_or_default();
-    let mut loadout = profile.loadout.clone();
+    let mut loadout = own.profile.loadout.clone();
     for name in value.split(',').filter(|name| !name.is_empty()) {
         let Some(kind) = item_named(name) else {
             warn!("KYPER_BUY: no item {name:?}");

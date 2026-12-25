@@ -2,10 +2,10 @@
 //! (`preferences`). A file that can't be read gives the defaults and is moved aside before a
 //! new one takes its place, so nothing a player set is lost.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use bevy::log::warn;
-use kyper_profile::{SaveFileError, load_or_default, save};
+use kyper_profile::{SaveFileError, load_or_default, move_aside, save};
 use serde::{Serialize, de::DeserializeOwned};
 
 /// Where something is saved.
@@ -38,8 +38,7 @@ impl Storage {
 
     pub fn save<T: Serialize>(&mut self, value: &T) -> Result<(), SaveFileError> {
         if let Self::BrokenFile(path) = self {
-            let aside = free_path_beside(path);
-            std::fs::rename(&*path, &aside)?;
+            let aside = move_aside(path)?;
             warn!("the file that can't be read is now {}", aside.display());
             *self = Self::File(std::mem::take(path));
         }
@@ -48,12 +47,4 @@ impl Storage {
             Self::Nowhere | Self::BrokenFile(_) => Ok(()),
         }
     }
-}
-
-/// `controls.broken-1.ron` beside `controls.ron`, or the first number that is free.
-fn free_path_beside(path: &Path) -> PathBuf {
-    (1..)
-        .map(|number| path.with_extension(format!("broken-{number}.ron")))
-        .find(|aside| !aside.exists())
-        .expect("a free number")
 }

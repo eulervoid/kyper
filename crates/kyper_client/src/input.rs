@@ -1822,15 +1822,7 @@ fn cursor_on_plane(
 #[cfg(test)]
 mod tests {
     use bevy::ecs::system::RunSystemOnce;
-    use bevy::input::{
-        ButtonState, InputPlugin,
-        gamepad::{
-            GamepadConnection, GamepadConnectionEvent, RawGamepadAxisChangedEvent,
-            RawGamepadButtonChangedEvent, RawGamepadEvent,
-        },
-        keyboard::{Key, KeyboardInput, NativeKey},
-        mouse::MouseButtonInput,
-    };
+    use bevy::input::{ButtonState, InputPlugin, mouse::MouseButtonInput};
 
     use bevy::time::TimeUpdateStrategy;
     use kyper_sim::salvage::{HatchPart, Loot, SalvageSpot, Stowage};
@@ -1840,6 +1832,7 @@ mod tests {
     use crate::button_labels::{ButtonLayout, LayoutChoice};
     use crate::device_takeover;
     use crate::inventory_overlay::{NearbyRow, RowKey};
+    use crate::test_input::{send_axis, send_button, send_connected, send_disconnected, send_key};
 
     /// An app with a local player of `device` driving a ship; returns the ship.
     fn app_with_player(device: impl FnOnce(&mut App) -> InputDevice) -> (App, Entity) {
@@ -1896,14 +1889,7 @@ mod tests {
 
     fn connect_gamepad(app: &mut App) -> InputDevice {
         let gamepad = app.world_mut().spawn_empty().id();
-        app.world_mut().write_message(GamepadConnectionEvent::new(
-            gamepad,
-            GamepadConnection::Connected {
-                name: "test".into(),
-                vendor_id: None,
-                product_id: None,
-            },
-        ));
+        send_connected(app.world_mut(), gamepad, "test");
         InputDevice::Gamepad(gamepad)
     }
 
@@ -1912,10 +1898,7 @@ mod tests {
     }
 
     fn set_trigger(app: &mut App, gamepad: Entity, button: GamepadButton, value: f32) {
-        app.world_mut()
-            .write_message(RawGamepadEvent::Button(RawGamepadButtonChangedEvent::new(
-                gamepad, button, value,
-            )));
+        send_button(app.world_mut(), gamepad, button, value);
         app.update();
     }
 
@@ -2598,14 +2581,7 @@ mod tests {
     }
 
     fn set_key(app: &mut App, key_code: KeyCode, state: ButtonState) {
-        app.world_mut().write_message(KeyboardInput {
-            key_code,
-            logical_key: Key::Unidentified(NativeKey::Unidentified),
-            state,
-            text: None,
-            repeat: false,
-            window: Entity::PLACEHOLDER,
-        });
+        send_key(app.world_mut(), key_code, state);
         app.update();
     }
 
@@ -2614,10 +2590,7 @@ mod tests {
             (GamepadAxis::LeftStickX, stick.x),
             (GamepadAxis::LeftStickY, stick.y),
         ] {
-            app.world_mut()
-                .write_message(RawGamepadEvent::Axis(RawGamepadAxisChangedEvent::new(
-                    gamepad, axis, value,
-                )));
+            send_axis(app.world_mut(), gamepad, axis, value);
         }
         app.update();
     }
@@ -3148,10 +3121,7 @@ mod tests {
         };
         assert_eq!(thrust(&app, gamepad_ship), Vec2::X);
 
-        app.world_mut().write_message(GamepadConnectionEvent::new(
-            lost,
-            GamepadConnection::Disconnected,
-        ));
+        send_disconnected(app.world_mut(), lost);
         app.update();
         app.update();
         assert_eq!(thrust(&app, gamepad_ship), Vec2::ZERO);

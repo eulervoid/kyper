@@ -440,17 +440,12 @@ fn pause_local_match(menu: Option<Res<State<MatchMenu>>>, mut time: ResMut<Time<
 
 #[cfg(test)]
 mod tests {
-    use bevy::input::{
-        InputPlugin,
-        gamepad::{
-            GamepadConnection, GamepadConnectionEvent, RawGamepadButtonChangedEvent,
-            RawGamepadEvent,
-        },
-    };
+    use bevy::input::InputPlugin;
     use bevy::state::app::StatesPlugin;
 
     use super::*;
     use crate::button_labels::{LayoutChoice, PadButton};
+    use crate::test_input::{send_button, send_connected};
 
     const PAD: InputDevice = InputDevice::Gamepad(Entity::PLACEHOLDER);
 
@@ -495,14 +490,7 @@ mod tests {
             .add_sub_state::<MatchMenu>()
             .add_systems(Update, toggle_menu);
         let gamepad = app.world_mut().spawn_empty().id();
-        app.world_mut().write_message(GamepadConnectionEvent::new(
-            gamepad,
-            GamepadConnection::Connected {
-                name: "test".into(),
-                vendor_id: None,
-                product_id: None,
-            },
-        ));
+        send_connected(app.world_mut(), gamepad, "test");
         let device = InputDevice::Gamepad(gamepad);
         app.world_mut().spawn((PlayerController, device, bound));
         app.world_mut()
@@ -519,10 +507,7 @@ mod tests {
     }
 
     fn closes_with(app: &mut App, gamepad: Entity, button: GamepadButton) -> bool {
-        app.world_mut()
-            .write_message(RawGamepadEvent::Button(RawGamepadButtonChangedEvent::new(
-                gamepad, button, 1.0,
-            )));
+        send_button(app.world_mut(), gamepad, button, 1.0);
         app.update();
         app.update();
         *app.world().resource::<State<MatchMenu>>().get() == MatchMenu::Closed

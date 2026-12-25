@@ -73,6 +73,8 @@ mod starfield;
 mod storage;
 mod substances;
 mod synthesizer;
+#[cfg(test)]
+mod test_input;
 mod thruster;
 mod tracking;
 mod ui;

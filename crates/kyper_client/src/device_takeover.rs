@@ -326,11 +326,6 @@ fn follow_used_device(
 mod tests {
     use bevy::input::{
         ButtonState, InputPlugin,
-        gamepad::{
-            GamepadConnection, GamepadConnectionEvent, RawGamepadAxisChangedEvent,
-            RawGamepadButtonChangedEvent, RawGamepadEvent,
-        },
-        keyboard::{Key, NativeKey},
         mouse::{MouseButtonInput, MouseMotion},
     };
     use bevy::input_focus::{FocusCause, InputDispatchPlugin, InputFocusPlugin};
@@ -341,6 +336,7 @@ mod tests {
 
     use super::*;
     use crate::button_labels::{ButtonLayout, LayoutChoice};
+    use crate::test_input::{send_axis, send_button, send_connected, send_disconnected, send_key};
     use crate::ui;
 
     const KEYBOARD: InputDevice = InputDevice::KeyboardMouse;
@@ -369,14 +365,7 @@ mod tests {
     }
 
     fn connect(app: &mut App, gamepad: Entity, name: &str) {
-        app.world_mut().write_message(GamepadConnectionEvent::new(
-            gamepad,
-            GamepadConnection::Connected {
-                name: name.into(),
-                vendor_id: None,
-                product_id: None,
-            },
-        ));
+        send_connected(app.world_mut(), gamepad, name);
         app.update();
     }
 
@@ -391,19 +380,13 @@ mod tests {
     }
 
     fn disconnect(app: &mut App, gamepad: Entity) {
-        app.world_mut().write_message(GamepadConnectionEvent::new(
-            gamepad,
-            GamepadConnection::Disconnected,
-        ));
+        send_disconnected(app.world_mut(), gamepad);
         app.update();
         app.update();
     }
 
     fn set_button(app: &mut App, gamepad: Entity, button: GamepadButton, value: f32) {
-        app.world_mut()
-            .write_message(RawGamepadEvent::Button(RawGamepadButtonChangedEvent::new(
-                gamepad, button, value,
-            )));
+        send_button(app.world_mut(), gamepad, button, value);
         app.update();
         app.update();
     }
@@ -414,25 +397,13 @@ mod tests {
     }
 
     fn set_stick(app: &mut App, gamepad: Entity, x: f32) {
-        app.world_mut()
-            .write_message(RawGamepadEvent::Axis(RawGamepadAxisChangedEvent::new(
-                gamepad,
-                GamepadAxis::LeftStickX,
-                x,
-            )));
+        send_axis(app.world_mut(), gamepad, GamepadAxis::LeftStickX, x);
         app.update();
     }
 
     fn press_key(app: &mut App, key_code: KeyCode) {
         for state in [ButtonState::Pressed, ButtonState::Released] {
-            app.world_mut().write_message(KeyboardInput {
-                key_code,
-                logical_key: Key::Unidentified(NativeKey::Unidentified),
-                state,
-                text: None,
-                repeat: false,
-                window: Entity::PLACEHOLDER,
-            });
+            send_key(app.world_mut(), key_code, state);
             app.update();
         }
     }

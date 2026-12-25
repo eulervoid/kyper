@@ -22,7 +22,7 @@
 
 use std::f32::consts::TAU;
 
-use avian2d::prelude::*;
+use avian2d::{math::RecipOrZero, prelude::*};
 use bevy::{
     ecs::{
         entity::{EntityHashSet, MapEntities},
@@ -473,11 +473,21 @@ pub(crate) fn slow_down_beside(
     }
 }
 
+/// The inverse mass a rope sees. Kinematic bodies don't yield to it, so theirs is 0, whatever
+/// mass their colliders give them.
+fn inverse_mass(body: &RigidBody, mass: &ComputedMass) -> f32 {
+    if body.is_dynamic() {
+        mass.inverse()
+    } else {
+        0.0
+    }
+}
+
 /// Rope force between holder and anchor.
 pub(crate) fn apply_beam_forces(
     config: Res<BeamConfig>,
     mut holders: Query<(Entity, &mut TractorBeam, Has<Ship>)>,
-    mut bodies: Query<(Forces, &ComputedMass)>,
+    mut bodies: Query<(Forces, &RigidBody, &ComputedMass)>,
 ) {
     let omega = TAU * config.frequency;
     for (holder, mut beam, is_ship) in &mut holders {
@@ -502,8 +512,8 @@ pub(crate) fn apply_beam_forces(
         };
         let Ok(
             [
-                (mut holder_forces, holder_mass),
-                (mut target_forces, target_mass),
+                (mut holder_forces, holder_body, holder_mass),
+                (mut target_forces, target_body, target_mass),
             ],
         ) = bodies.get_many_mut([holder, target])
         else {
@@ -525,12 +535,9 @@ pub(crate) fn apply_beam_forces(
         let separating =
             (target_forces.velocity_at_point(anchor) - holder_forces.linear_velocity()).dot(dir);
 
-        let (m1, m2) = (holder_mass.value(), target_mass.value());
-        let reduced_mass = if m1.is_finite() && m2.is_finite() {
-            m1 * m2 / (m1 + m2)
-        } else {
-            m1.min(m2)
-        };
+        let reduced_mass = (inverse_mass(holder_body, holder_mass)
+            + inverse_mass(target_body, target_mass))
+        .recip_or_zero();
         let magnitude = (reduced_mass
             * (omega * omega * stretch + 2.0 * config.damping_ratio * omega * separating))
             .clamp(0.0, max_force);

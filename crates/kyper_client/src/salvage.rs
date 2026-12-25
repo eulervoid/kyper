@@ -788,7 +788,9 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<Time>()
             .init_resource::<Assets<Mesh>>()
-            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<SceneMaterial>>()
+            .init_resource::<Assets<bevy::render::storage::ShaderBuffer>>()
+            .init_resource::<SceneBuffers>()
             .init_resource::<SalvageAssets>()
             .add_systems(Update, watch_rivals_salvage);
         let kit = Stowage::from(kyper_sim::salvage::Loot::Item(ItemKind::RepairKit));

@@ -12975,6 +12975,57 @@ fn weld_is_built_once_both_bodies_have_physics() {
     assert_eq!(weld_joints(&mut app), 0, "the joint goes with its body");
 }
 
+/// Like on a network client whose predicted weld a rollback swaps for the server's: the joint
+/// follows the weld, for a clamped ship and a machine alike.
+#[test]
+fn a_changed_weld_moves_its_joint() {
+    use avian2d::prelude::FixedJoint;
+    use bevy::ecs::component::Mutable;
+    use kyper_sim::weld::{Weld, WeldJoint, Welded};
+
+    fn check<T: Welded + Component<Mutability = Mutable>>(
+        app: &mut App,
+        body: Entity,
+        weld_mut: fn(&mut T) -> &mut Weld,
+    ) {
+        let joint = |app: &App| {
+            let joint = app.world().get::<WeldJoint>(body).unwrap().joint();
+            let frame = app.world().get::<FixedJoint>(joint).unwrap();
+            (joint, frame.local_frame1().unwrap())
+        };
+        app.update();
+        let (first_joint, _) = joint(app);
+        app.update();
+        assert_eq!(joint(app).0, first_joint, "the same weld keeps its joint");
+
+        let mut state = app.world_mut().get_mut::<T>(body).unwrap();
+        let weld = weld_mut(&mut state);
+        weld.anchor += Vec2::new(0.04, 0.03);
+        weld.angle += 0.1;
+        let weld = *weld;
+        app.update();
+        let (_, frame) = joint(app);
+        assert!(frame.translation.distance(weld.anchor) < 1e-5, "{frame:?}");
+        let turn = frame.rotation.angle_to(Rot2::radians(weld.angle));
+        assert!(turn.abs() < 1e-5, "{frame:?}");
+        assert_eq!(weld_joints(app), 1, "the old joint is gone");
+    }
+
+    let mut app = empty_app();
+    let rock = spawn_test_asteroid(&mut app, Vec2::ZERO, 3.0);
+    let sentry = spawn_test_sentry(&mut app, rock, Vec2::X);
+    check::<Machine>(&mut app, sentry, |machine| match &mut machine.state {
+        MachineState::OnRock { weld, .. } => weld,
+        state => panic!("the sentry should be welded: {state:?}"),
+    });
+
+    let (mut app, ship, _) = pushing_setup(3.0);
+    check::<Clamp>(&mut app, ship, |clamp| match clamp {
+        Clamp::Clamped { weld, .. } => weld,
+        clamp => panic!("the ship should be clamped on: {clamp:?}"),
+    });
+}
+
 #[test]
 fn sentry_rides_its_rock_and_dies_with_it() {
     use avian2d::prelude::ConstantLinearAcceleration;

@@ -86,6 +86,10 @@ impl WeldJoint {
     }
 }
 
+/// On a weld's joint entity: the weld it was made from, to tell when the body's differs.
+#[derive(Component, Debug)]
+struct JointWeld(Weld);
+
 /// A body whose state says whether (and where) it is welded.
 pub trait Welded: Component {
     fn weld(&self) -> Option<&Weld>;
@@ -99,27 +103,37 @@ pub(crate) fn plugin(app: &mut App) {
     );
 }
 
-/// Spawns the joint of each welded body and despawns the joint of each released one.
+/// Gives each welded body the joint of its weld: spawns it for a new weld, despawns it for a
+/// released one and replaces it when the weld changed. On a network client a rollback can swap
+/// the weld the client predicted for the server's.
 /// Waits for both bodies to have physics, which on a network client arrive with
 /// replication.
 fn sync_weld_joints<T: Welded>(
     mut commands: Commands,
     bodies: Query<(Entity, &T, Option<&WeldJoint>), With<RigidBody>>,
+    joint_welds: Query<&JointWeld>,
     rigid_bodies: Query<(), With<RigidBody>>,
 ) {
     for (body, welded, joint) in &bodies {
-        match (welded.weld(), joint) {
-            (Some(weld), None) if rigid_bodies.contains(weld.base) => {
-                commands.spawn((
-                    Name::new("Weld"),
-                    WeldJointOf(body),
-                    FixedJoint::new(weld.base, body).with_local_frame1(weld.frame()),
-                    JointForces::new(),
-                    JointCollisionDisabled,
-                ));
+        let weld = welded.weld();
+        if let Some(joint) = joint {
+            let joint_weld = joint_welds.get(joint.joint()).ok();
+            if weld == joint_weld.map(|JointWeld(weld)| weld) {
+                continue;
             }
-            (None, Some(joint)) => commands.entity(joint.joint()).despawn(),
-            (Some(_), _) | (None, None) => {}
+            commands.entity(joint.joint()).despawn();
+        }
+        if let Some(weld) = weld
+            && rigid_bodies.contains(weld.base)
+        {
+            commands.spawn((
+                Name::new("Weld"),
+                WeldJointOf(body),
+                JointWeld(*weld),
+                FixedJoint::new(weld.base, body).with_local_frame1(weld.frame()),
+                JointForces::new(),
+                JointCollisionDisabled,
+            ));
         }
     }
 }

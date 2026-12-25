@@ -205,9 +205,12 @@ impl LooseThings<'_, '_> {
         let is_fetchable = *state == PickupState::Loose
             && position.distance(ship_position.0) <= self.config.gather_range
             && thrown_out.is_none_or(|thrown| thrown.by != ship);
+        if !is_fetchable {
+            return None;
+        }
         let thing = pickup.thing();
         let units = hold.room_for(thing, &self.hold_config).min(pickup.units());
-        (is_fetchable && units > 0).then(|| sell_price(thing) * u64::from(units))
+        (units > 0).then(|| sell_price(thing) * u64::from(units))
     }
 }
 

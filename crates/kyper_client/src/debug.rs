@@ -740,11 +740,11 @@ fn host_or_join(
         if let Err(failed) = crate::child_server::host(&mut commands, &roster, &settings) {
             *notice = failed;
         }
-    } else if let Ok(code) = std::env::var("KYPER_JOIN") {
-        if let Err(error) = net::join(&mut commands, &code) {
-            warn!("KYPER_JOIN: can't join with {code:?}: {error}");
-            *notice = net::SessionNotice::NotAnInviteCode;
-        }
+    } else if let Ok(code) = std::env::var("KYPER_JOIN")
+        && let Err(error) = net::join(&mut commands, &code)
+    {
+        warn!("KYPER_JOIN: can't join with {code:?}: {error}");
+        *notice = net::SessionNotice::NotAnInviteCode;
     }
 }
 

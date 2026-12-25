@@ -17,7 +17,7 @@ use std::f32::consts::TAU;
 use avian2d::prelude::*;
 use bevy::prelude::*;
 use rand::RngExt;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::Error};
 
 use crate::fitting::Module;
 use crate::geometry::convex_distance;
@@ -117,7 +117,18 @@ impl PartConditions {
 #[derive(
     Reflect, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
 )]
-pub struct ConditionPercent(u8);
+pub struct ConditionPercent(#[serde(deserialize_with = "deserialize_percent")] u8);
+
+/// Rejects a percent no part can have: it may come from another player or an edited file.
+fn deserialize_percent<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {
+    let percent = u8::deserialize(deserializer)?;
+    if !(1..=100).contains(&percent) {
+        return Err(D::Error::custom(format!(
+            "a part's condition is 1 to 100 percent, not {percent}"
+        )));
+    }
+    Ok(percent)
+}
 
 impl ConditionPercent {
     pub const WHOLE: Self = Self(100);
@@ -459,6 +470,19 @@ fn spill_holds(
 mod tests {
     use super::*;
     use crate::fitting::StockFitting;
+
+    #[test]
+    fn a_condition_out_of_range_does_not_deserialize() {
+        for percent in [1, 40, 100] {
+            let bytes = postcard::to_allocvec(&ConditionPercent::new(percent)).unwrap();
+            assert_eq!(bytes, [percent]);
+            let read: ConditionPercent = postcard::from_bytes(&bytes).unwrap();
+            assert_eq!(read.percent(), percent);
+        }
+        for percent in [0, 101, 255] {
+            assert!(postcard::from_bytes::<ConditionPercent>(&[percent]).is_err());
+        }
+    }
 
     /// A stock ship and its parts, to land hits on.
     struct Target {

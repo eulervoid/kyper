@@ -6,9 +6,12 @@ use std::time::Duration;
 
 use bevy::prelude::*;
 use bevy_replicon::prelude::AppVisibilityExt;
+use kyper_sim::input::ShipInput;
 use kyper_sim::is_authoritative;
 use kyper_sim::prelude::*;
 use kyper_sim::transport::{Transport, WarpOut};
+use lightyear::prelude::input::native::NativeStateSequence;
+use lightyear::prelude::server::input::{InputValidationAppExt, authorize_controlled_targets};
 use lightyear::prelude::server::*;
 use lightyear::prelude::*;
 use lightyear_replication::control::ControlledByRemote;
@@ -42,6 +45,9 @@ impl Plugin for NetServerPlugin {
         .add_plugins(contacts::server_plugin)
         .add_plugins(finds::server_plugin)
         .add_visibility_filter::<KnowledgeOwner>()
+        // A client steers only the ships it controls. This lets inputs for pre-spawned entities
+        // through, but only shots are pre-spawned, and those take no input.
+        .add_input_validator(authorize_controlled_targets::<NativeStateSequence<ShipInput>>)
         // Replication send rate.
         .insert_resource(ReplicationMetadata::new(Duration::from_millis(50)))
         .add_systems(
@@ -300,7 +306,11 @@ fn replicate_projectile_hit(trigger: On<Add<ProjectileHit>>, mut commands: Comma
 
 #[cfg(test)]
 mod tests {
+    use bevy_replicon::shared::server_entity_map::ServerEntityMap;
+    use lightyear::prelude::input::native::{ActionState, InputMarker};
+
     use super::*;
+    use crate::test_session::Session;
 
     #[test]
     fn a_player_who_left_abandons_their_ship() {
@@ -324,5 +334,57 @@ mod tests {
         world.flush();
 
         assert_eq!(world.resource::<Abandoned>().0, [ship]);
+    }
+
+    /// A modified client sends input for its own ship and for another player's: only its own one
+    /// follows.
+    #[test]
+    fn a_client_cannot_steer_another_players_ship() {
+        let mut session = Session::start(2);
+        let links = [session.clients[0].1, session.clients[1].1];
+        let world = session.server.world_mut();
+        let config = world.resource::<ShipConfig>().clone();
+        let [own, rival] = [(links[0], 1), (links[1], 2)].map(|(link, number)| {
+            let place = Vec2::X * 12.0 * number as f32;
+            let ship = spawn_ship(&mut world.commands(), &config, place);
+            world.flush();
+            world
+                .entity_mut(ship)
+                .insert(player_ship(link, PeerId::Entity(number)));
+            ship
+        });
+        let copy = |client: &App, ship| {
+            let entity_map = client.world().resource::<ServerEntityMap>();
+            entity_map.to_client().get(&ship).copied()
+        };
+        session.tick_until("the ships", |clients| {
+            let client = &clients[0].0;
+            copy(client, rival).is_some()
+                && copy(client, own)
+                    .is_some_and(|own| client.world().get::<InputMarker<ShipInput>>(own).is_some())
+        });
+
+        let input = ShipInput {
+            aim: Vec2::Y,
+            brake: true,
+            fire: true,
+            ..default()
+        };
+        let client = &mut session.clients[0].0;
+        for ship in [own, rival] {
+            let copy = copy(client, ship).unwrap();
+            client
+                .world_mut()
+                .entity_mut(copy)
+                .insert((InputMarker::<ShipInput>::default(), ActionState(input)));
+        }
+        // Both ships' inputs travel in the same messages.
+        for _ in 0..64 {
+            session.tick();
+            let steered = session.server.world().get::<ShipInput>(rival);
+            assert_eq!(steered, Some(&ShipInput::default()));
+        }
+        let steered = session.server.world().get::<ShipInput>(own);
+        assert_eq!(steered, Some(&input.sanitized()));
     }
 }

@@ -14,7 +14,6 @@ use kyper_sim::weapon::HitSurface;
 use kyper_sim::{TICK_HZ, prelude::*};
 
 use crate::hit::{HIT_Z, HitAssets, spawn_hit, spawn_sparks};
-use crate::render::LocalSight;
 
 /// A ram connecting, once per hit.
 #[derive(Message, Clone, Copy, Debug)]
@@ -72,16 +71,10 @@ fn detect_ram_hits(
     }
 }
 
-/// In the views that see the rammer: a hull hit thrown back off the nose, at the ram's
+/// A hull hit thrown back off the nose, at the ram's
 /// strength, and a spray of sparks to either side.
-fn show_ram_hits(
-    mut hits: MessageReader<RamHit>,
-    sight: LocalSight,
-    assets: Res<HitAssets>,
-    mut commands: Commands,
-) {
+fn show_ram_hits(mut hits: MessageReader<RamHit>, assets: Res<HitAssets>, mut commands: Commands) {
     for hit in hits.read() {
-        let seeing = sight.layers_drawing(hit.rammer);
         let at = hit.at.extend(HIT_Z);
         let seed = hit.rammer.to_bits() as u32 ^ hit.at.x.to_bits() ^ hit.at.y.to_bits();
         spawn_hit(
@@ -92,13 +85,12 @@ fn show_ram_hits(
             -hit.direction,
             hit.strength,
             seed,
-            seeing.clone(),
         );
         for (index, side) in [hit.direction.perp(), -hit.direction.perp()]
             .into_iter()
             .enumerate()
         {
-            let sparks = spawn_sparks(
+            spawn_sparks(
                 &mut commands,
                 &assets,
                 HitSurface::Hull,
@@ -107,7 +99,6 @@ fn show_ram_hits(
                 hit.strength * SCRAPE_STRENGTH,
                 seed.rotate_left(7 * (index as u32 + 1)),
             );
-            commands.entity(sparks).insert(seeing.clone());
         }
     }
 }

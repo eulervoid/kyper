@@ -37,7 +37,7 @@ use bevy_seedling::{
     prelude::*,
 };
 use kyper_sim::{
-    TICK_HZ, breakup::BREAKUP_HEARING_RANGE, health::Health, impact::PreStepVelocity, prelude::*,
+    breakup::BREAKUP_HEARING_RANGE, health::Health, impact::PreStepVelocity, prelude::*,
     seeker::Seeker,
 };
 
@@ -52,6 +52,7 @@ use crate::{
     discovery::{HatchDiscovered, detect_discoveries},
     docking::{DockingStep, DockingStepped},
     emp::EnginesSlowed,
+    explosion::SHIP_END_NEWS_TICKS,
     hit::{DamageLayer, ShotLanded, UnseenBoltDamage, detect_landed_shots},
     mining::RigPressed,
     prospecting::{ProspectorFound, tell_finds},
@@ -1235,9 +1236,6 @@ fn play_shot(
     };
     sounds.play(file, position.0, playing);
 }
-
-/// How long (ticks) after a ship's end its sound still plays: time for the news to arrive.
-const SHIP_END_NEWS_TICKS: u64 = TICK_HZ as u64;
 
 /// Only if the ship was just destroyed: a client that comes near where one died long ago is
 /// sent it then, `ShipInactive` and all.

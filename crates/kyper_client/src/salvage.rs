@@ -13,7 +13,6 @@ use kyper_sim::salvage::{HatchContents, Stowage};
 use crate::bindings::ShipAction;
 use crate::button_labels::ButtonCaps;
 use crate::camera::{PlayerView, ViewUi};
-use crate::glimpse::BeamClarity;
 use crate::guards::{GuardModelAssets, insert_derelict_guard_model};
 use crate::hud::HudPrompts;
 use crate::icons::material_color;
@@ -26,9 +25,9 @@ use crate::prompt::{PromptText, prompt};
 use crate::render::{
     BEAM_Z, CANNON_COLOR, CHARGE_CANNON_COLOR, COLLECTOR_DRONE_COLOR, COMPRESSING_RIG_COLOR,
     DECOY_COLOR, DROPPED_MINE_COLOR, EMP_COLOR, FLARE_COLOR, GRENADE_LAUNCHER_COLOR,
-    ION_CANNON_COLOR, LocalSight, MINING_LASER_COLOR, MINING_RIG_COLOR, MODULE_COLOR, PROBE_COLOR,
+    ION_CANNON_COLOR, MINING_LASER_COLOR, MINING_RIG_COLOR, MODULE_COLOR, PROBE_COLOR,
     REPAIR_KIT_COLOR, ROCKET_COLOR, SENTRY_KIT_COLOR, SHIELD_CHARGE_COLOR, SMOKE_COLOR,
-    SUBSTANCE_COLOR, SYNTHESIZER_COLOR, WARP_BEACON_COLOR, glow_disc,
+    SUBSTANCE_COLOR, SYNTHESIZER_COLOR, SpotSight, WARP_BEACON_COLOR, glow_disc,
 };
 use crate::roster::InputDevice;
 use crate::ship_model::{ShipFinish, ShipModelAssets, insert_ship_model};
@@ -677,20 +676,23 @@ fn reel_in(
     ));
 }
 
+/// About how big (m) reeled loot is, from its middle.
+const LOOT_REACH: f32 = 0.3;
+
 /// Reeled loot slides from the hatch to the beam's anchor, then along the beam into the
-/// ship, faster as it goes. It shows in the views that draw the beam or the ship.
+/// ship, faster as it goes. It shows in the views whose ship has it in line of sight.
 fn move_reeled_loot(
     time: Res<Time>,
-    sight: LocalSight,
+    sight: SpotSight,
     mut loot: Query<(Entity, &ReeledLoot, &mut Transform, &mut Visibility)>,
-    ships: Query<(&Transform, &TractorBeam, &BeamClarity), Without<ReeledLoot>>,
+    ships: Query<(&Transform, &TractorBeam), Without<ReeledLoot>>,
     derelicts: Query<(&Derelict, &Transform), Without<ReeledLoot>>,
     mut commands: Commands,
 ) {
     let now = time.elapsed_secs();
     for (entity, reeled, mut transform, mut visibility) in &mut loot {
         let progress = (now - reeled.started_secs) / REEL_SECS;
-        let (Ok((ship_transform, beam, beam_clarity)), Ok((derelict, derelict_transform))) =
+        let (Ok((ship_transform, beam)), Ok((derelict, derelict_transform))) =
             (ships.get(reeled.ship), derelicts.get(reeled.body))
         else {
             commands.entity(entity).despawn();
@@ -736,9 +738,8 @@ fn move_reeled_loot(
         };
         transform.translation = position.extend(BEAM_Z);
         visibility.set_if_neq(Visibility::Inherited);
-        commands.entity(entity).insert(sight.layers_where(|view| {
-            beam_clarity.of_view(view) > 0.0 || sight.draws(view, reeled.ship)
-        }));
+        let seeing = sight.layers_seeing(position, LOOT_REACH, Some(reeled.body));
+        commands.entity(entity).insert(seeing);
     }
 }
 

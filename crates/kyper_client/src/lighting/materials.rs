@@ -100,6 +100,8 @@ enum GlowKind {
     Ground = 1,
     /// See [`GlowMaterial::into_specks`].
     Specks = 2,
+    /// See [`GlowMaterial::into_effect`].
+    Effect = 3,
 }
 
 #[derive(ShaderType, Clone)]
@@ -164,6 +166,13 @@ impl GlowMaterial {
     /// size, it would pop in and out as TAA's jittered samples hit and miss it.
     pub fn into_specks(mut self) -> Self {
         self.params.kind = GlowKind::Specks as u32;
+        self
+    }
+
+    /// What something that happens throws out (an EMP's pulse, bits of rock): not drawn at all
+    /// out of sight, like `SightFog::Covered`.
+    pub fn into_effect(mut self) -> Self {
+        self.params.kind = GlowKind::Effect as u32;
         self
     }
 

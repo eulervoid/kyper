@@ -14,18 +14,16 @@
 //! takes change too: [`UnseenBoltDamage`] tells whoever watches those which losses are a
 //! bolt's, so no hit shows or sounds twice.
 
-use avian2d::prelude::{Position, SpatialQuery, SpatialQueryFilter};
-use bevy::{camera::visibility::RenderLayers, platform::collections::HashMap, prelude::*};
+use avian2d::prelude::Position;
+use bevy::{platform::collections::HashMap, prelude::*};
 use bevy_hanabi::{Gradient, prelude::*};
-use kyper_sim::light::blocked_by_cross_section;
 use kyper_sim::prelude::*;
 
 use crate::blast_dust::{BLAST_DUST_TEXTURE_SLOTS, BlastDustModifier, DustLook, MOTE_ALBEDO};
-use crate::camera::PlayerView;
-use crate::explosion::{ExpiresAfter, FadingFlash, LIGHT_VIEW_PROPERTY, ReadsMediaGrid};
+use crate::explosion::{ExpiresAfter, FadingFlash};
 use crate::lighting::{LightPool, MediaGrid};
+use crate::particles::{CoveredOutOfSight, InEachView, LIGHT_VIEW_PROPERTY};
 use crate::random::decoration_random;
-use crate::render::LocalSight;
 use crate::shield::{ShieldOutline, onto_shield};
 
 /// Over the ships, like the explosions.
@@ -259,7 +257,7 @@ pub(crate) struct HitAssets {
     chip_dust: DustAsset,
     drill_dust: [DustAsset; 2],
     damage_smoke: DustAsset,
-    /// The media grid, which the dust reads.
+    /// The media grid, which all of them read.
     light: Vec<Handle<Image>>,
 }
 
@@ -308,47 +306,22 @@ impl HitAssets {
     }
 }
 
-/// Each hit in the views whose player sees where it landed: on a ship (or anything else that
-/// hides in the dark), only if they see that, as a hit never reveals a ship (PLAN §7.4); on
-/// rocks and derelicts, which are always visible, if they have line of sight to the spot.
+/// Each hit, whatever it struck and whether that is drawn or not: a view shows as much of it as
+/// lies in its ship's line of sight (PLAN §7.3).
 fn show_landed_shots(
     mut landed: MessageReader<ShotLanded>,
-    targets: Query<(Has<Observable>, Option<&AsteroidShape>)>,
+    rocks: Query<(), With<AsteroidShape>>,
     shields: Query<&Shield>,
-    ships: Query<&Position>,
-    sight: LocalSight,
-    spatial: SpatialQuery,
-    sections: Query<(), With<CrossSection>>,
     assets: Res<HitAssets>,
     mut commands: Commands,
 ) {
     for hit in landed.read() {
-        let target = targets.get(hit.target).ok();
         let outward = -*hit.direction;
         let at = hit.at;
-        let seeing = match target {
-            Some((true, _)) => sight.layers_drawing(hit.target),
-            Some((false, _)) | None => {
-                let target_filter = SpatialQueryFilter::from_excluded_entities([hit.target]);
-                sight.layers_where(|view: &PlayerView| {
-                    ships.get(view.ship).is_ok_and(|ship| {
-                        !blocked_by_cross_section(
-                            &spatial,
-                            &sections,
-                            ship.0,
-                            at + outward * 0.3,
-                            &target_filter,
-                        )
-                    })
-                })
-            }
-        };
-        if seeing == RenderLayers::none() {
-            continue;
-        }
-        let z = match target {
-            Some((_, Some(_))) => ROCK_HIT_Z,
-            Some(_) | None => HIT_Z,
+        let z = if rocks.contains(hit.target) {
+            ROCK_HIT_Z
+        } else {
+            HIT_Z
         };
         let strength = match hit.kind {
             ProjectileKind::Bolt => 1.0,
@@ -372,10 +345,9 @@ fn show_landed_shots(
             outward,
             strength,
             seed,
-            seeing.clone(),
         );
         for extra in 1..=(WEAK_SHIELD_EXTRA_SPARKS * weakness).round() as u32 {
-            let sparks = spawn_shield_sparks(
+            spawn_shield_sparks(
                 &mut commands,
                 &assets,
                 at.extend(z),
@@ -383,7 +355,6 @@ fn show_landed_shots(
                 strength,
                 seed.rotate_left(extra * 5),
             );
-            commands.entity(sparks).insert(seeing.clone());
         }
     }
 }
@@ -397,26 +368,9 @@ pub(crate) fn spawn_hit(
     outward: Vec2,
     strength: f32,
     seed: u32,
-    layers: RenderLayers,
 ) {
     let transform = Transform::from_translation(at);
-    let properties = || {
-        EffectProperties::default().with_properties([
-            (DIRECTION_PROPERTY.to_string(), outward.into()),
-            (STRENGTH_PROPERTY.to_string(), strength.into()),
-        ])
-    };
-    commands.spawn((
-        Name::new("Hit sparks"),
-        ParticleEffect {
-            handle: assets.sparks(surface).clone(),
-            prng_seed: Some(seed),
-        },
-        properties(),
-        transform,
-        layers.clone(),
-        ExpiresAfter(Timer::from_seconds(SPARK_LIFETIME_MAX, TimerMode::Once)),
-    ));
+    spawn_sparks(commands, assets, surface, at, outward, strength, seed);
     match surface {
         HitSurface::Shield => {}
         HitSurface::Hull | HitSurface::Rock => {
@@ -425,9 +379,11 @@ pub(crate) fn spawn_hit(
                 assets,
                 &assets.dust,
                 transform,
-                properties(),
+                EffectProperties::default().with_properties([
+                    (DIRECTION_PROPERTY.to_string(), outward.into()),
+                    (STRENGTH_PROPERTY.to_string(), strength.into()),
+                ]),
                 seed,
-                layers.clone(),
             );
         }
     }
@@ -446,15 +402,12 @@ pub(crate) fn spawn_hit(
         },
         // Out from the surface, so it lights the hit side.
         transform.with_translation(at + (outward * 0.3).extend(0.0)),
-        // A view only gets the flashes its player sees.
-        layers,
         ExpiresAfter(Timer::from_seconds(FLASH_SECS, TimerMode::Once)),
     ));
 }
 
 /// A burst of shield sparks thrown along `outward` (a unit vector, world space), on its own:
-/// for more of them where a weak shield is hit, and all round a breaking one. Without
-/// render layers, for the caller to place it in the views that see it.
+/// for more of them where a weak shield is hit, and all round a breaking one.
 pub(crate) fn spawn_shield_sparks(
     commands: &mut Commands,
     assets: &HitAssets,
@@ -462,7 +415,7 @@ pub(crate) fn spawn_shield_sparks(
     outward: Vec2,
     strength: f32,
     seed: u32,
-) -> Entity {
+) {
     spawn_sparks(
         commands,
         assets,
@@ -475,8 +428,7 @@ pub(crate) fn spawn_shield_sparks(
 }
 
 /// A burst of sparks off a `surface`, on its own (no dust or flash): for what wears at a
-/// surface without a shot, like a mining laser's beam. Without render layers, like
-/// [`spawn_shield_sparks`].
+/// surface without a shot, like a mining laser's beam.
 pub(crate) fn spawn_sparks(
     commands: &mut Commands,
     assets: &HitAssets,
@@ -485,22 +437,42 @@ pub(crate) fn spawn_sparks(
     outward: Vec2,
     strength: f32,
     seed: u32,
-) -> Entity {
-    commands
-        .spawn((
-            Name::new("Sparks"),
-            ParticleEffect {
-                handle: assets.sparks(surface).clone(),
-                prng_seed: Some(seed),
-            },
-            EffectProperties::default().with_properties([
-                (DIRECTION_PROPERTY.to_string(), outward.into()),
-                (STRENGTH_PROPERTY.to_string(), strength.into()),
-            ]),
-            Transform::from_translation(at),
-            ExpiresAfter(Timer::from_seconds(SPARK_LIFETIME_MAX, TimerMode::Once)),
-        ))
-        .id()
+) {
+    spawn_spark_burst(
+        commands,
+        assets,
+        assets.sparks(surface),
+        at,
+        EffectProperties::default().with_properties([
+            (DIRECTION_PROPERTY.to_string(), outward.into()),
+            (STRENGTH_PROPERTY.to_string(), strength.into()),
+        ]),
+        seed,
+    );
+}
+
+fn spawn_spark_burst(
+    commands: &mut Commands,
+    assets: &HitAssets,
+    sparks: &Handle<EffectAsset>,
+    at: Vec3,
+    properties: EffectProperties,
+    seed: u32,
+) {
+    commands.spawn((
+        Name::new("Sparks"),
+        ParticleEffect {
+            handle: sparks.clone(),
+            prng_seed: Some(seed),
+        },
+        InEachView,
+        properties,
+        EffectMaterial {
+            images: assets.light.clone(),
+        },
+        Transform::from_translation(at),
+        ExpiresAfter(Timer::from_seconds(SPARK_LIFETIME_MAX, TimerMode::Once)),
+    ));
 }
 
 /// Dust and sparks where a chip comes off a rock, thrown along `outward` (a unit vector),
@@ -512,7 +484,6 @@ pub(crate) fn spawn_chip_burst(
     outward: Vec2,
     strength: f32,
     seed: u32,
-    layers: RenderLayers,
 ) {
     let transform = Transform::from_translation(at);
     let properties = || {
@@ -521,17 +492,14 @@ pub(crate) fn spawn_chip_burst(
             (STRENGTH_PROPERTY.to_string(), strength.into()),
         ])
     };
-    commands.spawn((
-        Name::new("Chip sparks"),
-        ParticleEffect {
-            handle: assets.chip_sparks.clone(),
-            prng_seed: Some(seed),
-        },
+    spawn_spark_burst(
+        commands,
+        assets,
+        &assets.chip_sparks,
+        at,
         properties(),
-        transform,
-        layers.clone(),
-        ExpiresAfter(Timer::from_seconds(SPARK_LIFETIME_MAX, TimerMode::Once)),
-    ));
+        seed,
+    );
     spawn_dust(
         commands,
         assets,
@@ -539,7 +507,6 @@ pub(crate) fn spawn_chip_burst(
         transform,
         properties(),
         seed,
-        layers,
     );
 }
 
@@ -551,9 +518,8 @@ pub(crate) fn spawn_drill_dust(
     at: Vec2,
     outward: Vec2,
     seed: u32,
-    layers: RenderLayers,
 ) {
-    let sparks = spawn_sparks(
+    spawn_sparks(
         commands,
         assets,
         HitSurface::Rock,
@@ -562,7 +528,6 @@ pub(crate) fn spawn_drill_dust(
         1.0,
         seed,
     );
-    commands.entity(sparks).insert(layers.clone());
     for (index, dust) in assets.drill_dust.iter().enumerate() {
         spawn_dust(
             commands,
@@ -574,7 +539,6 @@ pub(crate) fn spawn_drill_dust(
                 (STRENGTH_PROPERTY.to_string(), 1.0.into()),
             ]),
             seed.rotate_left(index as u32 * 7),
-            layers.clone(),
         );
     }
 }
@@ -599,7 +563,6 @@ pub(crate) fn spawn_docking_dust(
                 (STRENGTH_PROPERTY.to_string(), 1.0.into()),
             ]),
             seed.rotate_left(index as u32 * 7),
-            RenderLayers::default(),
         );
     }
 }
@@ -612,7 +575,6 @@ pub(crate) fn spawn_muzzle_smoke(
     at: Vec3,
     direction: Vec2,
     seed: u32,
-    layers: RenderLayers,
 ) {
     let properties = EffectProperties::default().with_properties([
         (DIRECTION_PROPERTY.to_string(), direction.into()),
@@ -625,7 +587,6 @@ pub(crate) fn spawn_muzzle_smoke(
         Transform::from_translation(at),
         properties,
         seed,
-        layers,
     );
 }
 
@@ -638,7 +599,6 @@ pub(crate) fn spawn_damage_smoke(
     direction: Vec2,
     strength: f32,
     seed: u32,
-    layers: RenderLayers,
 ) {
     let properties = EffectProperties::default().with_properties([
         (DIRECTION_PROPERTY.to_string(), direction.into()),
@@ -651,7 +611,6 @@ pub(crate) fn spawn_damage_smoke(
         Transform::from_translation(at),
         properties,
         seed,
-        layers,
     );
 }
 
@@ -664,17 +623,15 @@ pub(crate) fn spawn_spark_ring(
     motion: Vec2,
     strength: f32,
     seed: u32,
-    layers: RenderLayers,
 ) {
     let turned = decoration_random(seed)() * std::f32::consts::TAU;
     for burst in 0..SPARK_RING_BURSTS {
         let angle = turned + burst as f32 / SPARK_RING_BURSTS as f32 * std::f32::consts::TAU;
-        commands.spawn((
-            Name::new("Break-up sparks"),
-            ParticleEffect {
-                handle: assets.hull_sparks.clone(),
-                prng_seed: Some(seed.rotate_left(burst * 5 + 3)),
-            },
+        spawn_spark_burst(
+            commands,
+            assets,
+            &assets.hull_sparks,
+            at,
             EffectProperties::default().with_properties([
                 (
                     DIRECTION_PROPERTY.to_string(),
@@ -683,10 +640,8 @@ pub(crate) fn spawn_spark_ring(
                 (STRENGTH_PROPERTY.to_string(), strength.into()),
                 (MOTION_PROPERTY.to_string(), motion.into()),
             ]),
-            Transform::from_translation(at),
-            layers.clone(),
-            ExpiresAfter(Timer::from_seconds(SPARK_LIFETIME_MAX, TimerMode::Once)),
-        ));
+            seed.rotate_left(burst * 5 + 3),
+        );
     }
 }
 
@@ -697,7 +652,6 @@ fn spawn_dust(
     transform: Transform,
     properties: EffectProperties,
     seed: u32,
-    layers: RenderLayers,
 ) {
     commands.spawn((
         Name::new("Hit dust"),
@@ -705,13 +659,12 @@ fn spawn_dust(
             handle: dust.effect.clone(),
             prng_seed: Some(seed.rotate_left(13)),
         },
-        ReadsMediaGrid,
-        properties.with_properties([(LIGHT_VIEW_PROPERTY.to_string(), 0.0.into())]),
+        InEachView,
+        properties,
         EffectMaterial {
             images: assets.light.clone(),
         },
         transform,
-        layers,
         ExpiresAfter(Timer::from_seconds(dust.lifetime, TimerMode::Once)),
     ));
 }
@@ -735,6 +688,11 @@ fn spark_effect(surface: HitSurface, particles: Option<f32>) -> EffectAsset {
     let direction = writer.prop(writer.add_property(DIRECTION_PROPERTY, Vec2::Y.into()));
     let strength = writer.prop(writer.add_property(STRENGTH_PROPERTY, 1.0.into()));
     let motion = writer.prop(writer.add_property(MOTION_PROPERTY, Vec2::ZERO.into()));
+    let light_view = writer.prop(writer.add_property(LIGHT_VIEW_PROPERTY, 0.0.into()));
+    let init_light_view = SetAttributeModifier::new(Attribute::F32_1, light_view.expr());
+    let covered = CoveredOutOfSight {
+        light_view: writer.attr(Attribute::F32_1).expr(),
+    };
     let random = || writer.rand(ScalarType::Float);
 
     let (count, spread, hot, cooling) = match surface {
@@ -787,6 +745,10 @@ fn spark_effect(surface: HitSurface, particles: Option<f32>) -> EffectAsset {
         .with_key(0.0, hot.extend(1.0))
         .with_key(0.3, cooling.extend(1.0))
         .with_key(1.0, Vec4::ZERO);
+    let mut module = writer.finish();
+    for (name, dimension) in BLAST_DUST_TEXTURE_SLOTS {
+        module.add_texture_slot(name, dimension);
+    }
     let name = match surface {
         HitSurface::Shield => "shield hit sparks",
         HitSurface::Hull => "hull hit sparks",
@@ -795,7 +757,7 @@ fn spark_effect(surface: HitSurface, particles: Option<f32>) -> EffectAsset {
     EffectAsset::new(
         count.ceil() as u32,
         SpawnerSettings::once(count.into()),
-        writer.finish(),
+        module,
     )
     .with_name(name)
     .with_alpha_mode(bevy_hanabi::AlphaMode::Add)
@@ -803,9 +765,11 @@ fn spark_effect(surface: HitSurface, particles: Option<f32>) -> EffectAsset {
     .init(init_velocity)
     .init(init_age)
     .init(init_lifetime)
+    .init(init_light_view)
     .update(update_drag)
     .update(update_size)
     .render(ColorOverLifetimeModifier::new(gradient))
+    .render(covered)
     .render(OrientModifier::new(OrientMode::AlongVelocity))
 }
 

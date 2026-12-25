@@ -9,7 +9,7 @@
 use std::f32::consts::TAU;
 
 use avian2d::prelude::{LinearVelocity, Position};
-use bevy::{camera::visibility::RenderLayers, prelude::*};
+use bevy::prelude::*;
 use kyper_sim::TICK_HZ;
 use kyper_sim::prelude::*;
 
@@ -17,7 +17,6 @@ use crate::GameState;
 use crate::breakup::{BreakupAssets, spawn_burst, wreckage};
 use crate::hit::{HIT_Z, HitAssets, spawn_damage_smoke, spawn_muzzle_smoke, spawn_sparks};
 use crate::random::decoration_random;
-use crate::render::SpotSight;
 
 /// How long (s) it takes until the ship is only a dark hull.
 const BREAKDOWN_SECS: f32 = 8.0;
@@ -83,7 +82,6 @@ fn left(age: f32, until: f32) -> f32 {
 fn show_breakdowns(
     time: Res<Time>,
     modules: Res<ModuleConfig>,
-    sight: SpotSight,
     breakup_assets: Res<BreakupAssets>,
     hit_assets: Res<HitAssets>,
     mut derelicts: Query<(
@@ -111,8 +109,6 @@ fn show_breakdowns(
             DerelictKind::Wreck | DerelictKind::Satellite => continue,
         };
         let stats = ShipStats::new(fitting, &modules);
-        let seeing = sight.layers_seeing(position.0, stats.hull_reach(), Some(entity));
-        let seen = seeing != RenderLayers::none();
         let mut random = decoration_random(breakdown.random);
         let place = |local: Vec2| transform.transform_point(local.extend(HIT_Z));
 
@@ -131,67 +127,59 @@ fn show_breakdowns(
             if index > 0 {
                 bursts.write(BreakdownBurst { position: at, seed });
             }
-            if seen {
-                spawn_burst(
-                    &mut commands,
-                    &breakup_assets,
-                    &hit_assets,
-                    &wreckage(amount, 1.2, Some(BURST_LIGHT)),
-                    at,
-                    velocity.0,
-                    radius,
-                    seeing.clone(),
-                );
-            }
+            spawn_burst(
+                &mut commands,
+                &breakup_assets,
+                &hit_assets,
+                &wreckage(amount, 1.2, Some(BURST_LIGHT)),
+                at,
+                velocity.0,
+                radius,
+            );
         }
 
-        if seen {
-            let mut happens = |hz: f32| random() < hz * delta;
-            let [sparks, smokes] =
-                [SPARKS_HZ, SMOKE_HZ].map(|hz| happens(hz * left(age, BREAKDOWN_SECS).powi(2)));
-            let vents = [Vec2::NEG_X, Vec2::X].map(|flank| (flank, happens(VENT_HZ)));
-            let mut seed = || (random() * u32::MAX as f32) as u32;
-            let (spark_seed, smoke_seed, vent_seed) = (seed(), seed(), seed());
-            let module = |seed: u32| &stats.modules[seed as usize % stats.modules.len()];
-            let any_way = |seed: u32| Vec2::from_angle(seed as f32 / u32::MAX as f32 * TAU);
-            if sparks {
-                let sparks = spawn_sparks(
+        let mut happens = |hz: f32| random() < hz * delta;
+        let [sparks, smokes] =
+            [SPARKS_HZ, SMOKE_HZ].map(|hz| happens(hz * left(age, BREAKDOWN_SECS).powi(2)));
+        let vents = [Vec2::NEG_X, Vec2::X].map(|flank| (flank, happens(VENT_HZ)));
+        let mut seed = || (random() * u32::MAX as f32) as u32;
+        let (spark_seed, smoke_seed, vent_seed) = (seed(), seed(), seed());
+        let module = |seed: u32| &stats.modules[seed as usize % stats.modules.len()];
+        let any_way = |seed: u32| Vec2::from_angle(seed as f32 / u32::MAX as f32 * TAU);
+        if sparks {
+            spawn_sparks(
+                &mut commands,
+                &hit_assets,
+                HitSurface::Hull,
+                place(module(spark_seed).centre),
+                any_way(spark_seed),
+                1.3,
+                spark_seed,
+            );
+        }
+        if smokes {
+            let way = any_way(smoke_seed);
+            spawn_damage_smoke(
+                &mut commands,
+                &hit_assets,
+                place(module(smoke_seed).centre + way * 0.3),
+                way,
+                1.5,
+                smoke_seed,
+            );
+        }
+        // Two steady jets, one off each side at either end of the ship.
+        let ends = [stats.modules.first(), stats.modules.last()];
+        for ((flank, vents), end) in vents.into_iter().zip(ends) {
+            if let (true, Some(end)) = (vents && age < VENT_SECS, end) {
+                let out = (transform.rotation * flank.extend(0.0)).truncate();
+                spawn_muzzle_smoke(
                     &mut commands,
                     &hit_assets,
-                    HitSurface::Hull,
-                    place(module(spark_seed).centre),
-                    any_way(spark_seed),
-                    1.3,
-                    spark_seed,
+                    place(end.centre + flank * end.size.x / 2.0),
+                    out,
+                    vent_seed ^ flank.x.to_bits(),
                 );
-                commands.entity(sparks).insert(seeing.clone());
-            }
-            if smokes {
-                let way = any_way(smoke_seed);
-                spawn_damage_smoke(
-                    &mut commands,
-                    &hit_assets,
-                    place(module(smoke_seed).centre + way * 0.3),
-                    way,
-                    1.5,
-                    smoke_seed,
-                    seeing.clone(),
-                );
-            }
-            // Two steady jets, one off each side at either end of the ship.
-            let ends = [stats.modules.first(), stats.modules.last()];
-            for ((flank, vents), end) in vents.into_iter().zip(ends) {
-                if let (true, Some(end)) = (vents && age < VENT_SECS, end) {
-                    let out = (transform.rotation * flank.extend(0.0)).truncate();
-                    spawn_muzzle_smoke(
-                        &mut commands,
-                        &hit_assets,
-                        place(end.centre + flank * end.size.x / 2.0),
-                        out,
-                        vent_seed ^ flank.x.to_bits(),
-                        seeing.clone(),
-                    );
-                }
             }
         }
         breakdown.random = (random() * u32::MAX as f32) as u32 | 1;

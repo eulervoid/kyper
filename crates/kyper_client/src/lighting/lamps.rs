@@ -1,11 +1,9 @@
 //! The game's lamps as Bevy lights (PLAN §7.4). A sim `LightSource` (ship lights, flares, sentry
 //! searchlights, mining rigs' work lights) shines as a `PointLight` (its pool) and a `SpotLight` (its cone); a
 //! client `LightPool` (flashes, engines, projectiles, the laser's spot, shield bursts) as a
-//! `PointLight`. Both are children of what gives them off and take its `MeshTag`: each view
-//! scales the light by how clearly it draws the owner (`slice_visibility.wesl`). A pool takes
-//! its owner's render layers too, so only the views that draw the owner get its light. A
-//! `LightSource`'s lamps are on every view's: one that doesn't draw the owner still draws the
-//! light where its ship sees it ([`LampShows::InSight`]). Their shape is the
+//! `PointLight`. Both are children of what gives them off, but on every view's render layers,
+//! whatever views draw that: each view draws their light wherever its ship sees what they
+//! light (`lamp_shown` in `slice_visibility.wesl`, PLAN §7.3). Their shape is the
 //! sim's (`kyper_sim::Lamp`), so what looks lit is lit: they shine from their owner, in the
 //! plane, softened near their source as the sim's lamps are ([`PlaneLamp`]).
 //!
@@ -17,14 +15,16 @@
 use std::f32::consts::PI;
 
 use bevy::{
-    app::PropagateOver, camera::visibility::RenderLayers, prelude::*, transform::TransformSystems,
+    app::{Propagate, PropagateOver},
+    camera::visibility::RenderLayers,
+    prelude::*,
+    transform::TransformSystems,
 };
 use kyper_sim::prelude::*;
 
 use super::{
     DEPOT_LIGHT_COLOR, FLARE_LIGHT_COLOR, LightPool, RIG_LIGHT_COLOR, SHIP_LIGHT_COLOR,
-    SYNTHESIZER_LIGHT_COLOR,
-    slice_rows::{LampShows, PlaneLamp},
+    SYNTHESIZER_LIGHT_COLOR, slice_rows::PlaneLamp,
 };
 use crate::camera::FollowCamera;
 use crate::graphics::GraphicsMode;
@@ -167,7 +167,6 @@ fn shine_sim_lights(
             };
             lamp.set_if_neq(PlaneLamp {
                 softening: pool.softening,
-                shows: LampShows::InSight,
             });
         }
         if let (Ok((mut light, mut lamp, mut transform)), Some(cone)) =
@@ -184,7 +183,6 @@ fn shine_sim_lights(
             };
             lamp.set_if_neq(PlaneLamp {
                 softening: cone.lamp.softening,
-                shows: LampShows::InSight,
             });
             let along = to_local * cone.direction.extend(0.0);
             transform.set_if_neq(Transform::default().looking_to(along, Vec3::Z));
@@ -197,13 +195,17 @@ fn shine_sim_lights(
 #[derive(Component, Debug)]
 struct PoolLamp(Entity);
 
+/// A pool's light keeps off the render layers of what the pool belongs to, like
+/// [`shine_sim_lights`]'s, unless the pool itself names its views (`Propagate`): then it is
+/// a mark for them alone (`crate::discovery`).
+
 fn light_pool_lamp(
     add: On<Add<LightPool>>,
     looks: Res<LampLooks>,
-    pools: Query<&LightPool>,
+    pools: Query<(&LightPool, Has<Propagate<RenderLayers>>)>,
     mut commands: Commands,
 ) {
-    let Ok(pool) = pools.get(add.entity) else {
+    let Ok((pool, names_its_views)) = pools.get(add.entity) else {
         return;
     };
     let lamp = commands
@@ -213,6 +215,11 @@ fn light_pool_lamp(
             ChildOf(add.entity),
         ))
         .id();
+    if !names_its_views {
+        commands
+            .entity(lamp)
+            .insert(PropagateOver::<RenderLayers>::default());
+    }
     commands.entity(add.entity).insert(PoolLamp(lamp));
 }
 
@@ -235,7 +242,6 @@ fn pool_light(pool: &LightPool, looks: &LampLooks) -> (PointLight, PlaneLamp, Vi
     };
     let lamp = PlaneLamp {
         softening: shape.softening,
-        shows: LampShows::WithOwner,
     };
     (light, lamp, visibility)
 }

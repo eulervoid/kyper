@@ -12,22 +12,21 @@
 //!   with the charge for charged shots, a big fiery one blowing out smoke for shells. Each
 //!   turret model has its own barrel, so the flash sits at its weapon's `muzzle_offset`
 //!   and the heat light over its barrel. The flash is a child of the shooter's turret, so it
-//!   stays at the muzzle as the ship moves, and is drawn (and lights the field) only in the
-//!   views that see the shooter.
+//!   stays at the muzzle as the ship moves, but it shows even if the shooter is hidden
+//!   (`shines_by_itself`).
 //!
 //! The flash goes with `ShotFired`, once per shot, not with sim messages or the projectile
 //! being added, which a rollback repeats.
 
 use bevy::{
-    app::Propagate,
     asset::RenderAssetUsages,
-    camera::visibility::RenderLayers,
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
 };
 use kyper_sim::prelude::*;
 
 use crate::GameState;
+use crate::glimpse::shines_by_itself;
 use crate::hit::{HitAssets, spawn_muzzle_smoke};
 use crate::laser::LASER_AXIS_Z;
 use crate::lighting::{LightPool, SceneBuffers, SceneMaterial, SightFog, scene_material};
@@ -168,7 +167,7 @@ impl FromWorld for FlashAssets {
                 cull_mode: None,
                 ..default()
             };
-            materials.add(scene_material(&scene_buffers, base, SightFog::Fogged))
+            materials.add(scene_material(&scene_buffers, base, SightFog::Covered))
         };
         Self {
             star,
@@ -244,14 +243,14 @@ fn flash_muzzle(
     configs: WeaponConfigs,
     sentry_config: Res<SentryConfig>,
     projectiles: Query<(&Projectile, &Transform)>,
-    shooters: Query<(&Children, &Propagate<RenderLayers>)>,
+    shooters: Query<&Children>,
     turrets: Query<(Option<&TurretModel>, Has<SentryHead>)>,
     mut commands: Commands,
 ) {
     let Ok((projectile, transform)) = projectiles.get(fired.entity) else {
         return;
     };
-    let Ok((children, Propagate(layers))) = shooters.get(projectile.shooter) else {
+    let Ok(children) = shooters.get(projectile.shooter) else {
         return;
     };
     let turret = children.iter().find_map(|child| match turrets.get(child) {
@@ -281,14 +280,7 @@ fn flash_muzzle(
             let direction = (transform.rotation * Vec3::Y).truncate();
             let at = transform.translation.truncate().extend(flash_z);
             let seed = fired.entity.to_bits() as u32;
-            spawn_muzzle_smoke(
-                &mut commands,
-                &hit_assets,
-                at,
-                direction,
-                seed,
-                layers.clone(),
-            );
+            spawn_muzzle_smoke(&mut commands, &hit_assets, at, direction, seed);
             (assets.shell.clone(), SHELL_FLASH_LIGHT, SHELL_FLASH_SIZE)
         }
     };
@@ -313,9 +305,7 @@ fn flash_muzzle(
         MeshMaterial3d(material),
         light,
         Transform::from_xyz(0.0, muzzle_offset, flash_z).with_scale(scale),
-        // The views that see the shooter, which it would inherit only later in the frame: its
-        // light must not reach the others' views even for a frame.
-        layers.clone(),
+        shines_by_itself(),
     ));
 }
 

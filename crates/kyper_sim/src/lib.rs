@@ -115,7 +115,7 @@ pub mod prelude {
     pub use crate::canister_mount::{CanisterMounts, MountedCanister};
     pub use crate::clamp::{Clamp, ClampConfig, ClampRefusal, ClampRocks, ClampStage, clamp_spot};
     pub use crate::collision_assist::{CollisionAssist, CollisionAssistConfig};
-    pub use crate::concealment::{ConcealmentConfig, Cover, Optics, Surroundings};
+    pub use crate::concealment::{ConcealmentConfig, Cover, Glow, Optics, Surroundings};
     pub use crate::decoy::{Decoy, DecoyConfig};
     pub use crate::depot::{DepotConfig, DepotGround, DepotRefusal};
     pub use crate::docking::{DockRefusal, DockingConfig, DockingStage, dock_spot};

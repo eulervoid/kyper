@@ -15,15 +15,13 @@ struct SliceView {
 
 /// `GpuLampSlice` in `slice_rows.rs`: per Bevy light (its clustered index).
 struct LampSlice {
+    position: vec2<f32>,
     /// First direction of its row in `slice_rows`, `NO_ROW` if not a lamp of ours.
     row: u32,
-    /// Per view, a byte of how faint its owner is drawn (`DrawnClarity::mesh_tag`).
-    faintness: u32,
+    /// The occluder id of the body it is fixed to (0 for none).
+    occluder: u32,
     /// `PlaneLamp::softening` (m).
     softening: f32,
-    /// 1 if a view that doesn't draw its owner draws its light where the view's ship sees
-    /// it, 0 if nowhere (`LampShows`).
-    shows_in_sight: u32,
 }
 
 /// `GpuOcclusionLooks` in `slice_rows.rs`: how things out of sight look (`OcclusionLooks`).
@@ -158,35 +156,58 @@ fn lamp_row(light_id: u32) -> u32 {
     return slice_lamps.lamps[light_id].row;
 }
 
-/// How much of lamp `light_id`'s light the view draws at `point` (0..1): as clearly as it
-/// draws the lamp's owner, or, for lights that show on their own (`LampShows`), all of it
-/// where the view's ship sees the point. A point on a body (`own`, its occluder id, 0 for
-/// none) is seen if its surface, with `normal`, faces the ship: the body's own cross-section
-/// would hide all of it.
+/// How much of lamp `light_id`'s light the view draws at `point` (0..1): all of it where the
+/// view's ship sees the point, whatever gives the light off and whether the view draws that or
+/// not (PLAN §7.3). A point on a body (`own`, its occluder id, 0 for none) is in sight past the
+/// body's own cross-section, which would hide all of it. The plane can't tell which of its
+/// faces the ship sees: with the lamp in sight too, all of them; else those that, by their
+/// `normal`, face the ship, so a light behind a rock doesn't show on top of it.
 fn lamp_shown(light_id: u32, view_index: u32, point: vec2<f32>, normal: vec3<f32>, own: u32) -> f32 {
-    let clarity = lamp_clarity(light_id, view_index);
-    if clarity >= 1.0 || slice_lamps.lamps[light_id].shows_in_sight == 0u {
-        return clarity;
+    let sight = slice_lamps.views[view_index];
+    if lamp_row(light_id) == NO_ROW || sight.sight_row == NO_ROW {
+        return 1.0;
     }
-    var seen = in_sight_past(view_index, point, own);
-    if own != 0u && slice_lamps.views[view_index].sight_row != NO_ROW {
-        let towards = slice_lamps.views[view_index].sight_origin - point;
-        let facing = dot(normal.xy, towards) / max(length(towards), 1e-3);
-        seen *= smoothstep(0.0, FACING_SOFTNESS, facing);
+    let seen = in_sight_past(view_index, point, own);
+    if own == 0u || seen <= 0.0 {
+        return seen;
     }
-    return max(clarity, seen);
+    let towards = sight.sight_origin - point;
+    let facing = smoothstep(0.0, FACING_SOFTNESS, dot(normal.xy, towards) / max(length(towards), 1e-3));
+    if facing >= 1.0 {
+        return seen;
+    }
+    return seen * max(facing, lamp_in_sight(light_id, view_index));
 }
 
 /// How far (as a cosine) a surface turns towards the view's ship until the ship sees it fully.
 const FACING_SOFTNESS: f32 = 0.3;
 
-/// How clearly the view draws the owner of lamp `light_id` (0..1).
-fn lamp_clarity(light_id: u32, view_index: u32) -> f32 {
-    if lamp_row(light_id) == NO_ROW {
+/// Taps across a lamp to tell whether it is in sight, over this far (m) to either side of it, so
+/// its light comes and goes softly as it passes behind an edge.
+const LAMP_SIGHT_TAPS: i32 = 5;
+const LAMP_SIGHT_REACH: f32 = 1.0;
+/// A lamp up to this deep (m) in a cross-section is still in sight: what burns or drills at a
+/// rock's face sits partly in it.
+const LAMP_SIGHT_SLACK: f32 = 0.5;
+
+/// How much of lamp `light_id` itself the view's ship, which has a sight row, sees (0..1).
+fn lamp_in_sight(light_id: u32, view_index: u32) -> f32 {
+    let lamp = slice_lamps.lamps[light_id];
+    let sight = slice_lamps.views[view_index];
+    let offset = lamp.position - sight.sight_origin;
+    let distance = length(offset);
+    if distance <= LAMP_SIGHT_REACH {
         return 1.0;
     }
-    let faint = (slice_lamps.lamps[light_id].faintness >> (8u * view_index)) & 0xffu;
-    return 1.0 - f32(faint) / 255.0;
+    let angle = atan2(offset.y, offset.x);
+    let half_angle = LAMP_SIGHT_REACH / distance;
+    var seen = 0.0;
+    for (var i = 0; i < LAMP_SIGHT_TAPS; i++) {
+        let tap = angle + half_angle * (2.0 * f32(i) / f32(LAMP_SIGHT_TAPS - 1) - 1.0);
+        let entry = row_entry(sight.sight_row, SIGHT_DIRECTIONS, i32(round(tap / TAU * f32(SIGHT_DIRECTIONS) - 0.5)));
+        seen += select(1.0, 0.0, blocks(entry, distance - LAMP_SIGHT_SLACK, lamp.occluder));
+    }
+    return seen / f32(LAMP_SIGHT_TAPS);
 }
 
 /// What turns Bevy's inverse-square falloff of lamp `light_id` into the sim's softened one

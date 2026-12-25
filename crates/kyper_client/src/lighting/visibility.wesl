@@ -3,7 +3,7 @@
 // from `slice_visibility.wesl`, how sight shadow looks from `media.wesl`.) Shared by every
 // material that draws things in the world; import from here, don't copy.
 import bevy_pbr::render::{mesh_functions, mesh_view_bindings::view};
-import super::slice_visibility::view_nearest;
+import super::slice_visibility::{view_nearest, in_sight};
 
 /// The view drawing this: the one whose camera is nearest the camera drawing it. Its
 /// index is also its byte of a `MeshTag` and its part of the media grid.
@@ -44,4 +44,14 @@ fn dither_threshold(pixel: vec2<f32>) -> f32 {
 /// sorting, depth for the fog). Every pass that draws it must drop the same ones.
 fn dithered_out(glimpse: vec4<f32>, clarity: f32, pixel: vec2<f32>) -> bool {
     return glimpse_opacity(glimpse, clarity) <= dither_threshold(pixel);
+}
+
+/// `SightFog` in `scene_material.rs`.
+const SIGHT_FOG_FOGGED: u32 = 0u;
+const SIGHT_FOG_COVERED: u32 = 2u;
+
+/// Whether the pixel at `pixel` of a thing with `sight_fog` is dropped because the view's ship
+/// doesn't see `point`. Every pass that draws it must drop the same ones.
+fn covered(sight_fog: u32, view: u32, point: vec2<f32>, pixel: vec2<f32>) -> bool {
+    return sight_fog == SIGHT_FOG_COVERED && in_sight(view, point) <= dither_threshold(pixel);
 }

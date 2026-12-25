@@ -17,6 +17,7 @@ use lightyear::prelude::ConfirmedHistory;
 
 use crate::confirmed::confirmed_state;
 use crate::explosion::{ExpiresAfter, FadingFlash};
+use crate::glimpse::shines_by_itself;
 use crate::lighting::{
     LightPool, SceneBuffers, SceneMaterial, SightFog, additive_glow, scene_material,
 };
@@ -189,7 +190,7 @@ impl FromWorld for RepairAssets {
             .add(scene_material(
                 &scene_buffers,
                 additive_glow(REPAIR_COLOR),
-                SightFog::Fogged,
+                SightFog::Covered,
             ));
         let mut meshes = world.resource_mut::<Assets<Mesh>>();
         Self {
@@ -203,7 +204,7 @@ impl FromWorld for RepairAssets {
 /// A repair under way, on the ship.
 #[derive(Component)]
 struct Repair {
-    /// The seam, a child of the ship, so it shows only in the views that see it.
+    /// The seam, a child of the ship.
     seam: Entity,
     glow: UseGlow,
 }
@@ -256,6 +257,7 @@ fn show_repairs(
                         MeshMaterial3d(assets.material.clone()),
                         Transform::from_scale(Vec3::ZERO),
                         REPAIR_LIGHT,
+                        shines_by_itself(),
                         ChildOf(ship),
                     ))
                     .id();
@@ -320,6 +322,7 @@ fn spawn_cross(
         Transform::from_translation(at.extend(REPAIR_Z)).with_scale(Vec3::ZERO),
         ExpiresAfter(Timer::from_seconds(cross.secs, TimerMode::Once)),
         cross,
+        shines_by_itself(),
         ChildOf(ship),
     ));
 }
@@ -357,6 +360,7 @@ fn finish_repairs(
                 MeshMaterial3d(assets.material.clone()),
                 seam_at(&hull, middle, 1.0),
                 ExpiresAfter(Timer::from_seconds(FINISH_SECS, TimerMode::Once)),
+                shines_by_itself(),
                 ChildOf(ship),
             ));
         }

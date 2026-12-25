@@ -1,7 +1,7 @@
 //! One material for everything drawn in the world (PLAN §7.4): Bevy's `StandardMaterial`,
 //! lit by Bevy's lights and shadow maps, extended with the game's rules: the lamps blocked by
-//! the cross-sections in the plane and as faint as their owners are drawn, every light dimmed
-//! by the fog clouds it crosses (`scene_lighting.wesl`), fog of war, glimpse fading, the detail of
+//! the cross-sections in the plane, every light dimmed by the fog clouds it crosses
+//! (`scene_lighting.wesl`), fog of war, glimpse fading, the detail of
 //! rock (`rock_surface.wesl`) and of the CAD models (`model_surface.wesl`),
 //! the haze below the plane and overhangs cut away above what the view draws (`plane_depth.wesl`).
 
@@ -182,14 +182,17 @@ pub fn additive_glow(color: LinearRgba) -> StandardMaterial {
     }
 }
 
-/// Whether a thing is fogged in sight shadow.
+/// What becomes of a thing out of sight of the view's ship.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SightFog {
-    /// Things in the plane (ships, hazards, pickups, effects) fog like the ground they are
+    /// Things in the plane (ships, hazards, pickups) fog like the ground they are
     /// on.
     Fogged,
     /// Solid bodies (asteroids, derelicts) are always visible, so never fogged.
     Unfogged,
+    /// What shines by itself (flames, flashes, shots, beams): not drawn at all out of sight,
+    /// however hidden what it belongs to is within it (PLAN §7.3).
+    Covered,
 }
 
 impl SightFog {
@@ -198,6 +201,7 @@ impl SightFog {
         match self {
             SightFog::Fogged => 0,
             SightFog::Unfogged => 1,
+            SightFog::Covered => 2,
         }
     }
 }
@@ -291,7 +295,7 @@ pub struct SceneExtension {
 struct SceneParams {
     /// `GlimpseLooks::shader_params`: how faintly glimpsed things are drawn.
     glimpse: Vec4,
-    /// `SightFog` as the shader reads it.
+    /// `SightFog` as the shader reads it. `scene_prepass.wesl` reads it too.
     sight_fog: u32,
     /// `SceneSurface` as the shader reads it.
     surface: u32,

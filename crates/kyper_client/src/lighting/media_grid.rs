@@ -4,9 +4,9 @@
 //! lamps' light in a medium needs the fog's absorption along each lamp's ray, too much per
 //! pixel; so one compute pass per view fills the grid, after the view's shadow passes and
 //! before its main pass (`fill_media_grid`):
-//! - rgb: the lamps' light (the Bevy lights of [`PlaneLamp`] lamps the view draws), as
-//!   bright as Bevy lights a surface facing them, blocked by their slice rows, as faint as
-//!   the view draws their owners, and dimmed by the fog they cross (`fog_shade.wesl`);
+//! - rgb: the lamps' light (the Bevy lights of [`PlaneLamp`] lamps), as bright as Bevy lights
+//!   a surface facing them, blocked by their slice rows, shown where the view's ship sees what
+//!   they reach, and dimmed by the fog they cross (`fog_shade.wesl`);
 //! - a: the share of the star's light that reaches the texel: the view's own star shadow
 //!   map (bound in the pass), times the fog the star's ray crosses.
 //! - Above the height layers, one layer for the plane: r says whether the view's ship sees
@@ -70,8 +70,7 @@ use crate::camera::{FollowCamera, MAX_VIEWS, seen_from};
 use crate::graphics::GraphicsMode;
 
 /// Texels along x and y of a view's grid: 220 × 104 m, all that a view ever sees (`widest_view`),
-/// as past it the grid repeats. In split-screen a particle may read the other view's grid
-/// (`MediaFrame::view_nearest`), so there is some more room above and below.
+/// as past it the grid repeats.
 const GRID_TEXELS: UVec2 = UVec2::new(880, 416);
 /// World size (m) of one texel.
 pub(super) const GRID_TEXEL_SIZE: f32 = 0.25;
@@ -92,9 +91,6 @@ const LOWEST_READ: f32 = -12.0;
 /// smoke's steps to either side (`SOURCE_GRADIENT_STEP`), and a frame's flight of the
 /// camera, as the motes' motion prepass reads the grid before it is filled.
 const LIT_MARGIN: f32 = 2.0;
-/// How far (m) from its effect's origin a particle that reads the grid gets: the fastest
-/// motes of the biggest blast.
-const EFFECT_REACH: f32 = 30.0;
 /// The fog clouds the media and surfaces are shaded by: a match's few, and room for ships'
 /// smoke. Must match `fog_shade.wesl`.
 const MAX_FOG_CLOUDS: usize = 16;
@@ -202,38 +198,16 @@ pub(super) struct MediaFrameView {
     /// The part of the world (m, along x and y) the view shows, down to [`LOWEST_READ`],
     /// with [`LIT_MARGIN`] around it.
     shown: Rect,
-    /// What the view draws: only these lamps light its grid.
+    /// Only lamps on these light its grid.
     layers: RenderLayers,
 }
 
 impl MediaFrame {
-    /// The view that shows `point` nearest its middle: the one whose grid to read the light at
-    /// `point` from, whichever view draws it.
-    pub(crate) fn view_nearest(&self, point: Vec2) -> u32 {
-        self.views
-            .iter()
-            .enumerate()
-            .min_by(|(_, a), (_, b)| {
-                a.share_from_center(point)
-                    .total_cmp(&b.share_from_center(point))
-            })
-            .map_or(0, |(index, _)| index as u32)
-    }
-
     /// The workgroups of view `index`'s grid to light, counted from the grid's origin: those that
-    /// cover what the view shows, and what other views show close by. An effect outside both
-    /// views reads one grid, but its particles may show in the other view: up to
-    /// [`EFFECT_REACH`] from its origin, which is no further than that from the view
-    /// whose grid it reads.
+    /// cover what the view shows.
     fn lit_workgroups(&self, index: usize) -> URect {
         let view = &self.views[index];
-        let near = view.shown.inflate(2.0 * EFFECT_REACH);
-        let lit = self
-            .views
-            .iter()
-            .map(|other| other.shown.intersect(near))
-            .filter(|shown_near| !shown_near.is_empty())
-            .fold(view.shown, |lit, shown_near| lit.union(shown_near));
+        let lit = view.shown;
 
         let origin = view.origin_texel(GRID_TEXELS);
         let first_texel = (lit.min / GRID_TEXEL_SIZE).floor().as_ivec2() - origin;
@@ -259,12 +233,6 @@ impl MediaFrameView {
     /// World texel coordinate of the lower-left texel of a map of `texels` around the view.
     pub fn origin_texel(&self, texels: UVec2) -> IVec2 {
         self.center_texel - texels.as_ivec2() / 2
-    }
-
-    /// How far `point` is from the middle of what the view shows: 0 there, 1 at its edge.
-    fn share_from_center(&self, point: Vec2) -> f32 {
-        let offset = point - self.shown.center();
-        (offset.abs() / self.shown.half_size()).max_element()
     }
 }
 
@@ -580,9 +548,9 @@ fn write_media_buffers(
     }
 }
 
-/// The lamps a view with `layers` draws, of `lamps` (each with the index Bevy gave its
-/// light): a lamp lights only the grids of the views that draw its owner, so a glow never
-/// reveals a ship to a player who can't see it. Lamps past `MAX_LAMPS` have no slice row.
+/// The lamps on `layers`, a view's, of `lamps` (each with the index Bevy gave its light): all
+/// but the marks for the other view alone. How much of each the view draws where is up to
+/// `lamp_shown` in `slice_visibility.wesl`, as for surfaces. Lamps past `MAX_LAMPS` have no slice row.
 fn lamps_drawn_by<'a>(
     layers: &RenderLayers,
     lamps: impl Iterator<Item = (&'a ExtractedSliceLamp, usize)>,
@@ -689,7 +657,6 @@ fn fill_media_grid(
 mod tests {
     use super::*;
     use crate::camera::{PlayerView, widest_view};
-    use crate::lighting::slice_rows::LampShows;
 
     /// World size (m) of a view's grid.
     const GRID_SIZE: Vec2 = Vec2::new(
@@ -723,8 +690,7 @@ mod tests {
             radius: 0.1,
             softening: 0.5,
             cone: None,
-            faintness: 0,
-            shows: LampShows::WithOwner,
+            occluder: 0,
             layers,
         };
         let everywhere = lamp(RenderLayers::default());
@@ -846,15 +812,8 @@ mod tests {
             let frame = frame_of(&cameras, 0.5 * WIDE, GraphicsMode::Full);
             for (index, view) in frame.views.iter().enumerate() {
                 for point in points_in(view.shown) {
-                    // Materials read the grid of the view drawing them.
+                    // Materials and particles read the grid of the view drawing them.
                     assert!(is_lit(&frame, index, point), "{offset} {point}");
-                    // Particles read the one nearest their effect's origin.
-                    for direction in 0..8 {
-                        let angle = direction as f32 * std::f32::consts::FRAC_PI_4;
-                        let origin = point + EFFECT_REACH * Vec2::from_angle(angle);
-                        let read = frame.view_nearest(origin) as usize;
-                        assert!(is_lit(&frame, read, point), "{offset} {point} {origin}");
-                    }
                 }
             }
         }

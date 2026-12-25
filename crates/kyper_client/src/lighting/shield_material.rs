@@ -18,7 +18,6 @@ use bevy::{
 
 use super::SceneBuffers;
 use super::materials::shader;
-use crate::glimpse::GlimpseLooks;
 
 /// Most edges of an outline and most strikes shown at once. Must match
 /// `shield_material.wesl`.
@@ -27,8 +26,7 @@ pub const MAX_STRIKES: usize = 8;
 
 pub(super) fn plugin(app: &mut App) {
     embedded_asset!(app, "shield_material.wesl");
-    app.add_plugins(MaterialPlugin::<ShieldMaterial>::default())
-        .add_systems(PostUpdate, update_shield_materials);
+    app.add_plugins(MaterialPlugin::<ShieldMaterial>::default());
 }
 
 /// One per shield. Drawn on a panel whose UVs are metres in the shielded body's own frame.
@@ -50,8 +48,6 @@ pub struct ShieldParams {
     pub edges: [Vec4; MAX_EDGES],
     /// xy = where, z = brightness, w = how far (m) it lights the film.
     pub strikes: [Vec4; MAX_STRIKES],
-    /// `GlimpseLooks::shader_params`: how faintly glimpsed things are drawn.
-    pub glimpse: Vec4,
     pub edge_count: u32,
     pub strike_count: u32,
     /// See `crate::shield::ShieldOutline`.
@@ -77,10 +73,7 @@ pub struct ShieldParams {
 impl ShieldMaterial {
     pub fn new(scene_buffers: &SceneBuffers) -> Self {
         Self {
-            params: ShieldParams {
-                glimpse: GlimpseLooks::default().shader_params(),
-                ..default()
-            },
+            params: ShieldParams::default(),
             slice_lamps: scene_buffers.slice_lamps.clone(),
             slice_rows: scene_buffers.slice_rows.clone(),
         }
@@ -109,17 +102,5 @@ impl Material for ShieldMaterial {
             depth_stencil.depth_compare = Some(CompareFunction::Always);
         }
         Ok(())
-    }
-}
-
-/// Keep the materials on the glimpse looks (F2).
-fn update_shield_materials(
-    looks: Res<GlimpseLooks>,
-    mut materials: ResMut<Assets<ShieldMaterial>>,
-) {
-    if looks.is_changed() {
-        for (_, material) in materials.iter_mut() {
-            material.params.glimpse = looks.shader_params();
-        }
     }
 }

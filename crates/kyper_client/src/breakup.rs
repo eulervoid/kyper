@@ -12,21 +12,21 @@
 //! Crumbling rocks have a trigger of their own (`crate::rock_dust`) and use the same parts.
 
 use avian2d::prelude::Position;
-use bevy::{camera::visibility::RenderLayers, prelude::*};
+use bevy::prelude::*;
 use bevy_hanabi::{Gradient, prelude::*};
 use kyper_sim::prelude::*;
 
 use crate::blast_dust::{BLAST_DUST_TEXTURE_SLOTS, BlastDustModifier, DustLook, MOTE_ALBEDO};
 use crate::explosion::{
-    ExpiresAfter, ExplosionAssets, FadingFlash, LIGHT_VIEW_PROPERTY, ReadsMediaGrid, ShownIn,
-    StarDirection, spawn_explosion,
+    EffectStarted, ExpiresAfter, ExplosionAssets, FadingFlash, StarDirection, spawn_explosion,
 };
 use crate::guards::GUARD_ACCENT;
 use crate::hit::{HitAssets, spawn_spark_ring};
 use crate::lighting::{LightPool, MediaGrid, PEACEFUL_SEARCHLIGHT_COLOR};
+use crate::particles::{InEachView, LIGHT_VIEW_PROPERTY};
 use crate::render::{
-    COLLECTOR_LENS_LIGHT, DECOY_COLOR, GRAPPLER_LENS_LIGHT, LocalSight, PROBE_COLOR,
-    SCAVENGER_LENS_LIGHT, SUBSTANCE_COLOR, SYNTHESIZER_COLOR,
+    COLLECTOR_LENS_LIGHT, DECOY_COLOR, GRAPPLER_LENS_LIGHT, PROBE_COLOR, SCAVENGER_LENS_LIGHT,
+    SUBSTANCE_COLOR, SYNTHESIZER_COLOR,
 };
 
 /// Just over the plane the thing was in, so pieces that survive don't cut through the cloud.
@@ -144,26 +144,18 @@ fn breakup_look(of: Breakable) -> BreakupLook {
     }
 }
 
-/// Each break-up once, in each view once its player sees the spot: like an explosion, it lights
-/// itself up. A transport's shows in every view, as the transport did, also in that of a player
-/// who goes down aboard it and sees nothing any more.
+/// Each break-up once.
 fn show_breakups(
-    mut breakups: Query<(Entity, &Breakup, &Position, Option<&mut ShownIn>)>,
-    sight: LocalSight,
+    breakups: Query<(Entity, &Breakup, &Position), Without<EffectStarted>>,
     assets: Res<BreakupAssets>,
     hit_assets: Res<HitAssets>,
     explosion_assets: Res<ExplosionAssets>,
     star: StarDirection,
     mut commands: Commands,
 ) {
-    for (entity, breakup, position, shown_in) in &mut breakups {
-        let is_transport = breakup.of == Breakable::Transport;
-        let seeing = sight.layers_where(|view| is_transport || sight.draws(view, entity));
-        let Some(unshown) = ShownIn::show_in_new_views(shown_in, entity, seeing, &mut commands)
-        else {
-            continue;
-        };
-        if is_transport {
+    for (entity, breakup, position) in &breakups {
+        commands.entity(entity).insert(EffectStarted);
+        if breakup.of == Breakable::Transport {
             spawn_explosion(
                 &mut commands,
                 &explosion_assets,
@@ -171,7 +163,6 @@ fn show_breakups(
                 position.0,
                 TRANSPORT_BLAST_RADIUS,
                 entity.to_bits() as u32,
-                unshown.clone(),
             );
         }
         spawn_burst(
@@ -182,13 +173,12 @@ fn show_breakups(
             position.0,
             breakup.velocity,
             breakup.radius,
-            unshown,
         );
     }
 }
 
 /// A burst where something as big as a disc of `radius` (m) broke that was moving at `velocity`
-/// (m/s), in the views on `layers`.
+/// (m/s).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_burst(
     commands: &mut Commands,
@@ -198,7 +188,6 @@ pub(crate) fn spawn_burst(
     at: Vec2,
     velocity: Vec2,
     radius: f32,
-    layers: RenderLayers,
 ) {
     let seed = at.x.to_bits() ^ at.y.to_bits().rotate_left(16);
     let transform = Transform::from_translation(at.extend(BREAKUP_Z));
@@ -217,19 +206,17 @@ pub(crate) fn spawn_burst(
             },
             // Overrides the asset's count.
             EffectSpawner::new(&SpawnerSettings::once(count.into())),
-            ReadsMediaGrid,
+            InEachView,
             EffectProperties::default().with_properties([
                 (RADIUS_PROPERTY.to_string(), radius.into()),
                 (MOTION_PROPERTY.to_string(), velocity.into()),
                 (COLOR_PROPERTY.to_string(), dust.albedo.extend(1.0).into()),
                 (SHARD_SCALE_PROPERTY.to_string(), look.shard_scale.into()),
-                (LIGHT_VIEW_PROPERTY.to_string(), 0.0.into()),
             ]),
             EffectMaterial {
                 images: assets.light.clone(),
             },
             transform,
-            layers.clone(),
             ExpiresAfter(Timer::from_seconds(part.lifetime().1, TimerMode::Once)),
         ));
     }
@@ -243,7 +230,6 @@ pub(crate) fn spawn_burst(
         velocity,
         glow.spark_strength,
         seed,
-        layers.clone(),
     );
     if let Some(color) = glow.lamp {
         commands.spawn((
@@ -259,8 +245,6 @@ pub(crate) fn spawn_burst(
                 duration: FLASH_SECS,
             },
             transform,
-            // A view only gets the flashes its player sees.
-            layers,
             ExpiresAfter(Timer::from_seconds(FLASH_SECS, TimerMode::Once)),
         ));
     }
@@ -390,7 +374,7 @@ fn breakup_effect(part: BreakupPart) -> EffectAsset {
         (writer.attr(Attribute::F32_2) * growth).expr(),
     );
     let update_drag = LinearDragModifier::new(writer.lit(drag).expr());
-    // F32_1: the light view, copied every frame (the views move while the dust hangs).
+    // F32_1: the light view, copied every frame.
     let update_light_view = SetAttributeModifier::new(Attribute::F32_1, light_view.expr());
     let shading = BlastDustModifier {
         look: match part {

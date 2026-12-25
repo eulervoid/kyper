@@ -117,7 +117,7 @@ const DUST_Z: f32 = -0.35;
 use crate::{
     GameState, LocalShip,
     camera::{MAX_VIEWS, PlayerView, farthest_seen},
-    glimpse::{BeamClarity, DrawnClarity},
+    glimpse::{DrawnClarity, shines_by_itself},
     guards::{GuardModelAssets, insert_guard_model},
     gun::Barrel,
     icons::accent_color,
@@ -154,8 +154,8 @@ pub fn plugin(app: &mut App) {
         // gives it a model, and children that can be seen need a parent that can.
         .register_required_components::<Ship, Visibility>()
         // `apply_sight` puts each observable on the layers of the views that draw it, with
-        // how faintly each draws it, and its children (thrusters, beams, lamps, shields)
-        // follow.
+        // how faintly each draws it, and its children (turret, hatch, lamps) follow,
+        // but for what shines by itself (`glimpse::shines_by_itself`).
         .add_plugins((
             HierarchyPropagatePlugin::<RenderLayers>::new(PostUpdate),
             HierarchyPropagatePlugin::<MeshTag>::new(PostUpdate),
@@ -212,7 +212,7 @@ pub fn plugin(app: &mut App) {
                     .chain(),
                 toggle_reveal_all,
                 apply_sight.after(crate::glimpse::ease_drawn_clarity),
-                (draw_beams::<0>, draw_beams::<1>).after(crate::glimpse::ease_beam_clarity),
+                (draw_beams::<0>, draw_beams::<1>),
                 light_beams,
                 blink_mines,
                 point_seeker_flames,
@@ -442,7 +442,7 @@ impl FromWorld for SolidMaterials {
                     unlit: true,
                     ..default()
                 },
-                SightFog::Fogged,
+                SightFog::Covered,
             ),
             probe_light: scene(
                 world,
@@ -839,11 +839,6 @@ impl LocalSight<'_, '_> {
         self.clarity(view, entity) > 0.0
     }
 
-    /// The render layers of the views that draw `entity`: what to draw it on.
-    pub fn layers_drawing(&self, entity: Entity) -> RenderLayers {
-        self.layers_where(|view| self.draws(view, entity))
-    }
-
     /// The render layers of the views for which `drawn` holds, or of all views when
     /// revealed. Without views (no match on), layer 0, which every camera draws.
     pub fn layers_where(&self, mut drawn: impl FnMut(&PlayerView) -> bool) -> RenderLayers {
@@ -979,7 +974,7 @@ fn create_projectile_assets(
     scene_buffers: Res<SceneBuffers>,
 ) {
     let mut glowing = |base: StandardMaterial| {
-        materials.add(scene_material(&scene_buffers, base, SightFog::Fogged))
+        materials.add(scene_material(&scene_buffers, base, SightFog::Covered))
     };
     commands.insert_resource(ProjectileAssets {
         // Capsules are aligned with local Y, which is the projectile's direction of travel.
@@ -1386,8 +1381,8 @@ fn add_mine_visuals(add: On<Add<Mine>>, models: Res<Models>, mut commands: Comma
 }
 
 /// A warning light in a mine's iris, in its kind's colour (again if the kind arrives
-/// after the mine). It stays hidden with the mine itself, so it never gives away a mine no
-/// local player can see.
+/// after the mine). It is hidden with the mine itself, but the light it casts shows on what lies
+/// around (PLAN §7.3).
 fn add_mine_light(
     insert: On<Insert<MineKind>>,
     config: Res<MineConfig>,
@@ -1833,8 +1828,8 @@ struct SeekerFlame;
 /// Length of a seeker's flame, relative to its radius.
 const SEEKER_FLAME_LENGTH: f32 = 3.0;
 
-/// A shelled red drone (`Model::Seeker`) with a thruster flame. The flame stays hidden with
-/// the seeker itself.
+/// A shelled red drone (`Model::Seeker`) with a thruster flame, which shows even if the
+/// seeker is hidden.
 fn add_seeker_visuals(
     add: On<Add<Seeker>>,
     materials: Res<SolidMaterials>,
@@ -1850,6 +1845,7 @@ fn add_seeker_visuals(
         MeshMaterial3d(materials.seeker_flame.clone()),
         Transform::default(),
         Visibility::Hidden,
+        shines_by_itself(),
         children![SEEKER_FLAME_LIGHT],
     ));
 }
@@ -2218,13 +2214,15 @@ fn fading_line(start: Vec2, reach: Vec2, color: Color) -> impl Iterator<Item = (
     const STEPS: usize = 16;
     (0..=STEPS).map(move |step| {
         let along = step as f32 / STEPS as f32;
-        let fade = 1.0 - ((along - 0.5) / 0.5).clamp(0.0, 1.0);
-        let strength = fade * fade * (3.0 - 2.0 * fade);
-        (
-            start + reach * along,
-            color.with_alpha(color.alpha() * strength),
-        )
+        (start + reach * along, faded(color, along))
     })
+}
+
+/// The colour of a line that ends in nothing at the share `along` of its length.
+fn faded(color: Color, along: f32) -> Color {
+    let fade = 1.0 - ((along - 0.5) / 0.5).clamp(0.0, 1.0);
+    let strength = fade * fade * (3.0 - 2.0 * fade);
+    color.with_alpha(color.alpha() * strength)
 }
 
 /// Evac pointer size and its distance from the view's edges (logical px). At the top and
@@ -2680,15 +2678,19 @@ fn draw_zone_rims<const VIEW: usize>(
     }
 }
 
-/// The beams each view has in view ([`BeamClarity`]), of ships, grapplers and scavengers
-/// alike, with what flows along them. The holder and the target may be hidden and stay so.
+/// The parts of beams each view's ship has in line of sight ([`SeenBeam`]), of ships, grapplers
+/// and scavengers alike, with what flows along them. The holder and the target may be hidden and
+/// stay so.
 /// They use the interpolated `Transform`s so the line stays glued to the meshes.
 fn draw_beams<const VIEW: usize>(
     mut gizmos: Gizmos<SightGizmos<VIEW>>,
     views: Query<&PlayerView>,
     time: Res<Time>,
     config: Res<BeamConfig>,
-    holders: Query<(Entity, &TractorBeam, &BeamClarity, &Transform)>,
+    holders: Query<(Entity, &TractorBeam, &Transform)>,
+    reveal: Res<RevealAll>,
+    surroundings: Surroundings,
+    eyes: Query<(&Transform, &Optics), Without<ShipInactive>>,
     targets: Query<&Transform>,
     holds: Query<(Option<&Hold>, &Salvage)>,
     hold_config: Res<HoldConfig>,
@@ -2705,21 +2707,27 @@ fn draw_beams<const VIEW: usize>(
             .iter()
             .any(|(ship, lock)| ship.0 == holder && lock.is_locked())
     };
-    for (holder, beam, clarity, holder_tf) in &holders {
-        let fade = clarity.of_view(view);
-        if fade <= 0.0 {
-            continue;
-        }
+    // Without a ship to see from, everything is in sight, as for the materials.
+    let eye = eyes.get(view.ship).ok().filter(|_| !reveal.0);
+    let seen_beam = |from: Vec2, to: Vec2| SeenBeam {
+        from,
+        to,
+        seen: match eye {
+            Some((eye, optics)) => {
+                surroundings.beam_in_view(from, to, eye.translation.truncate(), optics.range)
+            }
+            None => vec![0.0..1.0],
+        },
+    };
+    for (holder, beam, holder_tf) in &holders {
         let from = holder_tf.translation.truncate();
         match *beam {
             TractorBeam::Searching { direction } => {
-                let points = fading_line(
-                    from,
-                    direction.normalize_or_zero() * config.range,
-                    Color::srgba(0.4, 0.9, 1.0, 0.12 * fade),
-                );
-                gizmos
-                    .linestrip_gradient(points.map(|(point, color)| (point.extend(BEAM_Z), color)));
+                let reach = direction.normalize_or_zero() * config.range;
+                let color = Color::srgba(0.4, 0.9, 1.0, 0.12);
+                seen_beam(from, from + reach).draw(&mut gizmos, FADE_STEP, |along| {
+                    (from + reach * along, faded(color, along))
+                });
             }
             TractorBeam::Attached {
                 target,
@@ -2742,12 +2750,14 @@ fn draw_beams<const VIEW: usize>(
                 };
                 let taut = Color::srgb(1.0, 0.5, 0.4);
                 let color = slack.mix(&taut, tension.clamp(0.0, 1.0));
-                let color = color.with_alpha(color.alpha() * fade);
-                gizmos.circle(
-                    Isometry3d::from_translation(anchor.extend(BEAM_Z)),
-                    0.25,
-                    color,
-                );
+                let seen = seen_beam(from, anchor);
+                if seen.shows_end() {
+                    gizmos.circle(
+                        Isometry3d::from_translation(anchor.extend(BEAM_Z)),
+                        0.25,
+                        color,
+                    );
+                }
                 let hold = holds.get(holder).ok();
                 // Substances going between the hold and a canister or a synthesizer's store
                 // (`transfer_canisters`).
@@ -2779,28 +2789,86 @@ fn draw_beams<const VIEW: usize>(
                 // A pickup flying into the hold (`inventory::take_pickups`).
                 let taking_in = beam.taking_in().is_some();
                 let flow = match (filling, salvaging || emptying || taking_in) {
-                    (true, _) => Some((from, anchor)),
-                    (false, true) => Some((anchor, from)),
+                    (true, _) => Some(BeamFlow::Out),
+                    (false, true) => Some(BeamFlow::In),
                     (false, false) => None,
                 };
                 match flow {
-                    Some((source, sink)) => {
-                        draw_flowing_beam(&mut gizmos, source, sink, color, secs)
-                    }
-                    None => {
-                        gizmos.line(from.extend(BEAM_Z), anchor.extend(BEAM_Z), color);
-                    }
+                    Some(flow) => draw_flowing_beam(&mut gizmos, &seen, flow, color, secs),
+                    None => seen.draw(&mut gizmos, f32::INFINITY, |along| {
+                        (from.lerp(anchor, along), color)
+                    }),
                 }
                 if filling {
-                    draw_value_flow(&mut gizmos, from, anchor, secs, fade);
+                    draw_value_flow(&mut gizmos, &seen, BeamFlow::Out, secs);
                 } else if emptying {
-                    draw_value_flow(&mut gizmos, anchor, from, secs, fade);
+                    draw_value_flow(&mut gizmos, &seen, BeamFlow::In, secs);
                 }
             }
             TractorBeam::Idle | TractorBeam::Broken => {}
         }
     }
 }
+
+/// A beam from its holder to its end, and the parts of it a view's ship has in line of sight.
+struct SeenBeam {
+    from: Vec2,
+    to: Vec2,
+    /// Shares of the way from `from` to `to`.
+    seen: Vec<std::ops::Range<f32>>,
+}
+
+impl SeenBeam {
+    fn length(&self) -> f32 {
+        self.from.distance(self.to)
+    }
+
+    /// Whether the very end is in sight. It may lie on the surface of what the beam holds, so
+    /// what counts is just before it.
+    fn shows_end(&self) -> bool {
+        self.seen.last().is_some_and(|part| part.end >= 1.0)
+    }
+
+    /// Draws the parts in sight, `step` (m) at a time: `look` gives the point and the colour at a
+    /// share of the way.
+    fn draw<Config: GizmoConfigGroup>(
+        &self,
+        gizmos: &mut Gizmos<Config>,
+        step: f32,
+        look: impl Fn(f32) -> (Vec2, Color),
+    ) {
+        for part in &self.seen {
+            let length = (part.end - part.start) * self.length();
+            let steps = (length / step).ceil().max(1.0) as usize;
+            gizmos.linestrip_gradient((0..=steps).map(|index| {
+                let share = index as f32 / steps as f32;
+                let (point, color) = look(part.start.lerp(part.end, share));
+                (point.extend(BEAM_Z), color)
+            }));
+        }
+    }
+}
+
+/// Which way something flows along a beam: out from its holder, or in to it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BeamFlow {
+    Out,
+    In,
+}
+
+impl BeamFlow {
+    /// How far (m) from where it flows from the point at the share `along` of a beam of
+    /// `length` lies.
+    fn distance(self, along: f32, length: f32) -> f32 {
+        match self {
+            BeamFlow::Out => along * length,
+            BeamFlow::In => (1.0 - along) * length,
+        }
+    }
+}
+
+/// Spacing (m) of the points where a searching beam's fade is drawn.
+const FADE_STEP: f32 = 1.0;
 
 /// A slack beam the inventory overlay locks on (`crate::input::BeamLock`).
 const LOCKED_BEAM_COLOR: Color = Color::srgba(1.0, 0.72, 0.3, 0.55);
@@ -2817,8 +2885,7 @@ const BEAM_LIGHT_BRIGHTNESS: f32 = 0.15;
 const TAUT_BEAM_LIGHT_COLOR: LinearRgba = LinearRgba::rgb(1.6, 0.5, 0.35);
 
 /// One of the [`BEAM_LIGHTS`] of a tractor beam, the `index`th from its holder; a child of
-/// the holder, so it shows only in the views that draw the holder. The beam itself shows
-/// without it: a glow would light up what is hidden.
+/// the holder.
 #[derive(Component)]
 struct BeamLight {
     index: usize,
@@ -2836,15 +2903,10 @@ fn add_beam_lights(add: On<Add<TractorBeam>>, mut commands: Commands) {
     });
 }
 
-/// Spreads each attached beam's lights between its holder and its anchor. A target that can
-/// hide dims them as faintly as the local views draw it, so they don't light up a hidden
-/// thing's surroundings.
+/// Spreads each attached beam's lights between its holder and its anchor.
 fn light_beams(
-    sight: LocalSight,
-    views: Query<&PlayerView>,
     holders: Query<(&TractorBeam, &Transform, &Children)>,
     targets: Query<&Transform, Without<BeamLight>>,
-    observables: Query<(), With<Observable>>,
     mut lights: Query<(&BeamLight, &mut LightPool, &mut Transform), Without<TractorBeam>>,
 ) {
     for (beam, holder_tf, children) in &holders {
@@ -2856,15 +2918,7 @@ fn light_beams(
                 ..
             } => targets.get(target).ok().map(|target_tf| {
                 let anchor = target_tf.transform_point(local_anchor.extend(0.0));
-                let clarity = if observables.contains(target) {
-                    views
-                        .iter()
-                        .map(|view| sight.clarity(view, target))
-                        .fold(1.0, f32::min)
-                } else {
-                    1.0
-                };
-                (anchor, tension.clamp(0.0, 1.0), clarity)
+                (anchor, tension.clamp(0.0, 1.0))
             }),
             TractorBeam::Searching { .. } | TractorBeam::Idle | TractorBeam::Broken => None,
         };
@@ -2872,7 +2926,7 @@ fn light_beams(
             let Ok((light, mut pool, mut transform)) = lights.get_mut(child) else {
                 continue;
             };
-            let Some((anchor, tension, clarity)) = attached else {
+            let Some((anchor, tension)) = attached else {
                 if pool.brightness != 0.0 {
                     pool.brightness = 0.0;
                 }
@@ -2882,7 +2936,7 @@ fn light_beams(
             let point = holder_tf.translation.lerp(anchor, along).with_z(BEAM_Z);
             transform.translation = holder_tf.rotation.inverse() * (point - holder_tf.translation);
             *pool = LightPool {
-                brightness: BEAM_LIGHT_BRIGHTNESS * (1.0 + tension) * clarity,
+                brightness: BEAM_LIGHT_BRIGHTNESS * (1.0 + tension),
                 color: BEAM_LIGHT.color.mix(&TAUT_BEAM_LIGHT_COLOR, tension),
                 ..BEAM_LIGHT
             };
@@ -2895,32 +2949,28 @@ fn light_beams(
 const BEAM_FLOW_WAVELENGTH: f32 = 1.6;
 const BEAM_FLOW_SPEED: f32 = 4.0;
 
-/// A beam that something flows along, from `source` to `sink`: its brightness swells and
-/// dims in a gentle wave travelling that way, so a beam that moves loot reads apart from
-/// one that just holds on.
+/// A beam that something flows along: its brightness swells and dims in a gentle wave
+/// travelling that way, so a beam that moves loot reads apart from one that just holds on.
 fn draw_flowing_beam<Config: GizmoConfigGroup>(
     gizmos: &mut Gizmos<Config>,
-    source: Vec2,
-    sink: Vec2,
+    beam: &SeenBeam,
+    flow: BeamFlow,
     color: Color,
     secs: f32,
 ) {
-    let length = source.distance(sink);
-    let steps = (length / 0.2).ceil().max(1.0) as usize;
+    let length = beam.length();
     let alpha = color.alpha();
-    let points = (0..=steps).map(|step| {
-        let along = step as f32 / steps as f32;
-        let distance = length * along;
+    beam.draw(gizmos, 0.2, |along| {
+        let distance = flow.distance(along, length);
         let wave = (std::f32::consts::TAU * (distance - secs * BEAM_FLOW_SPEED)
             / BEAM_FLOW_WAVELENGTH)
             .sin();
         let brightness = 0.55 + 0.45 * wave;
         (
-            source.lerp(sink, along).extend(BEAM_Z),
+            beam.from.lerp(beam.to, along),
             color.with_alpha(alpha * brightness),
         )
     });
-    gizmos.linestrip_gradient(points);
 }
 
 /// Spacing (m) of the bursts of light that carry value along a beam.
@@ -2931,40 +2981,33 @@ const VALUE_FLOW_SPEED: f32 = 9.0;
 const VALUE_FLOW_RIPPLE: f32 = 0.9;
 const VALUE_FLOW_AMPLITUDE: f32 = 0.18;
 
-/// Value moving along a beam, from the end that gives it (`source`) to the end that takes
-/// it (`sink`): bursts of wavy light travelling that way, which flatten and fade towards
-/// both ends. `fade` scales its alpha, as the beam's.
+/// Value moving along a beam: bursts of wavy light travelling with the flow, which flatten and
+/// fade towards both ends.
 fn draw_value_flow<Config: GizmoConfigGroup>(
     gizmos: &mut Gizmos<Config>,
-    source: Vec2,
-    sink: Vec2,
+    beam: &SeenBeam,
+    flow: BeamFlow,
     secs: f32,
-    fade: f32,
 ) {
-    let offset = sink - source;
-    let length = offset.length();
+    let length = beam.length();
     if length < 0.5 {
         return;
     }
-    let (along, across) = (offset / length, offset.perp() / length);
+    let across = (beam.to - beam.from).perp() / length;
     let travelled = secs * VALUE_FLOW_SPEED;
-    let steps = (length / 0.1).ceil() as usize;
-    let points = (0..=steps).map(|step| {
-        let distance = length * step as f32 / steps as f32;
-        // Bright where a burst is, dark between them; both move towards the sink.
+    beam.draw(gizmos, 0.1, |along| {
+        let distance = flow.distance(along, length);
+        // Bright where a burst is, dark between them; both move with the flow.
         let phase = ((distance - travelled) / VALUE_FLOW_SPACING).rem_euclid(1.0);
         let burst = (1.0 - (phase - 0.5).abs() * 2.0).powi(3);
         let taper = (distance.min(length - distance) / 1.0).clamp(0.0, 1.0);
         let ripple =
             (std::f32::consts::TAU * (distance - travelled * 1.5) / VALUE_FLOW_RIPPLE).sin();
-        let point =
-            source + along * distance + across * ripple * VALUE_FLOW_AMPLITUDE * burst * taper;
         (
-            point.extend(BEAM_Z + 0.01),
-            SUBSTANCE_COLOR.with_alpha((0.15 + 0.85 * burst * taper) * fade),
+            beam.from.lerp(beam.to, along) + across * ripple * VALUE_FLOW_AMPLITUDE * burst * taper,
+            SUBSTANCE_COLOR.with_alpha(0.15 + 0.85 * burst * taper),
         )
     });
-    gizmos.linestrip_gradient(points);
 }
 
 /// The turret model of the weapon it shows; turned from the sim's [`Turret`] angle.

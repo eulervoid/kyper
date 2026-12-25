@@ -23,6 +23,7 @@ use lightyear::prelude::ConfirmedHistory;
 
 use crate::confirmed::confirmed_state;
 use crate::docking::DockingStep;
+use crate::glimpse::shines_by_itself;
 use crate::hit::{
     DamageLayer, HitAssets, ShotLanded, UnseenBoltDamage, detect_landed_shots, spawn_shield_sparks,
 };
@@ -397,9 +398,8 @@ impl Fading<Strike> {
 /// What a shield's bubble shows right now, on the shielded entity.
 #[derive(Component)]
 struct ShieldBubble {
-    /// The panel it is drawn on: a child, so it follows the body and is drawn only in the
-    /// views whose player sees it (`render::apply_sight`): a bubble never reveals a ship
-    /// (PLAN §7.4).
+    /// The panel it is drawn on: a child, so it follows the body, but it shows whether the body
+    /// does or not (PLAN §7.3).
     panel: Entity,
     strikes: Vec<Fading<Strike>>,
     films: Vec<Fading<Film>>,
@@ -480,6 +480,7 @@ fn outline_shields(
                         Name::new("Shield bubble"),
                         drawn,
                         Visibility::Hidden,
+                        shines_by_itself(),
                         ChildOf(entity),
                     ))
                     .id();
@@ -594,15 +595,15 @@ fn show_shield_impacts(
                 for spark in 0..look.sparks {
                     let angle = std::f32::consts::TAU * spark as f32 / look.sparks as f32;
                     let outward = transform.rotation * Vec2::from_angle(angle).extend(0.0);
-                    let sparks = spawn_shield_sparks(
+                    let at = outline.at_angle(angle).extend(outline.z);
+                    spawn_shield_sparks(
                         &mut commands,
                         &hit_assets,
-                        outline.at_angle(angle).extend(outline.z),
+                        transform.transform_point(at),
                         outward.truncate(),
                         2.0,
                         entity.to_bits() as u32 ^ spark,
                     );
-                    commands.entity(entity).add_child(sparks);
                 }
                 let secs = look.secs;
                 bubble.burst = Some(Fading::new(look, secs));

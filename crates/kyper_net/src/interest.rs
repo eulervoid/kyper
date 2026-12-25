@@ -2,7 +2,7 @@
 //! subject to the visibility rule (ships, mines, seekers, ...: everything `Observable`) that
 //! the client's ships can perceive. Hidden ships are not sent, so a modified client has
 //! nothing to show, and they cost no traffic. The exceptions are those that give themselves
-//! away: by a light, a tractor beam or a sound (below).
+//! away: by what shines on or off them or a sound (below).
 //!
 //! Perceive = the sim's `Sight` (§7.3), what the ships see and what they glimpse in the band
 //! beyond their reach (which the client draws faintly), plus a margin, so things are sent a
@@ -15,15 +15,17 @@
 //! client's ships sees it is sent, so the client can draw that light. It doesn't draw the
 //! owner (§7.4).
 //!
-//! So do tractor beams: the holder of a beam that one of the client's ships has in view
-//! (`Surroundings::beam_shows`) is sent, and what it holds, so the client can draw the beam.
-//! It draws neither of the two (§7.4). A beam out of view is no reason to send its holder.
+//! So does all else that shines by itself: engine flames, mining lasers, tractor beams, drones'
+//! lenses, arcs, explosions ([`Shining`]). What gives one off is sent if one of the client's
+//! ships has any of it, or of what it lights, in view (`Surroundings::glow_shows`), and a beam
+//! that way with what it holds. Out of view, it is no reason to send anything.
 //!
 //! A client's own probes and decoys are always sent: the player follows them wherever they
 //! go.
 //!
 //! Shots and hits follow what they belong to: a shot is sent while its shooter is, a hit while
-//! what it hit is. Otherwise shots would give a hidden ship away.
+//! what it hit is. They show by themselves too: a shooter is sent for its muzzle flash and what
+//! was hit for the hit's, and a shot of a hidden shooter from where its light comes into view.
 //!
 //! Beams tie bodies together, and prediction needs both ends: whatever a perceived beam
 //! holds and whatever holds a client's ship with a beam is perceived too.
@@ -34,12 +36,14 @@
 //! glimpse, so a hidden ship is heard but not shown. A modified client could show it, but the sound
 //! already gives it away.
 
+use avian2d::prelude::SpatialQuery;
 use avian2d::prelude::*;
 use bevy::ecs::entity::{EntityHashMap, EntityHashSet};
 use bevy::ecs::query::QueryData;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy_replicon::server::visibility::client_visibility::ClientVisibility;
+use kyper_sim::TICK_HZ;
 use kyper_sim::beam::TractorBeam;
 use kyper_sim::breakup::BREAKUP_HEARING_RANGE;
 use kyper_sim::prelude::*;
@@ -53,9 +57,39 @@ pub const INTEREST_MARGIN: f32 = 12.0;
 /// How long (ticks) things stay sent after they were last perceived, so they don't despawn
 /// and respawn on the client at the edge of sight.
 pub const LINGER_TICKS: u64 = 64;
-/// How often (ticks) each light and beam of something out of sight is checked for showing:
-/// it takes many rays. Well within [`LINGER_TICKS`], so one that shows stays sent.
+/// How often (ticks) each light and glow of something out of sight, and each shot of a hidden
+/// shooter, is checked for showing: it takes many rays. Well within [`LINGER_TICKS`], so one that
+/// shows stays sent. New things are checked at once.
 const SHOWING_CHECK_TICKS: u64 = 4;
+
+/// How far (m) the client's lights of what shines by itself fall: its `LightPool`s, which the sim
+/// knows nothing of.
+mod glow_reach {
+    /// The flames of the biggest engines.
+    pub const ENGINE: f32 = 6.0;
+    /// Along a mining laser's beam and where it hits.
+    pub const MINING_LASER: f32 = 2.4;
+    /// Along a tractor beam that holds something.
+    pub const TRACTOR_BEAM: f32 = 2.5;
+    pub const SEEKER_FLAME: f32 = 3.0;
+    /// The lens of a grappler, scavenger or collector drone.
+    pub const DRONE_LENS: f32 = 4.5;
+    /// The arcs over a ship hit by an EMP or an ion shot.
+    pub const FAULT_ARCS: f32 = 5.0;
+    /// A repair kit at work.
+    pub const REPAIR: f32 = 5.0;
+    /// A muzzle flash, or a hit's.
+    pub const FLASH: f32 = 7.0;
+    /// A shot in flight.
+    pub const SHOT: f32 = 5.0;
+    /// An explosion's flash, as a share of its radius.
+    pub const EXPLOSION_SHARE: f32 = 2.5;
+    /// A ship that explodes or breaks down.
+    pub const SHIP_END: f32 = 7.5;
+}
+
+/// How long (ticks) a destroyed ship is sent for its explosion.
+const SHIP_END_TICKS: u64 = 32;
 
 /// How far (m) a hunting seeker's whine carries. The client's mix plays it this far; the
 /// sim makes no noise of it, so it has no `NoiseKind`.
@@ -80,8 +114,8 @@ pub struct Interest {
     shown: EntityHashMap<u64>,
     /// Hidden from the client.
     hidden: EntityHashSet,
-    /// Shots and hits hidden from the client, because their shooter or target is.
-    hidden_followers: EntityHashSet,
+    /// The shots and hits there are, and whether the client is sent them.
+    followers: EntityHashMap<FollowerInterest>,
     pub stats: InterestStats,
 }
 
@@ -89,6 +123,21 @@ impl Interest {
     pub fn shows(&self, entity: Entity) -> bool {
         self.shown.contains_key(&entity)
     }
+
+    /// Whether `entity` appeared since the last update.
+    fn is_new(&self, entity: Entity) -> bool {
+        !self.shown.contains_key(&entity)
+            && !self.hidden.contains(&entity)
+            && !self.followers.contains_key(&entity)
+    }
+}
+
+/// Whether a client is sent a shot or a hit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FollowerInterest {
+    /// Stays so: a shot doesn't vanish in mid-flight because its shooter does.
+    Shown,
+    Hidden,
 }
 
 /// How well the margin works: things that came into sight before they were sent can't be
@@ -101,7 +150,7 @@ pub struct InterestStats {
     pub popped_in: u32,
     /// Sent while out of sight because it was heard.
     pub heard: u32,
-    /// Sent while out of sight because its light showed.
+    /// Sent while out of sight because its light, or something else that shines on it, showed.
     pub lit: u32,
     /// Sent while out of sight because its tractor beam was in view.
     pub beaming: u32,
@@ -129,7 +178,8 @@ enum Perceived {
     /// Close enough that it may come into sight any moment, or tied to a perceived body
     /// by a beam.
     Nearby,
-    /// Out of sight, but its light falls where one of the client's ships sees it.
+    /// Out of sight, but one of the client's ships sees where its light falls, or what else
+    /// shines on it.
     LightShows,
     /// Out of sight, but one of the client's ships has its tractor beam in view.
     BeamShows,
@@ -224,7 +274,77 @@ impl NoiseItem<'_, '_> {
     }
 }
 
-/// Whether the light or beam of `entity` is checked for showing in a frame whose last tick is
+/// What on an observable shines by itself, but for its lights and tractor beam.
+#[derive(QueryData)]
+struct Shining {
+    entity: Entity,
+    position: &'static Position,
+    propulsion: Option<&'static Propulsion>,
+    input: Option<&'static ShipInput>,
+    turret: Option<&'static Turret>,
+    weapons: Option<&'static Weapons>,
+    controls: Option<&'static ShipControls>,
+    ionization: Option<&'static Ionization>,
+    item_use: Option<&'static ItemUse>,
+    seeker: Option<&'static Seeker>,
+    is_grappler: Has<Grappler>,
+    is_tug: Has<Tug>,
+    explosion: Option<&'static Explosion>,
+    breakup: Option<&'static Breakup>,
+    inactive: Option<&'static ShipInactive>,
+}
+
+impl ShiningItem<'_, '_> {
+    /// How far what shines at its place lights its surroundings, if anything does.
+    fn glow(&self, tick: u64) -> Option<Glow> {
+        let here = |reach| Some(Glow::at(self.position.0, reach));
+        match self.inactive {
+            Some(&ShipInactive::Destroyed { at, at_tick, .. }) => {
+                return (tick.saturating_sub(at_tick) <= SHIP_END_TICKS)
+                    .then_some(Glow::at(at, glow_reach::SHIP_END));
+            }
+            Some(ShipInactive::Aboard | ShipInactive::Extracted { .. }) => return None,
+            None => {}
+        }
+        let engine = self
+            .propulsion
+            .is_some_and(|propulsion| propulsion.linear != Vec2::ZERO || propulsion.angular != 0.0)
+            .then_some(glow_reach::ENGINE);
+        let is_faulty = matches!(self.controls, Some(ShipControls::Disabled { .. }))
+            || matches!(self.ionization, Some(Ionization::Slowed { .. }));
+        let is_repairing = matches!(
+            self.item_use,
+            Some(ItemUse::Using {
+                kind: ItemKind::RepairKit,
+                ..
+            })
+        );
+        let seeker = matches!(
+            self.seeker,
+            Some(Seeker::Hunting { .. } | Seeker::Searching { .. })
+        )
+        .then_some(glow_reach::SEEKER_FLAME);
+        let explosion = self
+            .explosion
+            .map(|explosion| explosion.burst.radius() * glow_reach::EXPLOSION_SHARE);
+        let breakup = self.breakup.map(|breakup| 2.5 + 2.0 * breakup.radius);
+        [
+            engine,
+            is_faulty.then_some(glow_reach::FAULT_ARCS),
+            is_repairing.then_some(glow_reach::REPAIR),
+            seeker,
+            (self.is_grappler || self.is_tug).then_some(glow_reach::DRONE_LENS),
+            explosion,
+            breakup,
+        ]
+        .into_iter()
+        .flatten()
+        .reduce(f32::max)
+        .and_then(here)
+    }
+}
+
+/// Whether what shines on `entity` is checked for showing in a frame whose last tick is
 /// `tick`, the last of `ticks_passed` since the previous check. They take turns, so each tick
 /// checks a share of them.
 fn showing_check_due(entity: Entity, tick: u64, ticks_passed: u64) -> bool {
@@ -236,7 +356,7 @@ struct OwnShip<'a> {
     entity: Entity,
     position: Vec2,
     sight: &'a Sight,
-    /// How far it sees lights and beams (m).
+    /// How far it sees what shines (m).
     optics_range: f32,
 }
 
@@ -257,12 +377,13 @@ struct Perceivable<'w, 's> {
     beam_config: Res<'w, BeamConfig>,
     surroundings: Surroundings<'w, 's>,
     observables: Query<'w, 's, (Entity, Noise), (With<Observable>, With<Replicate>)>,
-    // Not mines: the client draws their warning light itself, with the mine.
+    shining: Query<'w, 's, Shining, (With<Observable>, With<Replicate>)>,
+    lasers: LaserBeams<'w, 's>,
     lights: Query<
         'w,
         's,
         (Entity, &'static Position, &'static LightSource),
-        (With<Observable>, With<Replicate>, Without<Mine>),
+        (With<Observable>, With<Replicate>),
     >,
     bodies: Query<'w, 's, (&'static Position, &'static Rotation)>,
     probes: Query<'w, 's, (Entity, &'static Probe), With<Replicate>>,
@@ -270,12 +391,55 @@ struct Perceivable<'w, 's> {
     tugs: Query<'w, 's, (Entity, &'static Tug), With<Replicate>>,
 }
 
+/// Where the mining lasers' beams go.
+#[derive(SystemParam)]
+struct LaserBeams<'w, 's> {
+    spatial: SpatialQuery<'w, 's>,
+    config: Res<'w, MiningLaserConfig>,
+    pickups: Query<'w, 's, (), With<Pickup>>,
+}
+
+impl LaserBeams<'_, '_> {
+    /// The beam of `ship`, if it has a mining laser on.
+    fn glow(&self, ship: &ShiningItem) -> Option<Glow> {
+        let (Some(input), Some(turret), Some(weapons), None) =
+            (ship.input, ship.turret, ship.weapons, ship.inactive)
+        else {
+            return None;
+        };
+        if !input.fire || !matches!(weapons.active(), Weapon::MiningLaser(_)) {
+            return None;
+        }
+        let beam = MiningLaserBeam::cast(
+            &self.spatial,
+            &self.config,
+            &self.pickups,
+            ship.entity,
+            ship.position.0,
+            turret.direction(),
+        );
+        Some(Glow {
+            from: beam.start,
+            to: beam.end(),
+            reach: glow_reach::MINING_LASER,
+        })
+    }
+}
+
+/// A flash that just went off, and what gave it off: what shot, or what was hit.
+struct NewFlash {
+    owner: Entity,
+    at: Vec2,
+}
+
 impl Perceivable<'_, '_> {
-    /// What `ships` perceive, and why. Lights and beams are only checked for showing if
-    /// `check_due` says so for their entity.
+    /// What `ships` perceive, and why. What shines is only checked for showing if `check_due`
+    /// says so for its entity.
     fn perceived_by(
         &self,
         ships: &[OwnShip],
+        new_flashes: &[NewFlash],
+        tick: u64,
         check_due: impl Fn(Entity) -> bool,
     ) -> EntityHashMap<Perceived> {
         let mut perceived: EntityHashMap<Perceived> = ships
@@ -287,10 +451,27 @@ impl Perceivable<'_, '_> {
         // These take many rays, so only for what isn't perceived anyway.
         self.add_showing_lights(ships, &check_due, &mut perceived);
         self.add_showing_beams(ships, &check_due, &mut perceived);
+        self.add_showing_glows(ships, tick, &check_due, &mut perceived);
+        for flash in new_flashes {
+            if self.observables.contains(flash.owner)
+                && !perceived.contains_key(&flash.owner)
+                && self.glow_shows(ships, Glow::at(flash.at, glow_reach::FLASH))
+            {
+                perceived.insert(flash.owner, Perceived::LightShows);
+            }
+        }
         self.add_own_devices(ships, &mut perceived);
         // Last: beams on ships the client doesn't perceive don't matter.
         self.add_held(&mut perceived);
         perceived
+    }
+
+    /// Whether any of `ships` sees some of `glow`.
+    fn glow_shows(&self, ships: &[OwnShip], glow: Glow) -> bool {
+        ships.iter().any(|ship| {
+            self.surroundings
+                .glow_shows(glow, ship.position, ship.optics_range)
+        })
     }
 
     fn add_nearby_and_audible(&self, ships: &[OwnShip], perceived: &mut EntityHashMap<Perceived>) {
@@ -356,11 +537,38 @@ impl Perceivable<'_, '_> {
             else {
                 continue;
             };
-            if ships.iter().any(|ship| {
-                self.surroundings
-                    .beam_shows(holder, end, ship.position, ship.optics_range)
-            }) {
+            // One that holds nothing lights nothing.
+            let reach = match beam_target(noise.beam) {
+                Some(_) => glow_reach::TRACTOR_BEAM,
+                None => 0.0,
+            };
+            let glow = Glow {
+                from: holder,
+                to: end,
+                reach,
+            };
+            if self.glow_shows(ships, glow) {
                 perceived.insert(entity, Perceived::BeamShows);
+            }
+        }
+    }
+
+    fn add_showing_glows(
+        &self,
+        ships: &[OwnShip],
+        tick: u64,
+        check_due: impl Fn(Entity) -> bool,
+        perceived: &mut EntityHashMap<Perceived>,
+    ) {
+        for item in &self.shining {
+            if !check_due(item.entity) || perceived.contains_key(&item.entity) {
+                continue;
+            }
+            let mut glows = [item.glow(tick), self.lasers.glow(&item)]
+                .into_iter()
+                .flatten();
+            if glows.any(|glow| self.glow_shows(ships, glow)) {
+                perceived.insert(item.entity, Perceived::LightShows);
             }
         }
     }
@@ -405,14 +613,30 @@ fn update_interest(
     mut links: Query<(Entity, &mut Interest), With<ClientVisibility>>,
     own_ships: Query<(Entity, &ControlledBy, &Position, &Sight, &Optics), With<Ship>>,
     perceivable: Perceivable,
-    shots: Query<(Entity, &Projectile), With<Replicate>>,
-    hits: Query<(Entity, &ProjectileHit), With<Replicate>>,
+    shots: Query<(Entity, &Projectile, &Position, &LinearVelocity), With<Replicate>>,
+    hits: Query<(Entity, &ProjectileHit, &Position), With<Replicate>>,
     mut commands: Commands,
 ) {
     // A slow frame holds several ticks.
     let ticks_passed = tick.0.saturating_sub(*last_tick);
     *last_tick = tick.0;
     let check_due = |entity: Entity| showing_check_due(entity, tick.0, ticks_passed);
+    let followers: Vec<Follower> = shots
+        .iter()
+        .map(|(entity, shot, position, velocity)| Follower {
+            entity,
+            leader: shot.shooter,
+            at: position.0,
+            // Where it flies until it is checked again, and as long again for it to arrive.
+            flight: Some(velocity.0 * (2 * SHOWING_CHECK_TICKS) as f32 / TICK_HZ as f32),
+        })
+        .chain(hits.iter().map(|(entity, hit, position)| Follower {
+            entity,
+            leader: hit.target,
+            at: position.0,
+            flight: None,
+        }))
+        .collect();
     for (link, mut interest) in &mut links {
         let ships: Vec<OwnShip> = own_ships
             .iter()
@@ -424,9 +648,19 @@ fn update_interest(
                 optics_range: optics.range,
             })
             .collect();
-        let perceived = perceivable.perceived_by(&ships, check_due);
-
         let interest = &mut *interest;
+        let new_flashes: Vec<NewFlash> = followers
+            .iter()
+            .filter(|follower| interest.is_new(follower.entity))
+            .map(|follower| NewFlash {
+                owner: follower.leader,
+                at: follower.at,
+            })
+            .collect();
+        let perceived = perceivable.perceived_by(&ships, &new_flashes, tick.0, |entity| {
+            check_due(entity) || interest.is_new(entity)
+        });
+
         // Forget despawned entities.
         interest
             .shown
@@ -469,25 +703,49 @@ fn update_interest(
         }
 
         interest
-            .hidden_followers
-            .retain(|entity| shots.contains(*entity) || hits.contains(*entity));
-        let followers = shots
-            .iter()
-            .map(|(shot, projectile)| (shot, projectile.shooter))
-            .chain(
-                hits.iter()
-                    .map(|(hit, projectile_hit)| (hit, projectile_hit.target)),
-            );
-        for (follower, leader) in followers {
-            if interest.hidden.contains(&leader) {
-                if interest.hidden_followers.insert(follower) {
-                    commands.lose_visibility(follower, link);
-                }
-            } else if interest.hidden_followers.remove(&follower) {
-                commands.gain_visibility(follower, link);
+            .followers
+            .retain(|entity, _| shots.contains(*entity) || hits.contains(*entity));
+        for follower in &followers {
+            let entity = follower.entity;
+            let before = interest.followers.get(&entity).copied();
+            if before == Some(FollowerInterest::Shown) {
+                continue;
             }
+            let shows = !interest.hidden.contains(&follower.leader)
+                || follower.flight.is_some_and(|flight| {
+                    let glow = Glow {
+                        from: follower.at,
+                        to: follower.at + flight,
+                        reach: glow_reach::SHOT,
+                    };
+                    (before.is_none() || check_due(entity)) && perceivable.glow_shows(&ships, glow)
+                });
+            // New entities start visible.
+            let now = match (shows, before) {
+                (true, Some(_)) => {
+                    commands.gain_visibility(entity, link);
+                    FollowerInterest::Shown
+                }
+                (true, None) => FollowerInterest::Shown,
+                (false, Some(_)) => FollowerInterest::Hidden,
+                (false, None) => {
+                    commands.lose_visibility(entity, link);
+                    FollowerInterest::Hidden
+                }
+            };
+            interest.followers.insert(entity, now);
         }
     }
+}
+
+/// A shot or a hit, and what it belongs to.
+struct Follower {
+    entity: Entity,
+    /// Its shooter, or what it hit.
+    leader: Entity,
+    at: Vec2,
+    /// The way (m) a shot flies next.
+    flight: Option<Vec2>,
 }
 
 fn beam_target(beam: Option<&TractorBeam>) -> Option<Entity> {

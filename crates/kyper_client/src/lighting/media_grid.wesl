@@ -13,7 +13,7 @@ struct MediaGridView {
     /// World texel coordinate of the grid's lower-left texel.
     origin_texel: vec2<i32>,
     texel_size: f32,
-    /// Which view this is: its byte of a lamp's faintness, its sight row.
+    /// Which view this is: its sight row.
     view_index: u32,
     /// Its first layer of the grid texture.
     first_layer: u32,
@@ -50,7 +50,7 @@ struct MediaLamp {
     direction: vec3<f32>,
     cone_scale: f32,
     cone_offset: f32,
-    /// The index Bevy gave the light this frame: its slice row and faintness.
+    /// The index Bevy gave the light this frame: its slice row.
     light_id: u32,
     /// `PlaneLamp::softening` (m): no brighter than this far away.
     softening: f32,

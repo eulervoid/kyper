@@ -105,7 +105,7 @@ pub fn blast_dust_effect(
         (writer.attr(Attribute::F32_0) * growth).expr(),
     );
     let update_drag = LinearDragModifier::new(writer.lit(drag).expr());
-    // F32_1: the light view, copied every frame (the views move while the dust hangs).
+    // F32_1: the light view, copied every frame.
     let update_light_view = SetAttributeModifier::new(Attribute::F32_1, light_view.expr());
     let shading = BlastDustModifier {
         look: match form {
@@ -255,8 +255,8 @@ impl RenderModifier for BlastDustModifier {
     let here = media_grid_light(material_texture_0, material_sampler_0, view, point);
     let in_sight = media_grid_in_sight(material_texture_0, material_sampler_0, view, world);
     let light = media_light({star_color}, here.a, here.rgb, 1.0, {ambient_gain:.3} * {ambient_color});
-    let density = ({density}) * color.a;
-    color = vec4<f32>({albedo} * mix(fogged(light), light, in_sight) * density, density);
+    let density = ({density}) * color.a * in_sight;
+    color = vec4<f32>({albedo} * light * density, density);
 }}
 "#,
             star_color = vec3(STAR_COLOR),

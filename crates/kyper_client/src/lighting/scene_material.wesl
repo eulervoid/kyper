@@ -9,7 +9,7 @@ import bevy_pbr::render::{
     pbr_functions::{alpha_discard, main_pass_post_lighting_processing},
     pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
 };
-import super::visibility::{view_index, drawn_clarity, glimpsed, dithered_out};
+import super::visibility::{view_index, drawn_clarity, glimpsed, dithered_out, covered, SIGHT_FOG_FOGGED};
 import super::slice_visibility::{in_sight, out_of_sight};
 import super::scene_lighting::apply_scene_lighting;
 import super::plane_depth::{cut_away, depth_hazed, waterline};
@@ -36,9 +36,6 @@ struct SceneParams {
 // `ModelTexture`.
 @group(constants::MATERIAL_BIND_GROUP) @binding(107) var model_texture: texture_3d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(108) var model_sampler: sampler;
-
-/// `SightFog` in `scene_material.rs`.
-const SIGHT_FOG_FOGGED: u32 = 0u;
 
 /// `SceneSurface` in `scene_material.rs`.
 const SURFACE_ROCK: u32 = 1u;
@@ -86,6 +83,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Glimpsed: transparent by dropping pixels, like the prepass does (`scene_prepass.wesl`).
     let clarity = drawn_clarity(in.instance_index, i32(view));
     if dithered_out(params.glimpse, clarity, in.position.xy) {
+        discard;
+    }
+    // Effects out of sight, like the prepass.
+    if covered(params.sight_fog, view, in.world_position.xy, in.position.xy) {
         discard;
     }
     // Overhangs: cut away above what the view draws, like the prepass does.

@@ -10,7 +10,7 @@
 //! `render::draw_warp_lanes`.
 
 use avian2d::prelude::{LinearVelocity, Position};
-use bevy::{camera::visibility::RenderLayers, prelude::*};
+use bevy::prelude::*;
 use bevy_hanabi::{Gradient, prelude::*};
 use kyper_sim::{
     TICK_HZ,
@@ -22,11 +22,13 @@ use lightyear::prelude::ConfirmedHistory;
 
 use crate::{
     GameState,
+    blast_dust::BLAST_DUST_TEXTURE_SLOTS,
     confirmed::confirmed_state,
     explosion::{ExpiresAfter, ExplosionAssets, FadingFlash, spawn_blast_dust},
     guards::GUARD_LIGHT,
-    lighting::{LightPool, WarpMaterial, WarpParams},
+    lighting::{LightPool, MediaGrid, WarpMaterial, WarpParams},
     models::{Model, Models},
+    particles::{CoveredOutOfSight, InEachView, LIGHT_VIEW_PROPERTY},
 };
 
 /// Below the marks drawn over the plane (`render::BEAM_Z`).
@@ -434,7 +436,6 @@ impl WarpEffects<'_, '_> {
                     rift.at - rift.direction * index as f32 * DUST_SPACING,
                     blast,
                     rift.seed.rotate_left(index * 5),
-                    RenderLayers::default(),
                 );
             }
         }
@@ -832,15 +833,20 @@ fn move_passing_hulls(
 }
 
 #[derive(Resource)]
-struct JetEffect(Handle<EffectAsset>);
+struct JetEffect {
+    effect: Handle<EffectAsset>,
+    /// The media grid, which it reads.
+    light: Vec<Handle<Image>>,
+}
 
 impl FromWorld for JetEffect {
     fn from_world(world: &mut World) -> Self {
-        Self(
-            world
+        Self {
+            effect: world
                 .resource_mut::<Assets<EffectAsset>>()
                 .add(jet_effect()),
-        )
+            light: vec![world.resource::<MediaGrid>().light.clone()],
+        }
     }
 }
 
@@ -848,6 +854,11 @@ impl FromWorld for JetEffect {
 /// shorten as they slow down, and burn out.
 fn jet_effect() -> EffectAsset {
     let writer = ExprWriter::new();
+    let light_view = writer.prop(writer.add_property(LIGHT_VIEW_PROPERTY, 0.0.into()));
+    let init_light_view = SetAttributeModifier::new(Attribute::F32_1, light_view.expr());
+    let covered = CoveredOutOfSight {
+        light_view: writer.attr(Attribute::F32_1).expr(),
+    };
     let random = || writer.rand(ScalarType::Float);
     let centred = || random() - writer.lit(0.5);
 
@@ -891,10 +902,14 @@ fn jet_effect() -> EffectAsset {
         .with_key(0.8, Vec4::new(1.1, 0.45, 2.8, 1.0))
         .with_key(1.0, Vec4::new(0.0, 0.0, 0.0, 0.0));
 
+    let mut module = writer.finish();
+    for (name, dimension) in BLAST_DUST_TEXTURE_SLOTS {
+        module.add_texture_slot(name, dimension);
+    }
     EffectAsset::new(
         2048,
         SpawnerSettings::once(JET_PARTICLES.into()).with_spawn_duration(JET_SECS.into()),
-        writer.finish(),
+        module,
     )
     .with_name("warp jet")
     .with_alpha_mode(bevy_hanabi::AlphaMode::Add)
@@ -903,16 +918,18 @@ fn jet_effect() -> EffectAsset {
     .init(init_age)
     .init(init_lifetime)
     .init(init_width)
+    .init(init_light_view)
     .update(update_drag)
     .update(update_size)
     .render(ColorOverLifetimeModifier::new(burning_out))
+    .render(covered)
     .render(OrientModifier::new(OrientMode::AlongVelocity))
 }
 
 /// Only for show: the sim knows nothing of a jet.
 fn shoot_jets(
     time: Res<Time>,
-    effect: Res<JetEffect>,
+    jet: Res<JetEffect>,
     mut rifts: Query<(Entity, &PassedRift, &mut JetDue)>,
     mut commands: Commands,
 ) {
@@ -927,8 +944,13 @@ fn shoot_jets(
         commands.spawn((
             Name::new("Warp jet"),
             ParticleEffect {
-                handle: effect.0.clone(),
+                handle: jet.effect.clone(),
                 prng_seed: Some(rift.seed),
+            },
+            InEachView,
+            EffectProperties::default(),
+            EffectMaterial {
+                images: jet.light.clone(),
             },
             transform,
             ExpiresAfter(Timer::from_seconds(

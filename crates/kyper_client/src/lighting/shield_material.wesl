@@ -5,8 +5,8 @@ import bevy_pbr::render::{
     forward_io::VertexOutput,
     mesh_functions,
 };
-import super::visibility::{view_index, drawn_clarity, glimpse_opacity, glimpsed};
-import super::slice_visibility::{in_sight, out_of_sight};
+import super::visibility::view_index;
+import super::slice_visibility::in_sight;
 
 /// `MAX_EDGES` and `MAX_STRIKES` in `shield_material.rs`.
 const MAX_EDGES: u32 = 16u;
@@ -16,7 +16,6 @@ const MAX_STRIKES: u32 = 8u;
 struct ShieldParams {
     edges: array<vec4<f32>, MAX_EDGES>,
     strikes: array<vec4<f32>, MAX_STRIKES>,
-    glimpse: vec4<f32>,
     edge_count: u32,
     strike_count: u32,
     margin: f32,
@@ -138,11 +137,9 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     }
     color *= inside;
 
-    let view = view_index();
-    let fog = 1.0 - in_sight(view, mesh.world_position.xy);
-    color = mix(color, out_of_sight(color), fog);
-    let clarity = drawn_clarity(mesh.instance_index, i32(view));
-    color = glimpsed(params.glimpse, color, clarity) * glimpse_opacity(params.glimpse, clarity);
+    // A lit shield shows in full where the view's ship has line of sight to it, however hidden
+    // its ship is, and not at all elsewhere.
+    color *= in_sight(view_index(), mesh.world_position.xy);
     // `AlphaMode::Premultiplied`: alpha 0 only adds, so the hull always shows through.
     return vec4(color, 0.0);
 }

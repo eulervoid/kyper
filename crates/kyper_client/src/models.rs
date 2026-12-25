@@ -296,8 +296,9 @@ impl Model {
             | Model::WarpBeacon
             | Model::Scrap
             | Model::Electronics
-            | Model::DroneCore
-            | Model::Rocket => SightFog::Fogged,
+            | Model::DroneCore => SightFog::Fogged,
+            // Its exhaust lights it up.
+            Model::Rocket => SightFog::Covered,
         }
     }
 

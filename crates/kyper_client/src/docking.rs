@@ -549,7 +549,6 @@ fn show_docking_steps(
                 world(at, ARM_Z),
                 *rotation * direction.normalize_or(Vec2::NEG_Y),
                 seed,
-                bevy::camera::visibility::RenderLayers::default(),
             );
         };
         for side in [-1.0, 1.0] {

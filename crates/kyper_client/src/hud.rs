@@ -1801,20 +1801,21 @@ fn post_notices(
     views: Query<&PlayerView>,
     areas: Query<(Entity, &ViewUi, Option<&Children>), With<HudNotices>>,
 ) {
-    for notice in notices.read() {
-        for (area, camera, shown) in &areas {
-            let view = views.get(camera.0).ok();
-            if view.is_none_or(|view| view.ship != notice.ship) {
-                continue;
-            }
-            // Room for the new one.
-            let shown = shown.map_or(&[][..], |children| &children[..]);
-            for old in shown
-                .iter()
-                .take((shown.len() + 1).saturating_sub(MAX_NOTICES))
-            {
-                commands.entity(*old).despawn();
-            }
+    let notices: Vec<&HudNotice> = notices.read().collect();
+    for (area, camera, shown) in &areas {
+        let Ok(view) = views.get(camera.0) else {
+            continue;
+        };
+        let own = notices.iter().filter(|notice| notice.ship == view.ship);
+        let own: Vec<_> = own.collect();
+        let new = &own[own.len().saturating_sub(MAX_NOTICES)..];
+        // Room for the new ones.
+        let shown = shown.map_or(&[][..], |children| &children[..]);
+        let too_many = (shown.len() + new.len()).saturating_sub(MAX_NOTICES);
+        for old in shown.iter().take(too_many) {
+            commands.entity(*old).despawn();
+        }
+        for notice in new {
             let notice = commands
                 .spawn((
                     NoticeShown {
@@ -1877,5 +1878,33 @@ mod tests {
             "never brightens again"
         );
         assert_eq!(phosphor_brightness(memory_secs, memory_secs), 0.0);
+    }
+
+    #[test]
+    fn notices_that_come_together_leave_no_more_than_fit() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Font>()
+            .init_resource::<UiFont>()
+            .add_message::<HudNotice>()
+            .add_systems(Update, post_notices);
+        let ship = app.world_mut().spawn_empty().id();
+        let camera = app.world_mut().spawn(PlayerView { index: 0, ship }).id();
+        let area = app.world_mut().spawn((HudNotices, ViewUi(camera))).id();
+        let mut post = |count: usize| {
+            for _ in 0..count {
+                app.world_mut().write_message(HudNotice {
+                    ship,
+                    text: "NEWS".into(),
+                    color: Color::WHITE,
+                });
+            }
+            app.update();
+            let shown = app.world().get::<Children>(area);
+            shown.map_or(0, |shown| shown.len())
+        };
+        assert_eq!(post(MAX_NOTICES), MAX_NOTICES);
+        assert_eq!(post(2), MAX_NOTICES);
+        assert_eq!(post(MAX_NOTICES + 1), MAX_NOTICES);
     }
 }

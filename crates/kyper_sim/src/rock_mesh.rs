@@ -7,6 +7,8 @@
 //! ([`crate::slice`]). Server and clients build it from the replicated
 //! [`AsteroidShape`], so they derive the same slices.
 
+use std::sync::Arc;
+
 use bevy::prelude::*;
 use parry3d::query::SplitResult;
 use parry3d::shape::{TriMesh, TriMeshFlags};
@@ -24,14 +26,18 @@ const PLANE_EPSILON: f32 = 1e-4;
 /// are 2e-6 m apart at 30 m.
 const PLANE_EPSILON_MARGIN: f32 = 1e-4;
 
+/// How far a piece's outline may stick out of the rock it was cut from, by rounding (m).
+const OUTLINE_TOLERANCE: f32 = 1e-2;
+
 /// The 3D mesh of an asteroid: its source mesh with its cuts applied. Kept on the entity
-/// so a chip only needs its own cut: carving from scratch costs a few milliseconds once a
-/// rock has a dozen cuts, carving one more a fraction of that. The result is the same, as
-/// the cuts a chip drops from the shape no longer touch the rock.
-#[derive(Component)]
+/// so a chip, or a piece breaking off, only needs its own cuts: carving from scratch costs
+/// many milliseconds once a rock has a dozen cuts, carving one more a fraction of that. The
+/// result is the same, as the cuts a chip or piece drops from the shape no longer touch it.
+#[derive(Component, Clone)]
 pub struct RockMesh {
-    /// In source space, at the source's height.
-    carved: TriMesh,
+    source: AsteroidSource,
+    /// In source space, at the source's height. Shared, so a clone is cheap.
+    carved: Arc<TriMesh>,
     cuts: Vec<Cut>,
     /// The carved mesh in the asteroid's local frame, squashed to its height.
     vertices: Vec<Vec3>,
@@ -49,8 +55,8 @@ pub struct RockMesh {
 }
 
 impl RockMesh {
-    /// Carves `shape`, starting from `previous` (the same rock before its latest chips) if
-    /// given. `None` if the source mesh is missing (unknown model id) or the cuts left
+    /// Carves `shape`, starting from `previous` (the same rock before its latest chips, or a
+    /// rock it was cut from, see [`RockMesh::contains`]) if given. `None` if the source mesh is missing (unknown model id) or the cuts left
     /// nothing (rounding); callers fall back to a prism.
     pub fn new(
         shape: &AsteroidShape,
@@ -66,7 +72,7 @@ impl RockMesh {
                     .copied()
                     .collect();
                 (
-                    carve(previous.carved.clone(), &new_cuts)?,
+                    carve(TriMesh::clone(&previous.carved), &new_cuts)?,
                     previous.source_section.clone(),
                 )
             }
@@ -91,11 +97,27 @@ impl RockMesh {
                 .iter()
                 .map(|cut| (cut.point - shape.source_offset, cut.normal))
                 .collect(),
-            carved,
+            source: shape.source.clone(),
+            carved: Arc::new(carved),
             cuts: shape.cuts.clone(),
             source_section,
             source_offset: shape.source_offset,
         })
+    }
+
+    /// Whether `piece` lies inside this rock, so that its mesh can be carved from this one.
+    pub(crate) fn contains(&self, piece: &AsteroidShape) -> bool {
+        self.source == piece.source
+            && self.cuts.iter().all(|cut| {
+                piece.vertices.iter().all(|&corner| {
+                    (corner + piece.source_offset - cut.point).dot(cut.normal) > -OUTLINE_TOLERANCE
+                })
+            })
+    }
+
+    /// How many cuts went into it.
+    pub(crate) fn cut_count(&self) -> usize {
+        self.cuts.len()
     }
 
     /// Where the rock crosses the plane, in its local frame, or `None` if it doesn't.
@@ -444,17 +466,27 @@ pub(crate) mod tests {
     }
 
     fn worn_rock_of(family: RockFamily, seed: u64, hits: usize) -> AsteroidShape {
-        let models = AsteroidModels::default();
+        let rock = AsteroidShape::procedural(family, seed, 12.0);
+        wear_down(rock, hits, &AsteroidModels::default(), |_| {})
+    }
+
+    /// Chips `shape` all around, calling `chipped` with it after every chip.
+    fn wear_down(
+        mut shape: AsteroidShape,
+        hits: usize,
+        models: &AsteroidModels,
+        mut chipped: impl FnMut(&AsteroidShape),
+    ) -> AsteroidShape {
         let config = AsteroidFieldConfig::default();
-        let mut shape = AsteroidShape::procedural(family, seed, 12.0);
         for hit in 0..hits {
             let direction = Vec2::from_angle(hit as f32 * 2.4);
             let damage = if hit % 5 == 0 { 120.0 } else { 10.0 };
             let Some((point, normal)) = config.chip_line(&shape, direction * 20.0, damage) else {
                 continue;
             };
-            if let Some(chipped) = shape.chip(&models, point, normal) {
-                shape = chipped.rest;
+            if let Some(chip) = shape.chip(models, point, normal) {
+                shape = chip.rest;
+                chipped(&shape);
             }
         }
         shape
@@ -481,6 +513,79 @@ pub(crate) mod tests {
         assert!(
             (volume(incremental.carved()) - volume(scratch.carved())).abs()
                 < 1e-3 * volume(scratch.carved())
+        );
+    }
+
+    /// Pieces carved from the mesh of the rock they broke off, itself carved chip by chip,
+    /// are the same as carved from scratch, though they dropped many of its cuts.
+    #[test]
+    fn pieces_carved_from_their_rock_match_carving_from_scratch() {
+        let models = bundled_models();
+        let mut rocks: Vec<AsteroidShape> = RockFamily::ALL
+            .into_iter()
+            .flat_map(|family| (0..3).map(move |seed| (family, seed)))
+            .map(|(family, seed)| AsteroidShape::procedural(family, seed, 8.0))
+            .collect();
+        let id = models.ids().next().unwrap();
+        rocks.push(AsteroidShape::model(id, models.get(id).unwrap(), 5.0));
+
+        let mut dropped_cuts = 0;
+        for (index, rock) in rocks.into_iter().enumerate() {
+            let mut mesh = RockMesh::new(&rock, &models, None).unwrap();
+            let worn = wear_down(rock, 25, &models, |shape| {
+                mesh = RockMesh::new(shape, &models, Some(&mesh)).unwrap();
+            });
+            let name = format!("{:?}", worn.source);
+            let normal = Vec2::from_angle(index as f32);
+            // Broken in two, and the halves again.
+            let halves = halves(&worn, &models, normal);
+            for half in &halves {
+                assert!(mesh.contains(half), "{name}");
+                let half_mesh = RockMesh::new(half, &models, Some(&mesh)).unwrap();
+                for other in halves.iter().filter(|&other| other != half) {
+                    assert!(!half_mesh.contains(other), "{name}");
+                }
+                dropped_cuts += worn
+                    .cuts
+                    .iter()
+                    .filter(|cut| !half.cuts.contains(cut))
+                    .count();
+                assert_same_rock(half, &half_mesh, &models, &name);
+                for quarter in self::halves(half, &models, normal.perp()) {
+                    assert!(half_mesh.contains(&quarter), "{name}");
+                    let quarter_mesh = RockMesh::new(&quarter, &models, Some(&half_mesh)).unwrap();
+                    assert_same_rock(&quarter, &quarter_mesh, &models, &name);
+                }
+            }
+        }
+        assert!(dropped_cuts > 0);
+    }
+
+    /// The slices the sim plays on have to be equal to the bit, on whatever side they were built.
+    fn assert_same_rock(
+        shape: &AsteroidShape,
+        mesh: &RockMesh,
+        models: &AsteroidModels,
+        name: &str,
+    ) {
+        let scratch = RockMesh::new(shape, models, None).unwrap();
+        assert_eq!(mesh.cross_section(), scratch.cross_section(), "{name}");
+        let (carved, expected) = (volume(mesh.carved()), volume(scratch.carved()));
+        assert!(
+            (carved - expected).abs() < 2e-3 * expected,
+            "{name}: volume {carved}, from scratch {expected}"
+        );
+        let bounds = |mesh: &RockMesh| {
+            mesh.vertices().iter().fold(
+                (Vec3::INFINITY, Vec3::NEG_INFINITY),
+                |(low, high), &vertex| (low.min(vertex), high.max(vertex)),
+            )
+        };
+        let (low, high) = bounds(mesh);
+        let (expected_low, expected_high) = bounds(&scratch);
+        assert!(
+            low.abs_diff_eq(expected_low, 1e-2) && high.abs_diff_eq(expected_high, 1e-2),
+            "{name}: {low} to {high}, from scratch {expected_low} to {expected_high}"
         );
     }
 
@@ -531,6 +636,53 @@ pub(crate) mod tests {
                 shape.vertices.len()
             );
         }
+    }
+
+    /// Cost of the pieces' meshes when a worn rock breaks in two, for all pieces together:
+    /// `cargo test --workspace break_up_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "timing, run by hand"]
+    fn break_up_cost_with_many_chips() {
+        let models = AsteroidModels::default();
+        for family in RockFamily::ALL {
+            for hits in [0, 20, 80, 200] {
+                let parent = worn_rock_of(family, 5, hits);
+                let parent_mesh = RockMesh::new(&parent, &models, None).unwrap();
+                let pieces = halves(&parent, &models, Vec2::from_angle(0.7));
+                let time = |previous: Option<&RockMesh>| {
+                    // The fastest run, as other programs only ever slow one down.
+                    (0..20)
+                        .map(|_| {
+                            let start = std::time::Instant::now();
+                            for piece in &pieces {
+                                std::hint::black_box(RockMesh::new(piece, &models, previous));
+                            }
+                            start.elapsed()
+                        })
+                        .min()
+                        .unwrap()
+                };
+                println!(
+                    "{family:?}, {hits} hits: {} cuts, pieces with {:?}: {:?} from scratch, {:?} from the parent's mesh",
+                    parent.cuts.len(),
+                    pieces
+                        .iter()
+                        .map(|piece| piece.cuts.len())
+                        .collect::<Vec<_>>(),
+                    time(None),
+                    time(Some(&parent_mesh)),
+                );
+            }
+        }
+    }
+
+    /// All pieces of a rock broken in two through its centroid.
+    fn halves(rock: &AsteroidShape, models: &AsteroidModels, normal: Vec2) -> Vec<AsteroidShape> {
+        [normal, -normal]
+            .into_iter()
+            .flat_map(|side| rock.cut(models, rock.centroid(), side))
+            .map(|piece| piece.shape)
+            .collect()
     }
 
     /// The models the client ships with.

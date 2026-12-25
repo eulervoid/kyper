@@ -781,6 +781,73 @@ mod tests {
         );
     }
 
+    /// A chipped rock breaks apart: the client builds the pieces' meshes itself and gets the
+    /// same slices as the server.
+    #[test]
+    fn pieces_of_a_chipped_rock_are_the_same_on_the_client() {
+        use kyper_sim::asteroid::{AsteroidFieldConfig, AsteroidShape, asteroid_bundle};
+        use kyper_sim::health::{Damage, DamageKind, HitArea};
+        use kyper_sim::procedural_rock::RockFamily;
+        use kyper_sim::slice::CrossSection;
+
+        let (mut server, mut client, _) = joined_match();
+        clear_arena(&mut server);
+        let middle = Vec2::new(20.0, 0.0);
+        let world = server.world_mut();
+        let field = world.resource::<AsteroidFieldConfig>().clone();
+        let shape = AsteroidShape::procedural(RockFamily::Boulder, 1, 5.0);
+        let rock = world
+            .spawn(asteroid_bundle(shape, &field, middle, 0.0))
+            .id();
+        let hit = |server: &mut App, from: Vec2, amount: f32| {
+            server.world_mut().write_message(Damage {
+                target: rock,
+                amount,
+                point: middle + from * 5.0,
+                direction: -from,
+                area: HitArea::Point,
+                source: None,
+                kind: DamageKind::Force,
+            });
+        };
+        let cuts = |world: &World, rock: Entity| {
+            world
+                .get::<AsteroidShape>(rock)
+                .map_or(0, |shape| shape.cuts.len())
+        };
+        for chip in 0..6 {
+            hit(&mut server, Vec2::from_angle(chip as f32), 5.0);
+        }
+        update_until(&mut server, &mut client, "the chips", |server, client| {
+            cuts(server, rock) >= 4
+                && on_client(client, rock)
+                    .is_some_and(|copy| cuts(client, copy) == cuts(server, rock))
+        });
+
+        hit(&mut server, Vec2::X, 10_000.0);
+        let mut pieces = Vec::new();
+        update_until(&mut server, &mut client, "the pieces", |server, client| {
+            pieces = server
+                .query_filtered::<Entity, With<Asteroid>>()
+                .iter(server)
+                .collect();
+            !pieces.contains(&rock)
+                && pieces.iter().all(|&piece| {
+                    on_client(client, piece)
+                        .is_some_and(|copy| client.get::<CrossSection>(copy).is_some())
+                })
+        });
+        assert_eq!(pieces.len(), 2);
+        for piece in pieces {
+            let copy = on_client(client.world(), piece).unwrap();
+            assert!(cuts(server.world(), piece) > 1);
+            assert_eq!(
+                client.world().get::<CrossSection>(copy),
+                server.world().get::<CrossSection>(piece)
+            );
+        }
+    }
+
     /// Everything the server sends that has a `Position` there has the same one on the client:
     /// the bodies of a match, and what marks a spot without being a body.
     #[test]
